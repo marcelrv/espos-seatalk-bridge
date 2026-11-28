@@ -111,7 +111,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          # Every page: the newest usable stable release may not be on the first.
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            > "$RUNNER_TEMP/releases.json"
           python3 tools/ota_manifest.py --repo "$GITHUB_REPOSITORY" \
             --name seatalk-bridge --app seatalk_bridge \
             "$RUNNER_TEMP/releases.json" > "$RUNNER_TEMP/manifest.json"

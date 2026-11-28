@@ -7,17 +7,18 @@ A device with ota.manifest_url pointing at the result checks for updates on
 its own, with no Signal K plugin involved. The release workflow runs this
 after every release and publishes the output to the ota-manifest branch.
 
-Input is the GitHub releases list (`gh api repos/OWNER/REPO/releases`) on
-stdin or as a file. The manifest offers:
+Input is the GitHub releases list on stdin or as a file: one JSON array, or
+the array of pages `gh api --paginate --slurp repos/OWNER/REPO/releases`
+gives. Per target, the manifest offers:
 
-  - the newest stable release, as channel "stable";
-  - the newest release of either kind, as channel "beta".
+  - the newest stable release with that target's OTA image, as "stable";
+  - the newest release of either kind with it, as "beta".
 
-Images are linked on the release-assets branch, where espOS's release workflow
-mirrors them and keeps the newest stable releases and the prereleases newer
-than them, so both picks are always there. Only releases whose OTA image for
-a target is attached are listed for that target; a release still being built
-simply has no builds yet.
+A release still being built has no images attached yet, so the previous one
+stays on offer until it does. Images are linked on the release-assets branch,
+where espOS's release workflow mirrors them before attaching them to the
+release, and keeps the newest stable releases and the prereleases newer than
+them.
 """
 
 from __future__ import annotations
@@ -35,21 +36,19 @@ def version_key(tag: str) -> tuple[int, int, int] | None:
     return tuple(int(g) for g in m.groups()) if m else None
 
 
-def builds_for(release: dict, channel: str, *, repo: str, name: str,
-               branch: str) -> list[dict]:
+def ota_images(release: dict, *, repo: str, name: str, branch: str) -> dict[str, dict]:
+    """The release's OTA images by target, as manifest builds (no channel)."""
     tag = release["tag_name"]
-    version = tag[1:]
     ota_re = re.compile(
         rf"^{re.escape(name)}-(?P<target>esp32[a-z0-9]*)-{re.escape(tag)}-ota\.bin$")
-    builds = []
+    images = {}
     for asset in release.get("assets", []):
         m = ota_re.match(asset["name"])
         if not m:
             continue
         build = {
-            "version": version,
+            "version": tag[1:],
             "target": m["target"],
-            "channel": channel,
             "url": f"https://raw.githubusercontent.com/{repo}/{branch}/{tag}/{asset['name']}",
             "size": asset["size"],
         }
@@ -58,30 +57,33 @@ def builds_for(release: dict, channel: str, *, repo: str, name: str,
             build["sha256"] = digest.removeprefix("sha256:")
         if release.get("published_at"):
             build["date"] = release["published_at"][:10]
-        builds.append(build)
-    return sorted(builds, key=lambda b: b["target"])
+        images[m["target"]] = build
+    return images
 
 
 def make_manifest(releases: list[dict], *, repo: str, name: str, app: str,
                   branch: str) -> dict:
     published = [r for r in releases
                  if not r.get("draft") and version_key(r.get("tag_name", ""))]
-    stable = [r for r in published if not r.get("prerelease")]
-    pre = [r for r in published if r.get("prerelease")]
-    newest_stable = max(stable, key=lambda r: version_key(r["tag_name"]), default=None)
-    newest_pre = max(pre, key=lambda r: version_key(r["tag_name"]), default=None)
+    published.sort(key=lambda r: version_key(r["tag_name"]), reverse=True)
 
-    # espOS matches a build's channel exactly, so a beta device sees only
-    # "beta" builds: offer it whichever is newest, prerelease or stable, so it
-    # is never left behind the stable channel.
-    newest_any = max(filter(None, (newest_stable, newest_pre)),
-                     key=lambda r: version_key(r["tag_name"]), default=None)
-
+    # Per channel and target, the newest release that has that target's image
+    # attached. A release still being built has none yet, so the one before it
+    # stays on offer instead of the channel going empty. espOS matches a
+    # build's channel exactly, so "beta" offers the newest of either kind and
+    # a beta device is never left behind the stable channel.
+    channels = {
+        "stable": [r for r in published if not r.get("prerelease")],
+        "beta": published,
+    }
     builds = []
-    if newest_stable:
-        builds += builds_for(newest_stable, "stable", repo=repo, name=name, branch=branch)
-    if newest_any:
-        builds += builds_for(newest_any, "beta", repo=repo, name=name, branch=branch)
+    for channel, candidates in channels.items():
+        picked: dict[str, dict] = {}
+        for release in candidates:
+            for target, build in ota_images(release, repo=repo, name=name,
+                                            branch=branch).items():
+                picked.setdefault(target, {**build, "channel": channel})
+        builds += [picked[t] for t in sorted(picked)]
     return {"schema": 1, "app": app, "builds": builds}
 
 
@@ -99,6 +101,9 @@ def main() -> int:
             releases = json.load(f)
     else:
         releases = json.load(sys.stdin)
+    # `gh api --paginate --slurp` wraps each page in its own array.
+    if releases and all(isinstance(page, list) for page in releases):
+        releases = [r for page in releases for r in page]
 
     manifest = make_manifest(releases, repo=args.repo, name=args.name,
                              app=args.app, branch=args.branch)
