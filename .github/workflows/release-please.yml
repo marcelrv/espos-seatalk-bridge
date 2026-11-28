@@ -5,17 +5,28 @@
 # reusable release-firmware.yml to build, sign, attach, and mirror images
 # (to the release-assets branch) for the espOS Web Flasher and
 # signalk-espos-manager.
+#
+# Run it by hand with a tag to rebuild and re-sign an existing release: the
+# images are built from that tag, signed with SIGNING_KEY_PEM, re-attached
+# (replacing the old ones) and mirrored again. Use it when a release's build
+# failed or went out before the signing key was set.
 name: release-please
 
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release to rebuild and re-sign (vX.Y.Z)"
+        required: true
 
 permissions:
   contents: read
 
 jobs:
   release-please:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -32,7 +43,18 @@ jobs:
 
   firmware:
     needs: release-please
-    if: needs.release-please.outputs.release_created == 'true'
+    # One release build at a time: they share the release-assets branch, and
+    # a rebuild never cancels a running release.
+    concurrency:
+      group: release-firmware
+      cancel-in-progress: false
+    # On a dispatch the release-please job is skipped, so this must not
+    # require it to have succeeded.
+    if: >-
+      !cancelled() && (
+        needs.release-please.outputs.release_created == 'true' ||
+        (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+      )
     permissions:
       contents: write
     # Pinned to the immutable v0.32.2 commit SHA (never @main or a movable tag)
@@ -43,7 +65,7 @@ jobs:
       builds: >-
         [{"target": "esp32", "flash_tables": "4mb 8mb 16mb"},
          {"target": "esp32s3", "flash_tables": "4mb 8mb 16mb"}]
-      tag: ${{ needs.release-please.outputs.tag_name }}
+      tag: ${{ inputs.tag || needs.release-please.outputs.tag_name }}
       require: storage
     secrets:
       signing_key: ${{ secrets.SIGNING_KEY_PEM }}
