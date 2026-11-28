@@ -10,6 +10,13 @@
 # images are built from that tag, signed with SIGNING_KEY_PEM, re-attached
 # (replacing the old ones) and mirrored again. Use it when a release's build
 # failed or went out before the signing key was set.
+#
+# A rebuild that fails partway can leave the release with some images
+# replaced and others old or missing: espOS's release-firmware.yml replaces
+# each image in turn (gh release upload --clobber), and its rollback only
+# removes images that are new in this run, while the release-assets mirror is
+# rolled back. Run it again with the same tag until it succeeds; until then the
+# registry indexes the release as it stands.
 name: release-please
 
 on:
