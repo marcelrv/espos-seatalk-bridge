@@ -51,6 +51,13 @@ reachable for recovery.
    * **SeaTalk bridge** (`seatalk`): per-datagram mode (`off`, `to_sk`,
      `to_bus`, `both`, `auto`), transmit periods, `$source` filters, idle wait,
      and SOG/COG substitutes.
+5. **Updates.** The device checks this project's releases on its own: its
+   **OTA** page's update source starts at
+   `https://raw.githubusercontent.com/marcelrv/espos-seatalk-bridge/ota-manifest/manifest.json`,
+   checked after boot and then every 24 hours, and offers **Install** when a
+   newer release is out (tick **install automatically** to skip that). With
+   **signalk-espos-manager** on your Signal K server, its **Fix this** button
+   switches the device to updates through the server instead; either works.
 
 ![espOS config page with the SeaTalk bridge settings](docs/config-page.jpg)
 
@@ -162,7 +169,13 @@ with a persistent CI key (`SIGNING_KEY_PEM`).
 merge tags `vX.Y.Z` and runs espOS's reusable `release-firmware.yml` workflow
 to build, sign, attach (`-ota.bin`, `-merged.bin`, `-merged-{4,8,16}mb.bin`),
 and mirror images to the `release-assets` branch for the espOS Web Flasher and
-`signalk-espos-manager`.
+`signalk-espos-manager`. It then writes the update manifest devices check on
+their own (`tools/ota_manifest.py`) to the `ota-manifest` branch; the
+firmware's default update source (`CONFIG_ST_BRIDGE_OTA_MANIFEST_URL`) points
+there.
+
+To rebuild and re-sign an existing release, run the **release-please** workflow
+by hand (**Actions → release-please → Run workflow**) with its tag.
 
 Repository setup required for automated releases:
 * **Settings → Actions → General**: enable *"Allow GitHub Actions to create and
