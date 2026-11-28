@@ -39,6 +39,18 @@ menu "SeaTalk bridge"
             the bus activity lights on and off. 11 on the ESP32-S3 SuperMini
             wiring; -1 when the board has no such pin. Overridable at runtime.
 
+    config ST_BRIDGE_OTA_MANIFEST_URL
+        string "Default update manifest URL"
+        default "https://raw.githubusercontent.com/marcelrv/espos-seatalk-bridge/ota-manifest/manifest.json"
+        help
+            Stored as ota.manifest_url at boot while neither ota.manifest_url
+            nor ota.manifest_src has been saved, so a new device checks this
+            project's releases on its own, with or without a Signal K plugin.
+            A saved setting (including an emptied URL, or the Signal K source)
+            is never overwritten. The release workflow publishes the manifest
+            there. Empty: leave the update source unset. A fork points this
+            at its own repository. At most 160 characters.
+
     config ST_BRIDGE_BENCH
         bool "Bench console on USB serial (key commands, statistics)"
         default n

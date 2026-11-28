@@ -132,6 +132,27 @@ static void tx_release_default(int pin)
     (void)gpio_config(&io);
 }
 
+/* Point a device that has never been told where to look for updates at this
+ * project's own manifest, so it finds new releases with or without a Signal K
+ * plugin. espOS's ota.manifest_url defaults to empty and has no build-time
+ * override, so the default is stored here, before the network (and espOS's
+ * first update check) starts. Anything the user or the manager plugin saved,
+ * an emptied URL or the signalk source included, is left alone. */
+static void seed_ota_manifest_url(void)
+{
+    static const char url[] = CONFIG_ST_BRIDGE_OTA_MANIFEST_URL;
+    if (url[0] == '\0' || espos_config_is_set("ota", "manifest_url") ||
+        espos_config_is_set("ota", "manifest_src")) {
+        return;
+    }
+    esp_err_t err = espos_config_set_str("ota", "manifest_url", url);
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "ota.manifest_url set to this build's default: %s", url);
+    } else {
+        ESP_LOGW(TAG, "could not set ota.manifest_url: %s", esp_err_to_name(err));
+    }
+}
+
 static esp_err_t before_network_cb(void *arg)
 {
     hw_cfg_t *hw = (hw_cfg_t *)arg;
@@ -201,6 +222,7 @@ static esp_err_t before_network_cb(void *arg)
         hw->led_en_pin = -1;
     }
 
+    seed_ota_manifest_url();
     return ESP_OK;
 }
 
