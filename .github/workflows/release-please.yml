@@ -43,11 +43,13 @@ jobs:
 
   firmware:
     needs: release-please
-    # One release build at a time: they share the release-assets branch, and
-    # a rebuild never cancels a running release.
+    # One release build at a time: they share the release-assets branch. A
+    # rebuild never cancels a running release, and every waiting build is kept
+    # (queue: max) rather than only the newest.
     concurrency:
       group: release-firmware
       cancel-in-progress: false
+      queue: max
     # On a dispatch the release-please job is skipped, so this must not
     # require it to have succeeded.
     if: >-
