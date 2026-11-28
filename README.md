@@ -113,7 +113,7 @@ See [components/espos_seatalk/README.md](components/espos_seatalk/README.md).
 ## Build from source
 
 Requires ESP-IDF matching [`.idf-version`](.idf-version) (`v6.1.1`, matching
-espOS `v0.32.2`).
+espOS `v0.33.0`).
 
 ### Linux
 

@@ -16,6 +16,34 @@ permissions:
   contents: read
 
 jobs:
+  # The espOS workflows a release and its rehearsal run must be the espOS the
+  # firmware is built from. track-espos.yml moves the pins with the submodule
+  # only when its token may change workflow files; otherwise it leaves them to
+  # the PR, and this fails until they are set.
+  espos-pins:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          WANT=$(git rev-parse HEAD:espos)
+          fail=0
+          for f in .github/workflows/release-please.yml .github/workflows/firmware-build.yml; do
+            pins=$(sed -nE 's~.*signalk-espOS/espOS/\.github/workflows/[a-z-]+\.yml@([0-9a-f]{40}).*~\1~p' "$f" | sort -u)
+            if [ -z "$pins" ]; then
+              echo "::error file=$f::no signalk-espOS/espOS workflow pin found"
+              fail=1
+            elif [ "$pins" != "$WANT" ]; then
+              echo "::error file=$f::espOS workflow pin $(echo $pins) is not the espos/ submodule commit $WANT"
+              fail=1
+            else
+              echo "$f: pinned to $WANT"
+            fi
+          done
+          exit "$fail"
+
   config-descriptor:
     runs-on: ubuntu-latest
     steps:

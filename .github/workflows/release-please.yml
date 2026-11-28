@@ -67,9 +67,10 @@ jobs:
       )
     permissions:
       contents: write
-    # Pinned to the immutable v0.32.2 commit SHA (never @main or a movable tag)
-    # because this workflow receives SIGNING_KEY_PEM. Keep aligned with espos/.
-    uses: signalk-espOS/espOS/.github/workflows/release-firmware.yml@f5c29a8c89b925383d2a8a8d07565209944e4f0a # v0.32.2
+    # Pinned to an immutable espOS commit SHA (never @main or a movable tag)
+    # because this workflow receives SIGNING_KEY_PEM. It must be the espos/
+    # submodule's commit, as must firmware-build.yml's pin; CI checks both.
+    uses: signalk-espOS/espOS/.github/workflows/release-firmware.yml@4b823b69379d576ba3d747077d030ecdcbb4aa36 # v0.33.0
     with:
       name: seatalk-bridge
       builds: >-
