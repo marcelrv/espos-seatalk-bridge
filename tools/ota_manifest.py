@@ -17,8 +17,8 @@ gives. Per target, the manifest offers:
 A release still being built has no images attached yet, so the previous one
 stays on offer until it does. Images are linked on the release-assets branch,
 where espOS's release workflow mirrors them before attaching them to the
-release, and keeps the newest stable releases and the prereleases newer than
-them.
+release; with --mirrored, an image that branch no longer holds (espOS prunes
+older releases there) is never offered.
 """
 
 from __future__ import annotations
@@ -62,7 +62,11 @@ def ota_images(release: dict, *, repo: str, name: str, branch: str) -> dict[str,
 
 
 def make_manifest(releases: list[dict], *, repo: str, name: str, app: str,
-                  branch: str) -> dict:
+                  branch: str, mirrored: set[str] | None = None) -> dict:
+    """`mirrored`: the paths on the mirror branch (<tag>/<file>). When given,
+    only images there are offered: espOS prunes older releases from the
+    mirror while their images stay attached to the release, and a link to a
+    pruned file would be an update no device can download."""
     published = [r for r in releases
                  if not r.get("draft") and version_key(r.get("tag_name", ""))]
     published.sort(key=lambda r: version_key(r["tag_name"]), reverse=True)
@@ -82,6 +86,9 @@ def make_manifest(releases: list[dict], *, repo: str, name: str, app: str,
         for release in candidates:
             for target, build in ota_images(release, repo=repo, name=name,
                                             branch=branch).items():
+                path = build["url"].split(f"/{branch}/", 1)[1]
+                if mirrored is not None and path not in mirrored:
+                    continue
                 picked.setdefault(target, {**build, "channel": channel})
         builds += [picked[t] for t in sorted(picked)]
     return {"schema": 1, "app": app, "builds": builds}
@@ -93,6 +100,8 @@ def main() -> int:
     ap.add_argument("--name", required=True, help="asset name prefix, e.g. seatalk-bridge")
     ap.add_argument("--app", required=True, help="CMake project() name the device reports")
     ap.add_argument("--branch", default="release-assets", help="branch the images are mirrored to")
+    ap.add_argument("--mirrored", metavar="FILE",
+                    help="paths on the mirror branch, one per line; only those images are offered")
     ap.add_argument("releases", nargs="?", help="releases JSON file (default: stdin)")
     args = ap.parse_args()
 
@@ -105,8 +114,13 @@ def main() -> int:
     if releases and all(isinstance(page, list) for page in releases):
         releases = [r for page in releases for r in page]
 
+    mirrored = None
+    if args.mirrored:
+        with open(args.mirrored, encoding="utf-8") as f:
+            mirrored = {line.strip() for line in f if line.strip()}
+
     manifest = make_manifest(releases, repo=args.repo, name=args.name,
-                             app=args.app, branch=args.branch)
+                             app=args.app, branch=args.branch, mirrored=mirrored)
     if not manifest["builds"]:
         print("no released OTA images found", file=sys.stderr)
         return 1

@@ -93,8 +93,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    # The firmware job's group: the releases and the mirror are read only
+    # while no release build is attaching or rolling back images.
     concurrency:
-      group: ota-manifest
+      group: release-firmware
       cancel-in-progress: false
       queue: max
     env:
@@ -114,8 +116,14 @@ jobs:
           # Every page: the newest usable stable release may not be on the first.
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             > "$RUNNER_TEMP/releases.json"
+          # Offer only images the mirror still holds: espOS prunes older
+          # releases from it while their images stay attached to the release.
+          gh api "repos/$GITHUB_REPOSITORY/git/trees/release-assets?recursive=1" \
+            --jq 'if .truncated then error("release-assets tree truncated") else .tree[] | select(.type == "blob") | .path end' \
+            > "$RUNNER_TEMP/mirrored.txt"
           python3 tools/ota_manifest.py --repo "$GITHUB_REPOSITORY" \
             --name seatalk-bridge --app seatalk_bridge \
+            --mirrored "$RUNNER_TEMP/mirrored.txt" \
             "$RUNNER_TEMP/releases.json" > "$RUNNER_TEMP/manifest.json"
           cat "$RUNNER_TEMP/manifest.json"
 
