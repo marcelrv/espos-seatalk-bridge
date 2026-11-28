@@ -3,9 +3,10 @@
 #
 # Follows signalk-espOS/espOS release tags and opens a PR bumping the espos/
 # submodule (and .idf-version when espOS moves IDF) in a signed-off (DCO)
-# commit, together with the release-firmware.yml pin in release-please.yml.
-# Changing that pin needs a token with the workflows permission (a GitHub App
-# granted it); without one the PR asks for the pin by hand. Merging that PR
+# commit, together with the espOS workflow pins in release-please.yml
+# (release-firmware.yml) and firmware-build.yml (build-firmware.yml). Changing
+# those pins needs a token with the workflows permission (a GitHub App granted
+# it); without one the PR asks for them by hand. Merging that PR
 # lets release-please propose the next signed firmware release.
 name: Track espOS releases
 
@@ -158,9 +159,9 @@ jobs:
           private-key: ${{ secrets.TRACK_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
-          # To move the release-firmware.yml pin. An App not granted
+          # To move the espOS workflow pins. An App not granted
           # "Workflows: write" fails here and the run falls back to the
-          # workflow token, with the pin left to the PR.
+          # workflow token, with the pins left to the PR.
           permission-workflows: write
 
       - name: Open the tracking PR
@@ -183,37 +184,51 @@ jobs:
           OLD_DESC=$(git -C espos describe --tags "$PINNED" 2>/dev/null || echo "${PINNED:0:7}")
           REMOTE="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           RELEASE_WF=.github/workflows/release-please.yml
+          # The manual rehearsal build calls espOS's build-firmware.yml and must
+          # build with the same espOS as the release, so its pin moves too.
+          BUILD_WF=.github/workflows/firmware-build.yml
+          PIN_FILES=("$RELEASE_WF" "$BUILD_WF")
+          # One uses: line per file, and each file names its own workflow.
+          pin_line() {
+            case "$1" in
+              "$RELEASE_WF") echo "signalk-espOS/espOS/.github/workflows/release-firmware.yml@$SHA # $TAG" ;;
+              "$BUILD_WF") echo "signalk-espOS/espOS/.github/workflows/build-firmware.yml@$SHA # $TAG" ;;
+            esac
+          }
 
           # The release build calls espOS's reusable release-firmware.yml at a
           # pinned commit; move it with the submodule so a release is built by
           # the espOS it was tested against.
           sed -E -i \
-            -e "s|(signalk-espOS/espOS/\.github/workflows/release-firmware\.yml@)[0-9a-f]{40}( # ).*|\1$SHA\2$TAG|" \
+            -e "s~(signalk-espOS/espOS/\.github/workflows/(release|build)-firmware\.yml@)[0-9a-f]{40}( # ).*~\1$SHA\3$TAG~" \
             -e "s|(Pinned to the immutable )v[0-9][^ ]*( commit SHA)|\1$TAG\2|" \
-            "$RELEASE_WF"
+            "${PIN_FILES[@]}"
           # Trust only the SHA actually on the uses: line, not a changed comment.
-          NOW=$(sed -nE 's|.*signalk-espOS/espOS/\.github/workflows/release-firmware\.yml@([0-9a-f]{40}).*|\1|p' "$RELEASE_WF" | sort -u)
-          if [ "$NOW" = "$SHA" ]; then
-            PIN=moved
-          else
-            git checkout --quiet -- "$RELEASE_WF"
-            PIN=missing
+          # Both pins move or neither does: a rehearsal on one espOS and a
+          # release on another would test the wrong build.
+          PIN=moved
+          for f in "${PIN_FILES[@]}"; do
+            NOW=$(sed -nE 's~.*signalk-espOS/espOS/\.github/workflows/(release|build)-firmware\.yml@([0-9a-f]{40}).*~\2~p' "$f" | sort -u)
+            [ "$NOW" = "$SHA" ] || PIN=missing
+          done
+          if [ "$PIN" = missing ]; then
+            git checkout --quiet -- "${PIN_FILES[@]}"
           fi
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$BRANCH"
-          git add espos .idf-version "$RELEASE_WF"
+          git add espos .idf-version "${PIN_FILES[@]}"
           MSG=(-m "fix: bump espOS to $TAG" -m "Moves the espos submodule from $OLD_DESC to $TAG.")
-          [ "$PIN" = moved ] && MSG+=(-m "Moves the release-firmware.yml pin in release-please.yml to the same commit.")
+          [ "$PIN" = moved ] && MSG+=(-m "Moves the espOS workflow pins in release-please.yml and firmware-build.yml to the same commit.")
           git commit --quiet --signoff "${MSG[@]}"
           if ! git push --quiet "$REMOTE" "$BRANCH"; then
             [ "$PIN" = moved ] || exit 1
             # Changing a workflow file needs the workflows permission, which
             # the workflow token never has and the App may not. Push the
-            # submodule bump alone and leave the pin to the reviewer.
-            echo "::warning::Could not push the release-please.yml change; leaving the pin for the PR."
-            git checkout --quiet HEAD~1 -- "$RELEASE_WF"
+            # submodule bump alone and leave the pins to the reviewer.
+            echo "::warning::Could not push the workflow pin changes; leaving the pins for the PR."
+            git checkout --quiet HEAD~1 -- "${PIN_FILES[@]}"
             git commit --quiet --amend --signoff -m "fix: bump espOS to $TAG" \
               -m "Moves the espos submodule from $OLD_DESC to $TAG."
             git push --quiet "$REMOTE" "$BRANCH"
@@ -228,16 +243,18 @@ jobs:
             echo
             case "$PIN" in
               moved)
-                echo "The \`release-firmware.yml\` pin in \`$RELEASE_WF\` moved to the same commit (\`$SHA\`)."
+                echo "The espOS workflow pins in \`$RELEASE_WF\` and \`$BUILD_WF\` moved to the same commit (\`$SHA\`)."
                 ;;
               manual)
                 echo "> [!IMPORTANT]"
-                echo "> The token could not change workflow files. Before merging, set the \`release-firmware.yml\` pin in \`$RELEASE_WF\` to:"
-                echo "> \`signalk-espOS/espOS/.github/workflows/release-firmware.yml@$SHA # $TAG\`"
+                echo "> The token could not change workflow files. Before merging, set the espOS pins to:"
+                for f in "${PIN_FILES[@]}"; do
+                  echo "> - \`$f\`: \`$(pin_line "$f")\`"
+                done
                 ;;
               *)
                 echo "> [!WARNING]"
-                echo "> No \`release-firmware.yml@<sha>\` pin found in \`$RELEASE_WF\`; check how the release build calls espOS."
+                echo "> The espOS workflow pins were left unchanged: \`$RELEASE_WF\` and \`$BUILD_WF\` must each have one \`signalk-espOS/espOS/.github/workflows/...-firmware.yml@<sha>\` pin. Check how the builds call espOS, then set both to \`$SHA\` (\`$TAG\`)."
                 ;;
             esac
             echo
