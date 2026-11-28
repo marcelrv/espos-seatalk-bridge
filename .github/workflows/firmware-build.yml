@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: 2026 Marcel Verpaalen
+# SPDX-License-Identifier: Apache-2.0
+#
+# Builds the release images by hand, without a release: the same espOS
+# build-firmware.yml, targets, flash tables and signing key as
+# release-please.yml's release build, so a release can be rehearsed before
+# release-please's PR is merged. The images are uploaded as this run's
+# artifacts (firmware-esp32, firmware-esp32s3), named
+# seatalk-bridge-<target>-<version>-g<commit>; nothing is attached to a
+# release or mirrored to release-assets.
+#
+# Signed with SIGNING_KEY_PEM, so they are real images: a device flashed with
+# one takes later releases over the air. Without the secret espOS signs with a
+# throwaway key and warns; do not flash such an image to a device you intend
+# to update over the air.
+#
+# workflow_dispatch only. Never add pull_request: this job receives the
+# signing key, and a same-repository PR can change the workflow that reads it.
+name: firmware build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [esp32, esp32s3]
+    # Pinned to the same espOS commit as release-please.yml's release build, so
+    # this rehearses exactly what a release runs. Move the two together.
+    uses: signalk-espOS/espOS/.github/workflows/build-firmware.yml@f5c29a8c89b925383d2a8a8d07565209944e4f0a # v0.32.2
+    with:
+      target: ${{ matrix.target }}
+      name: seatalk-bridge-${{ matrix.target }}
+      artifact: firmware-${{ matrix.target }}
+      require: storage
+      flash_tables: "4mb 8mb 16mb"
+    secrets:
+      signing_key: ${{ secrets.SIGNING_KEY_PEM }}
+      dockerhub_username: ${{ vars.DOCKERHUB_USERNAME }}
+      dockerhub_token: ${{ secrets.DOCKERHUB_TOKEN }}
