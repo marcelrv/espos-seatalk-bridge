@@ -31,7 +31,8 @@ jobs:
       matrix:
         target: [esp32, esp32s3]
     # Pinned to the same espOS commit as release-please.yml's release build, so
-    # this rehearses exactly what a release runs. Move the two together.
+    # this rehearses exactly what a release runs. track-espos.yml moves both
+    # pins together; move them together by hand too.
     uses: signalk-espOS/espOS/.github/workflows/build-firmware.yml@f5c29a8c89b925383d2a8a8d07565209944e4f0a # v0.32.2
     with:
       target: ${{ matrix.target }}
