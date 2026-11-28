@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/marcelrv/espos-seatalk-bridge/compare/v0.5.0...v0.6.0) (2026-11-28)
+
+
+### Added
+
+* **ota:** publish an update manifest and check it by default ([#15](https://github.com/marcelrv/espos-seatalk-bridge/issues/15)) ([9fd6602](https://github.com/marcelrv/espos-seatalk-bridge/commit/9fd66029dff5754dd6a3f875fc30659a32b0d6b8))
+
 ## [0.5.0](https://github.com/marcelrv/espos-seatalk-bridge/compare/v0.4.3...v0.5.0) (2026-11-28)
 
 
