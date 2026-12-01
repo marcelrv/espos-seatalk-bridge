@@ -24,6 +24,7 @@ static const st_sk_qpath_t k_qpaths[] = {
     /* Decode-only: no source to choose, no config key. */
     {ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC, "steering.autopilot.target.headingMagnetic", NULL},
     {ST_Q_AUTOPILOT_STATE, "steering.autopilot.state", NULL},
+    {ST_Q_MAGNETIC_VARIATION, "navigation.magneticVariation", NULL},
 };
 #define N_QPATHS (sizeof k_qpaths / sizeof k_qpaths[0])
 
@@ -435,6 +436,30 @@ bool st_sk_derive_mag(bool enabled, int64_t now_ms, double true_v, int64_t mag_m
     }
     *mag = st_sk_wrap_2pi(true_v - variation);
     return true;
+}
+
+static bool variation_usable(int64_t now_ms, double v, int64_t ms)
+{
+    return isfinite(v) && ms != ST_SK_NEVER && now_ms - ms <= ST_SK_VARIATION_MAX_AGE_MS;
+}
+
+bool st_sk_pick_variation(int64_t now_ms, double sk_v, int64_t sk_ms, double bus_v, int64_t bus_ms, double *v,
+                          int64_t *ms)
+{
+    if (!v || !ms) {
+        return false;
+    }
+    if (variation_usable(now_ms, sk_v, sk_ms)) {
+        *v = sk_v;
+        *ms = sk_ms;
+        return true;
+    }
+    if (variation_usable(now_ms, bus_v, bus_ms)) {
+        *v = bus_v;
+        *ms = bus_ms;
+        return true;
+    }
+    return false;
 }
 
 bool st_sk_subst_from_name(const char *name, st_sk_subst_t *out)

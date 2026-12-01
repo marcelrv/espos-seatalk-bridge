@@ -39,6 +39,7 @@ static const st_dgram_info_t k_table[] = {
     {0x89, 5, "compass", true, true, {ST_Q_HEADING_MAGNETIC, ST_Q_NONE}, 1000}, /* ST50 reads heading from 89 (measured) */
     {0x95, 9, "autopilot_setting", true, false,
      {ST_Q_HEADING_MAGNETIC, ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC, ST_Q_RUDDER_ANGLE, ST_Q_AUTOPILOT_STATE}, 0},
+    {0x99, 3, "variation", true, false, {ST_Q_MAGNETIC_VARIATION, ST_Q_NONE}, 0},
     {0x9C, 4, "heading_rudder", true, true, {ST_Q_HEADING_MAGNETIC, ST_Q_RUDDER_ANGLE}, 0}, /* autopilot style; ST50 ignores it */
 };
 
@@ -77,6 +78,7 @@ const char *st_quantity_name(st_quantity_t q)
         "lamp_level",
         "autopilot_target_heading_magnetic",
         "autopilot_state",
+        "magnetic_variation",
     };
     if ((int)q < 0 || (int)q >= (int)ST_Q_COUNT) return "?";
     return names[q];
@@ -250,6 +252,11 @@ st_dec_status_t st_codec_decode(const uint8_t *b, uint8_t len, st_decoded_t *out
         break;
     case 0x89:
         add(out, ST_Q_HEADING_MAGNETIC, heading_rad(heading_deg_53(b)));
+        break;
+    case 0x99:
+        /* XX = signed degrees, positive = west; Signal K is east positive.
+         * Negated as an integer: a double -0.0 would be published for 0. */
+        add(out, ST_Q_MAGNETIC_VARIATION, deg_to_rad((double)(-(int)(int8_t)b[2])));
         break;
     case 0x9C:
         add(out, ST_Q_HEADING_MAGNETIC, heading_rad(heading_deg_9c(b, out)));

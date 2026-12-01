@@ -8,12 +8,14 @@
  *
  * Threading:
  *  - on_rx() runs on st_task (the bus task): it only calls the non-blocking
- *    espos_sk_publish_*().
+ *    espos_sk_publish_*(), and hands a variation from the bus (99) to the
+ *    stream task under the s_mux spinlock (s_bus_var*).
  *  - on_sk() runs on espOS's Signal K stream task: it copies nothing it does
  *    not need, takes only st_core_set_value()'s short mutex and a short
  *    spinlock for the source filter, and never calls an espos_sk_* that
  *    waits. The fallback state (s_mag, s_var*) and s_age are touched only
- *    there, so they need no lock.
+ *    there, so they need no lock; the exception is the bus variation
+ *    (s_bus_var*), written by on_rx() and copied by on_sk(), both under s_mux.
  *  - the small "st_sk" task applies the config (the espos_config change
  *    callback only wakes it, debounced, because an import fires one callback
  *    per key) and publishes the diagnostics every 10 s while the Signal K
@@ -60,6 +62,11 @@ static volatile st_sk_stats_t s_st;
 /* Config the stream task reads. */
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static char s_filter[ST_SK_N_SRC][FILTER_MAX + 1]; /* by st_sk_src_index(); guarded by s_mux */
+/* Variation from the bus (99), written by st_task in on_rx() (forwarded
+ * datagrams only), read by the stream task. Guarded by s_mux. Time is
+ * esp_timer ms, like s_var_ms. */
+static double s_bus_var;
+static int64_t s_bus_var_ms = ST_SK_NEVER;
 static volatile bool s_mag_fallback = true;
 static volatile uint32_t s_stale_ms = 5000;
 
@@ -112,6 +119,14 @@ static void on_rx(st_link_event_t ev, const st_datagram_t *dg, st_dec_status_t d
         return;
     }
     for (uint8_t i = 0; i < dec->n && i < ST_DEC_MAX_VALUES; i++) {
+        if (dec->v[i].q == ST_Q_MAGNETIC_VARIATION && dec->v[i].kind == ST_V_NUMBER) {
+            const double var = dec->v[i].value;
+            const int64_t var_ms = esp_timer_get_time() / 1000;
+            portENTER_CRITICAL(&s_mux);
+            s_bus_var = var;
+            s_bus_var_ms = var_ms;
+            portEXIT_CRITICAL(&s_mux);
+        }
         const char *path = st_sk_path_of(dec->v[i].q);
         if (path && publish_value(path, &dec->v[i]) == ESP_OK) {
             s_st.published++;
@@ -242,8 +257,18 @@ static void on_sk(const espos_sk_update_t *u, void *arg)
         }
         m->true_v = v;
         m->true_ms = now_ms;
+        double bus_var;
+        int64_t bus_var_ms;
+        portENTER_CRITICAL(&s_mux);
+        bus_var = s_bus_var;
+        bus_var_ms = s_bus_var_ms;
+        portEXIT_CRITICAL(&s_mux);
+        /* Signal K variation wins while it is fresh, else the one from the bus. */
+        double var = 0.0;
+        int64_t var_ms = ST_SK_NEVER;
         double mag;
-        if (st_sk_derive_mag(s_mag_fallback, now_ms, v, m->mag_ms, s_var, s_var_ms, s_stale_ms, &mag)) {
+        if (st_sk_pick_variation(now_ms, s_var, s_var_ms, bus_var, bus_var_ms, &var, &var_ms) &&
+            st_sk_derive_mag(s_mag_fallback, now_ms, v, m->mag_ms, var, var_ms, s_stale_ms, &mag)) {
             s_st.mag_derived++;
             if (sub->role == ST_SK_ROLE_TRUE_HDG) {
                 set_native(sub->q, mag, now_ms);

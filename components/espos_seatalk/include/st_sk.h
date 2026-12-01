@@ -20,6 +20,8 @@
  *   Magnetic fallback: when no fresh headingMagnetic / courseOverGroundMagnetic
  *   arrives, the magnetic value is computed from the true one minus
  *   navigation.magneticVariation (many servers only have the true paths).
+ *   That variation comes from Signal K while it is fresh (10 minutes), else from
+ *   the bus (datagram 99, forwarded datagrams only), under the same limit.
  *   Substitution (stw_from_sog, hdg_from_cog: off / fallback / replace):
  *   SOG is sent as boat speed (20) and COG as heading (89/9C), for displays
  *   without SOG/COG pages; fallback only while STW/heading is stale.

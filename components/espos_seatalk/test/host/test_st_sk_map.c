@@ -45,13 +45,16 @@ static void test_path_table(void)
     CHECK(strcmp(st_sk_path_of(ST_Q_AUTOPILOT_STATE), "steering.autopilot.state") == 0);
     CHECK(st_sk_src_name_of(ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC) == NULL); /* decode-only */
     CHECK(st_sk_src_name_of(ST_Q_AUTOPILOT_STATE) == NULL);
+    CHECK(strcmp(st_sk_path_of(ST_Q_MAGNETIC_VARIATION), "navigation.magneticVariation") == 0);
+    CHECK(st_sk_src_name_of(ST_Q_MAGNETIC_VARIATION) == NULL);
+    CHECK_EQ_INT(st_sk_src_index(ST_Q_MAGNETIC_VARIATION), -1);
     CHECK(st_sk_path_of(ST_Q_LAMP_LEVEL) == NULL);
     CHECK(st_sk_path_of(ST_Q_NONE) == NULL);
 
     /* At most one row per quantity; every row with a src has its own filter. */
     size_t n = 0;
     const st_sk_qpath_t *t = st_sk_qpaths(&n);
-    CHECK_EQ_INT(n, 13);
+    CHECK_EQ_INT(n, 14);
     int with_src = 0;
     for (size_t i = 0; i < n; i++) {
         CHECK(t[i].q > ST_Q_NONE && t[i].q < ST_Q_COUNT);
@@ -212,6 +215,53 @@ static int64_t tms(const char *s)
     int64_t v = -1;
     CHECK(st_sk_parse_time(s, &v));
     return v;
+}
+
+static void test_pick_variation(void)
+{
+    const int64_t now = 10000000, lim = ST_SK_VARIATION_MAX_AGE_MS;
+    const int64_t fresh = now - 1000, edge = now - lim, old = now - lim - 1;
+    double v = 99.0;
+    int64_t ms = 77;
+
+    /* both fresh: Signal K wins */
+    CHECK(st_sk_pick_variation(now, 0.1, fresh, 0.2, now, &v, &ms) && v == 0.1 && ms == fresh);
+    /* Signal K only, bus only */
+    CHECK(st_sk_pick_variation(now, 0.1, fresh, 0.2, ST_SK_NEVER, &v, &ms) && v == 0.1 && ms == fresh);
+    CHECK(st_sk_pick_variation(now, 0.1, ST_SK_NEVER, 0.2, fresh, &v, &ms) && v == 0.2 && ms == fresh);
+    /* Signal K old: bus wins; bus old: Signal K wins */
+    CHECK(st_sk_pick_variation(now, 0.1, old, 0.2, fresh, &v, &ms) && v == 0.2 && ms == fresh);
+    CHECK(st_sk_pick_variation(now, 0.1, fresh, 0.2, old, &v, &ms) && v == 0.1 && ms == fresh);
+    /* the age limit itself is valid, one ms more is not */
+    CHECK(st_sk_pick_variation(now, 0.1, edge, 0.2, ST_SK_NEVER, &v, &ms) && v == 0.1 && ms == edge);
+    CHECK(st_sk_pick_variation(now, 0.1, old, 0.2, edge, &v, &ms) && v == 0.2 && ms == edge);
+    CHECK(st_sk_pick_variation(now, 0.1, edge, 0.2, edge, &v, &ms) && v == 0.1);
+    /* both old, both unknown: none, outputs untouched */
+    v = 99.0; ms = 77;
+    CHECK(!st_sk_pick_variation(now, 0.1, old, 0.2, old, &v, &ms) && v == 99.0 && ms == 77);
+    CHECK(!st_sk_pick_variation(now, 0.1, ST_SK_NEVER, 0.2, ST_SK_NEVER, &v, &ms) && v == 99.0 && ms == 77);
+    /* non-finite counts as unknown */
+    CHECK(st_sk_pick_variation(now, NAN, fresh, 0.2, fresh, &v, &ms) && v == 0.2);
+    CHECK(st_sk_pick_variation(now, INFINITY, fresh, 0.2, fresh, &v, &ms) && v == 0.2);
+    CHECK(st_sk_pick_variation(now, 0.1, fresh, NAN, fresh, &v, &ms) && v == 0.1);
+    CHECK(!st_sk_pick_variation(now, NAN, fresh, -INFINITY, fresh, &v, &ms));
+    /* a zero variation is a value */
+    CHECK(st_sk_pick_variation(now, 0.0, fresh, 0.2, fresh, &v, &ms) && v == 0.0);
+    /* NULL outputs */
+    CHECK(!st_sk_pick_variation(now, 0.1, fresh, 0.2, fresh, NULL, &ms));
+    CHECK(!st_sk_pick_variation(now, 0.1, fresh, 0.2, fresh, &v, NULL));
+
+    /* a picked bus value feeds the derivation: magnetic = true - variation */
+    {
+        double mag, pv;
+        int64_t pms;
+        CHECK(st_sk_pick_variation(now, 0.5, old, 0.1, fresh, &pv, &pms));
+        CHECK(st_sk_derive_mag(true, now, 1.0, ST_SK_NEVER, pv, pms, 5000, &mag));
+        CHECK(fabs(mag - 0.9) < 1e-12);
+        CHECK(st_sk_pick_variation(now, 0.5, old, 0.1, edge, &pv, &pms));
+        CHECK(st_sk_derive_mag(true, now, 1.0, ST_SK_NEVER, pv, pms, 5000, &mag));
+        CHECK(!st_sk_derive_mag(true, now + 1, 1.0, ST_SK_NEVER, pv, pms, 5000, &mag));
+    }
 }
 
 static void test_parse_time(void)
@@ -955,7 +1005,7 @@ static void test_descriptor_matches_codec(void)
     }
     uint8_t n = 0;
     const st_dgram_info_t *tab = st_codec_table(&n);
-    CHECK_EQ_INT(n, 17);
+    CHECK_EQ_INT(n, 18);
     for (uint8_t i = 0; i < n; i++) {
         char key[16], grp[48];
         snprintf(grp, sizeof grp, "\"group\": \"%02X %s\"", tab[i].cmd, tab[i].name);
@@ -1016,12 +1066,12 @@ static void test_descriptor_matches_codec(void)
               line_has(k, "\"enum\": [\"off\", \"fallback\", \"replace\"]"));
     }
 
-    /* Key count: 4 general + 2 substitutes + 17 modes + 14 periods + 11 sources. */
+    /* Key count: 4 general + 2 substitutes + 18 modes + 14 periods + 11 sources. */
     int keys = 0;
     for (const char *p = s_json; (p = strstr(p, "{\"name\": \"")) != NULL; p++) {
         keys++;
     }
-    CHECK_EQ_INT(keys, 4 + 2 + 17 + 14 + 11);
+    CHECK_EQ_INT(keys, 4 + 2 + 18 + 14 + 11);
     free(s_json);
 }
 
@@ -1033,6 +1083,7 @@ int main(void)
     RUN(test_wrap);
     RUN(test_parse_value);
     RUN(test_derive_mag);
+    RUN(test_pick_variation);
     RUN(test_parse_time);
     RUN(test_age_two_sources);
     RUN(test_age_rules);
