@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.1](https://github.com/marcelrv/espos-seatalk-bridge/compare/v0.6.0...v0.6.1) (2026-12-01)
+
+
+### Fixed
+
+* bump espOS to v0.34.0 ([#18](https://github.com/marcelrv/espos-seatalk-bridge/issues/18)) ([ef46d0a](https://github.com/marcelrv/espos-seatalk-bridge/commit/ef46d0ae5d535b7e64a5a4417ed42450b037442c))
+
 ## [0.6.0](https://github.com/marcelrv/espos-seatalk-bridge/compare/v0.5.0...v0.6.0) (2026-11-28)
 
 
