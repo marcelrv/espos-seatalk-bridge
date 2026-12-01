@@ -15,6 +15,8 @@
  *   ("<hostname>" or "<hostname>.<anything>") are ignored, so a value that
  *   came from SeaTalk never goes back to SeaTalk. An optional per-quantity
  *   source filter takes only one $source (e.g. the NMEA 2000 wind sensor).
+ *   Values whose timestamp does not advance (a plugin recomputing from an old
+ *   reading) are ignored after the stale timeout.
  *   Magnetic fallback: when no fresh headingMagnetic / courseOverGroundMagnetic
  *   arrives, the magnetic value is computed from the true one minus
  *   navigation.magneticVariation (many servers only have the true paths).
@@ -50,6 +52,7 @@ typedef struct {
     uint32_t bad_value;     /* updates that weren't a number or null */
     uint32_t substituted;   /* SOG/COG values used as speed/heading */
     uint32_t native_dropped; /* STW/heading values ignored in replace mode */
+    uint32_t stale;         /* updates ignored for an old or frozen timestamp, or no free entry */
 } st_sk_stats_t;
 
 void st_sk_get_stats(st_sk_stats_t *out);

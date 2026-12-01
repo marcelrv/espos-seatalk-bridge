@@ -45,7 +45,7 @@ static esp_err_t handle_get_seatalk(httpd_req_t *req)
     const uint32_t rx_errors = cs.phy.frame_err + cs.phy.hw_overflow + cs.phy.ring_overflow +
                                cs.link.incomplete + cs.link.flagged;
 
-    char buf[512];
+    char buf[576];
     const int n = snprintf(
         buf, sizeof buf,
         "{\"running\":%s,\"sk_running\":%s,\"tx_pin\":%d,\"rx_pin\":%d,\"invert\":%s,"
@@ -53,11 +53,11 @@ static esp_err_t handle_get_seatalk(httpd_req_t *req)
         "\"rx_datagrams\":%" PRIu32 ",\"rx_bytes\":%" PRIu32 ",\"rx_errors\":%" PRIu32 ","
         "\"tx_ok\":%" PRIu32 ",\"tx_collisions\":%" PRIu32 ",\"tx_dropped\":%" PRIu32 ","
         "\"sk_published\":%" PRIu32 ",\"sk_received\":%" PRIu32 ","
-        "\"sk_own_ignored\":%" PRIu32 ",\"sk_filtered\":%" PRIu32 "}",
+        "\"sk_own_ignored\":%" PRIu32 ",\"sk_filtered\":%" PRIu32 ",\"sk_stale\":%" PRIu32 "}",
         ctx->running ? "true" : "false", sk_running ? "true" : "false", ctx->tx_pin, ctx->rx_pin, ctx->invert ? "true" : "false",
         cs.bus_held_low ? "true" : "false", cs.no_echo_pause ? "true" : "false",
         cs.paused ? "true" : "false", cs.link.datagrams, cs.phy.rx_bytes, rx_errors, cs.tx_ok,
-        cs.tx_collisions, cs.tx_dropped, ss.published, ss.received, ss.own_ignored, ss.filtered);
+        cs.tx_collisions, cs.tx_dropped, ss.published, ss.received, ss.own_ignored, ss.filtered, ss.stale);
 
     if (n < 0 || (size_t)n >= sizeof buf) {
         return espos_httpd_send_error(req, "500 Internal Server Error", "format_error",

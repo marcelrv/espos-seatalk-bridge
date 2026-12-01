@@ -83,12 +83,13 @@ Check `http://<device>.local/api/v1/seatalk` from any browser:
   "sk_published": 120,
   "sk_received": 95,
   "sk_own_ignored": 0,
-  "sk_filtered": 0
+  "sk_filtered": 0,
+  "sk_stale": 0
 }
 ```
 
 Diagnostics are also published to Signal K under `espos.<hostname>.seatalk.*`
-every 10 s.
+every 10 s. They do not include `sk_filtered` and `sk_stale`.
 
 ## Status
 

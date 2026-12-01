@@ -12,8 +12,8 @@
  *  - on_sk() runs on espOS's Signal K stream task: it copies nothing it does
  *    not need, takes only st_core_set_value()'s short mutex and a short
  *    spinlock for the source filter, and never calls an espos_sk_* that
- *    waits. The fallback state (s_true, s_mag_ms, s_var_*) is touched only
- *    there, so it needs no lock.
+ *    waits. The fallback state (s_mag, s_var*) and s_age are touched only
+ *    there, so they need no lock.
  *  - the small "st_sk" task applies the config (the espos_config change
  *    callback only wakes it, debounced, because an import fires one callback
  *    per key) and publishes the diagnostics every 10 s while the Signal K
@@ -71,6 +71,10 @@ typedef struct {
     int64_t mag_ms;  /* last direct magnetic number */
 } mag_state_t;
 static mag_state_t s_mag[2] = {{0, ST_SK_NEVER, ST_SK_NEVER}, {0, ST_SK_NEVER, ST_SK_NEVER}};
+/* Age of what arrives, per subscription. Stream task only. */
+static st_sk_age_t s_age[ST_SK_N_SUBS];
+static int64_t s_newest_ms = ST_SK_NEVER;
+
 static double s_var;
 static int64_t s_var_ms = ST_SK_NEVER;
 
@@ -193,8 +197,13 @@ static void on_sk(const espos_sk_update_t *u, void *arg)
         s_st.bad_value++;
         return;
     }
-    const bool is_null = kind == ST_SK_VAL_NULL;
     const int64_t now_ms = esp_timer_get_time() / 1000;
+    const uint32_t limit_ms = sub->role == ST_SK_ROLE_VARIATION ? ST_SK_VARIATION_MAX_AGE_MS : s_stale_ms;
+    if (!st_sk_age_fresh(&s_age[sub - st_sk_subs(NULL)], &s_newest_ms, u->source, u->timestamp, now_ms, limit_ms)) {
+        s_st.stale++;
+        return;
+    }
+    const bool is_null = kind == ST_SK_VAL_NULL;
 
     switch (sub->role) {
     case ST_SK_ROLE_DIRECT: {
@@ -591,6 +600,7 @@ void st_sk_get_stats(st_sk_stats_t *out)
     out->bad_value = s_st.bad_value;
     out->substituted = s_st.substituted;
     out->native_dropped = s_st.native_dropped;
+    out->stale = s_st.stale;
 }
 
 const char *st_sk_own_label(void)

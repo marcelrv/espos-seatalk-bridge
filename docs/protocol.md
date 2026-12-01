@@ -262,6 +262,7 @@ Each datagram type (00, 10, 11, 20, ...) has its own entry in the config. The sa
 - **Signal K → bus:**
   - `espos_sk_subscribe(path, period)` for each **configured** path. The subscription period throttles the input, and a value only lands in its slot when it's fresher than the slot's rate.
   - **Loop prevention, layer 3:** ignore updates whose `$source` is our own device. Never send a value back to SeaTalk that came from SeaTalk.
+  - **Old values:** an update counts as fresh only while its source's timestamp on that path keeps advancing; after the stale timeout the repeats are ignored (counted as `sk_stale`). Needed because a plugin can keep recomputing a value from an old reading, with the old timestamp. An update is also counted when a new source finds all entries in use. A source seen for the first time is ignored when its timestamp is older than the newest one accepted by more than the timeout. Updates without a readable timestamp are always accepted. No clock is needed. For variation the timeout is 10 minutes.
   - What goes to the bus follows the per-datagram `mode` (§7.1).
 - **Later: autopilot.** `espos_sk_put_handler_register("steering.autopilot.state", …)` and similar PUT handlers → 0x86 keystrokes at HIGH priority.
 - Config through espOS's JSON descriptors (`config/seatalk.json`): idle wait, rates, path allow-list, stale timeouts.
