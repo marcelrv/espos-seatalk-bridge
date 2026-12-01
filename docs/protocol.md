@@ -213,18 +213,30 @@ Pure functions, SI units in and out (Signal K conventions: m, m/s, rad, K; latit
 | 27 | `27 01 XX XX` | Water temp, (XXXX−100)/10 °C | `environment.water.temperature` | ↔ | ✓ |
 | 52 | `52 01 XX XX` | SOG, XXXX/10 kn | `navigation.speedOverGround` | ↔ | ✓ |
 | 53 | `53 U0 VW` | COG, magnetic | `navigation.courseOverGroundMagnetic` | ↔ | ✓ |
+| 84 | `84 U6 VW XY 0Z 0M RR SS TT` | Autopilot status: heading, target heading, rudder, mode | `navigation.headingMagnetic`, `steering.autopilot.target.headingMagnetic`, `steering.rudderAngle`, `steering.autopilot.state` | → SK (decode only) | – |
 | 89 | `89 U2 VW XY 2Z` | Compass heading, magnetic | `navigation.headingMagnetic` | ↔ | ✓ |
+| 95 | `95 U6 VW XY 0Z 00 RR 00 0T` | Autopilot status while a value is being set (replaces 84): same fields as 84 | as 84 | → SK (decode only) | – |
 | 9C | `9C U1 VW RR` | Heading + rudder | `navigation.headingMagnetic`, `steering.rudderAngle` | ↔ | ✓ |
 | 30 | `30 X0 0Y` | Lamp level (ST50 sends `30 70 0X`) | – (internal / optional) | ← ST | **measured** RX |
 
 Heading encoding (53/89/9C): base `deg = (U & 3)*90 + (VW & 0x3F)*2 + corr`. Per Knauf rev. 3.23, the fine correction is command-specific: for `53` and `89`, `corr = (U & 0xC) / 8` (e.g., `89 82 00 00 20` → 1°); for `9C`, `corr` is the number of set bits in `U & 0xC` (`0` for `0x0`, `1` for `0x4`/`0x8`, `2` for `0xC`, e.g., `9C 81 00 00` → 1°).
+
+**84 and 95** (9 bytes, decode only, period 0, no `p_` key):
+- Heading: as 9C (`U` high nibble of byte 1, `VW` byte 2), including the turning-right flag (`U & 8`).
+- Target heading: `((V & 0xC) >> 2) * 90 + XY / 2` degrees, with `V` the **high** nibble of `VW` (bits 6-7 of byte 2; the heading uses the low 6 bits and `U`, so the two do not overlap). Half degrees are kept; 360 or more is not published.
+- Rudder: `RR` as signed degrees, positive = starboard.
+- State from `Z` (low nibble of byte 4): `Z & 2` clear = standby, set = auto, then `Z & 4` = wind, then `Z & 8` = route (later wins). Published as `standby`, `auto`, `wind`, `route`.
+- 84 only: `M & 4` sets the off-course flag and `M & 8` the wind-shift flag (decoded, not published; see issue #14). 95 has no alarm byte.
+- The remaining bytes (`SS`, `TT`, high nibbles of bytes 4 and 5) are ignored.
+- A received 84 or 95 does **not** pause our 89/9C transmission: displays such as the ST50 read heading from 89, so an autopilot that sends 84 must not silence it. There is no scheduler change.
+- Both layouts come from Knauf rev. 3.23 and SignalK's parser; they are **not verified against a bus capture**, and 95 is not decoded by SignalK's parser at all.
 
 **Decoder rules:**
 - Respect the unit/flag bits that Signal K's own parser ignores: metric flag in 00 (Y & 4), m/s flag in 11 (0x80), validity/MPH flags in 26.
 - Unknown datagram types → raw callback only (for `$STALK` later), never dropped silently in the stats.
 
 ### 6.2 Later
-- 84 (autopilot status) and 86 (keystrokes) for the wireless remote and autopilot control. Key codes come from Knauf, not from memory (brief §8).
+- 86 (keystrokes) for the wireless remote and autopilot control. Key codes come from Knauf, not from memory (brief §8).
 - 50/51/54/56/57 position, time and GPS data, if a GPS-less ST system needs them.
 - 85 cross-track/bearing, 82 waypoint name.
 

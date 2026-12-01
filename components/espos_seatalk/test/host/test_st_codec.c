@@ -461,9 +461,9 @@ static void test_table(void)
     const st_dgram_info_t *t = st_codec_table(&n);
     double rate = 0.0;
     st_decoded_t d;
-    uint8_t b[8] = {0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    uint8_t b[8] = {0x87, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
 
-    CHECK_EQ_INT(n, 15);
+    CHECK_EQ_INT(n, 17);
     for (i = 0; i < n; i++) {
         uint8_t o[18];
         uint8_t len;
@@ -489,38 +489,93 @@ static void test_table(void)
 
     CHECK(st_codec_info(0x30) != NULL);
     CHECK(!st_codec_info(0x30)->can_encode);
-    CHECK(st_codec_info(0x84) == NULL);
+    CHECK(st_codec_info(0x87) == NULL);
     CHECK_EQ_INT(st_codec_decode(b, 7, &d), ST_DEC_UNKNOWN);
-    CHECK_EQ_INT(st_codec_encode(0x84, all_get, NULL, b), 0);
+    CHECK_EQ_INT(st_codec_encode(0x87, all_get, NULL, b), 0);
+
+    /* 84 and 95: decode only, nothing sent, the four quantities in order. */
+    {
+        static const uint8_t cmds[] = {0x84, 0x95};
+        static const char *const names[] = {"autopilot_status", "autopilot_setting"};
+        int c;
+        for (c = 0; c < 2; c++) {
+            const st_dgram_info_t *a = st_codec_info(cmds[c]);
+            CHECK(a != NULL);
+            if (!a) continue;
+            CHECK_EQ_INT(a->len, 9);
+            CHECK(strcmp(a->name, names[c]) == 0);
+            CHECK(a->can_decode);
+            CHECK(!a->can_encode);
+            CHECK_EQ_INT(a->default_period_ms, 0);
+            CHECK_EQ_INT(a->q[0], ST_Q_HEADING_MAGNETIC);
+            CHECK_EQ_INT(a->q[1], ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC);
+            CHECK_EQ_INT(a->q[2], ST_Q_RUDDER_ANGLE);
+            CHECK_EQ_INT(a->q[3], ST_Q_AUTOPILOT_STATE);
+            CHECK_EQ_INT(a->q[4], ST_Q_NONE);
+            CHECK_EQ_INT(st_codec_encode(cmds[c], all_get, NULL, b), 0);
+        }
+    }
+    CHECK_EQ_INT(ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC, 13);
+    CHECK_EQ_INT(ST_Q_AUTOPILOT_STATE, 14);
+    CHECK_EQ_INT(ST_Q_COUNT, 15);
+    CHECK_EQ_INT(ST_AP_STANDBY, 0);
+    CHECK_EQ_INT(ST_AP_AUTO, 1);
+    CHECK_EQ_INT(ST_AP_WIND, 2);
+    CHECK_EQ_INT(ST_AP_ROUTE, 3);
 
     CHECK(strcmp(st_quantity_name(ST_Q_NONE), "none") == 0);
     CHECK(strcmp(st_quantity_name(ST_Q_DEPTH_BELOW_TRANSDUCER), "depth_below_transducer") == 0);
     CHECK(strcmp(st_quantity_name(ST_Q_LAMP_LEVEL), "lamp_level") == 0);
+    CHECK(strcmp(st_quantity_name(ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC), "autopilot_target_heading_magnetic") == 0);
+    CHECK(strcmp(st_quantity_name(ST_Q_AUTOPILOT_STATE), "autopilot_state") == 0);
     CHECK(strcmp(st_quantity_name(ST_Q_COUNT), "?") == 0);
     CHECK(strcmp(st_quantity_name((st_quantity_t)99), "?") == 0);
 }
 
-/* Every type's result is numbers for now, lists only the quantities of its
- * table row, and leaves nothing behind from an earlier use of the struct. */
+/* A sample datagram for a type that cannot be encoded. */
+static uint8_t sample_dgram(uint8_t cmd, uint8_t *o)
+{
+    static const uint8_t lamp[] = {0x30, 0x00, 0x0C};
+    static const uint8_t ap[] = {0x00, 0x36, 0x10, 0x20, 0x02, 0x00, 0x03, 0x00, 0x00};
+    if (cmd == 0x30) {
+        memcpy(o, lamp, sizeof lamp);
+        return sizeof lamp;
+    }
+    if (cmd == 0x84 || cmd == 0x95) {
+        memcpy(o, ap, sizeof ap);
+        o[0] = cmd;
+        return sizeof ap;
+    }
+    return 0; /* a new decode-only type needs a sample here */
+}
+
+/* Every type's result lists only the quantities of its table row, in a kind
+ * that suits the quantity (a code for the autopilot state, else a number),
+ * and leaves nothing behind from an earlier use of the struct. */
 static void test_result_shape(void)
 {
     uint8_t n = 0, i, k, m;
     const st_dgram_info_t *t = st_codec_table(&n);
     CHECK(n <= ST_CODEC_MAX_TYPES);
     for (i = 0; i < n; i++) {
-        uint8_t o[18] = {0x30, 0x00, 0x0C}; /* lamp: can't be encoded */
-        uint8_t len = 3;
+        uint8_t o[18];
+        uint8_t len;
         st_decoded_t d;
-        if (t[i].can_encode) len = st_codec_encode(t[i].cmd, all_get, NULL, o);
+        len = t[i].can_encode ? st_codec_encode(t[i].cmd, all_get, NULL, o) : sample_dgram(t[i].cmd, o);
+        CHECK(len > 0);
         memset(&d, 0xFF, sizeof d);
         CHECK_EQ_INT(st_codec_decode(o, len, &d), ST_DEC_OK);
         CHECK(d.n >= 1 && d.n <= ST_DEC_MAX_VALUES);
         CHECK_EQ_INT(d.flags & 0xFFFF0000u, 0);
         for (k = 0; k < d.n; k++) {
             bool listed = false;
-            CHECK_EQ_INT(d.v[k].kind, ST_V_NUMBER);
+            CHECK_EQ_INT(d.v[k].kind, d.v[k].q == ST_Q_AUTOPILOT_STATE ? ST_V_CODE : ST_V_NUMBER);
             for (m = 0; m < ST_DGRAM_MAX_Q; m++) listed = listed || t[i].q[m] == d.v[k].q;
             CHECK(listed);
+        }
+        if (t[i].cmd == 0x84 || t[i].cmd == 0x95) {
+            CHECK_EQ_INT(d.n, 4);
+            for (k = 0; k < 4; k++) CHECK_EQ_INT(d.v[k].q, t[i].q[k]);
         }
         for (; k < ST_DEC_MAX_VALUES; k++) {
             CHECK_EQ_INT(d.v[k].q, ST_Q_NONE);
@@ -529,6 +584,223 @@ static void test_result_shape(void)
         }
     }
     CHECK_EQ_INT(ST_V_NUMBER, 0);
+}
+
+/* ---- 7b. autopilot status 84 and 95 ---------------------------------- */
+
+/* 84 U6 VW XY 0Z 0M RR SS TT / 95 U6 VW XY 0Z 00 RR 00 0T, with the
+ * unused bytes set to values that must not matter. */
+static void mk_ap(uint8_t cmd, unsigned u, unsigned vw, unsigned xy, unsigned z, unsigned m, unsigned rr, uint8_t *b)
+{
+    b[0] = cmd;
+    b[1] = (uint8_t)((u << 4) | 0x6);
+    b[2] = (uint8_t)vw;
+    b[3] = (uint8_t)xy;
+    b[4] = (uint8_t)(0xA0 | z); /* high nibble ignored */
+    b[5] = (uint8_t)m;
+    b[6] = (uint8_t)rr;
+    b[7] = 0x5A;
+    b[8] = 0xA5;
+}
+
+/* Decode and check the four values against hand-calculated numbers. */
+static void expect_ap(const uint8_t *b, double hdg_deg, double tgt_deg, double rud_deg, int state, uint32_t flags,
+                      int line)
+{
+    st_decoded_t d;
+    st_dec_status_t r = dec(b, 9, &d);
+    if (r != ST_DEC_OK || d.n != 4 || d.v[0].q != ST_Q_HEADING_MAGNETIC ||
+        d.v[1].q != ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC || d.v[2].q != ST_Q_RUDDER_ANGLE ||
+        d.v[3].q != ST_Q_AUTOPILOT_STATE || d.v[0].kind != ST_V_NUMBER || d.v[1].kind != ST_V_NUMBER ||
+        d.v[2].kind != ST_V_NUMBER || d.v[3].kind != ST_V_CODE || fabs(d.v[0].value - hdg_deg * DEG) > 1e-9 ||
+        fabs(d.v[1].value - tgt_deg * DEG) > 1e-9 || fabs(d.v[2].value - rud_deg * DEG) > 1e-9 ||
+        d.v[3].code != state || d.flags != flags) {
+        printf("%s:%d: autopilot vector %02X %02X %02X %02X %02X %02X %02X failed (status %d, n %d)\n"
+               "    expected hdg %g tgt %g rud %g state %d flags %X\n",
+               __FILE__, line, b[0], b[1], b[2], b[3], b[4], b[5], b[6], (int)r, d.n, hdg_deg, tgt_deg, rud_deg,
+               state, (unsigned)flags);
+        if (r == ST_DEC_OK && d.n == 4)
+            printf("    actual   hdg %g tgt %g rud %g state %d flags %X\n", d.v[0].value / DEG, d.v[1].value / DEG,
+                   d.v[2].value / DEG, (int)d.v[3].code, (unsigned)d.flags);
+        g_failures++;
+    }
+}
+
+#define EXPECT_AP(b, h, t, r, s, f) expect_ap((b), (h), (t), (r), (s), (f), __LINE__)
+
+static void test_autopilot(void)
+{
+    static const uint8_t cmds[] = {0x84, 0x95};
+    uint8_t b[9];
+    st_decoded_t d;
+    unsigned c, u, vw, v, z;
+
+    for (c = 0; c < 2; c++) {
+        const uint8_t cmd = cmds[c];
+        const unsigned M = cmd == 0x84 ? 1 : 0; /* alarm byte only in 84 */
+
+        /* Whole example: heading 34 (U=C: 0*90 + 16*2 + 2), turning right;
+         * target V=9 (quadrant 2) 180 + 0x21/2 = 196.5; rudder +5; auto. */
+        mk_ap(cmd, 0xC, 0x90 | 0x10, 0x21, 0x2, 0, 5, b);
+        EXPECT_AP(b, 34, 196.5, 5, ST_AP_AUTO, ST_DF_TURNING_RIGHT);
+
+        /* every state */
+        mk_ap(cmd, 0, 0, 0, 0x0, 0, 0, b); EXPECT_AP(b, 0, 0, 0, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0, 0, 0, 0x1, 0, 0, b); EXPECT_AP(b, 0, 0, 0, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0, 0, 0, 0x2, 0, 0, b); EXPECT_AP(b, 0, 0, 0, ST_AP_AUTO, 0);
+        mk_ap(cmd, 0, 0, 0, 0x3, 0, 0, b); EXPECT_AP(b, 0, 0, 0, ST_AP_AUTO, 0);
+        mk_ap(cmd, 0, 0, 0, 0x4, 0, 0, b); EXPECT_AP(b, 0, 0, 0, ST_AP_WIND, 0);
+        mk_ap(cmd, 0, 0, 0, 0x6, 0, 0, b); EXPECT_AP(b, 0, 0, 0, ST_AP_WIND, 0);
+        mk_ap(cmd, 0, 0, 0, 0x8, 0, 0, b); EXPECT_AP(b, 0, 0, 0, ST_AP_ROUTE, 0);
+        mk_ap(cmd, 0, 0, 0, 0xA, 0, 0, b); EXPECT_AP(b, 0, 0, 0, ST_AP_ROUTE, 0);
+        /* priority: route beats wind beats auto beats standby */
+        mk_ap(cmd, 0, 0, 0, 0xC, 0, 0, b); EXPECT_AP(b, 0, 0, 0, ST_AP_ROUTE, 0);
+        mk_ap(cmd, 0, 0, 0, 0xE, 0, 0, b); EXPECT_AP(b, 0, 0, 0, ST_AP_ROUTE, 0);
+        mk_ap(cmd, 0, 0, 0, 0xF, 0, 0, b); EXPECT_AP(b, 0, 0, 0, ST_AP_ROUTE, 0);
+        /* the high nibble of byte 4 never counts */
+        for (z = 0; z < 16; z++) {
+            st_decoded_t lo, hi;
+            mk_ap(cmd, 0, 0, 0, z, 0, 0, b);
+            CHECK_EQ_INT(dec(b, 9, &lo), ST_DEC_OK);
+            b[4] = (uint8_t)(0xF0 | z);
+            CHECK_EQ_INT(dec(b, 9, &hi), ST_DEC_OK);
+            CHECK_EQ_INT(lo.v[3].code, hi.v[3].code);
+            b[4] = (uint8_t)z;
+            CHECK_EQ_INT(dec(b, 9, &hi), ST_DEC_OK);
+            CHECK_EQ_INT(lo.v[3].code, hi.v[3].code);
+        }
+
+        /* alarm flags: 84 only, M & 4 off course, M & 8 wind shift */
+        mk_ap(cmd, 0, 0, 0, 0, 0x04, 0, b); EXPECT_AP(b, 0, 0, 0, ST_AP_STANDBY, M ? ST_DF_OFF_COURSE : 0);
+        mk_ap(cmd, 0, 0, 0, 0, 0x08, 0, b); EXPECT_AP(b, 0, 0, 0, ST_AP_STANDBY, M ? ST_DF_WIND_SHIFT : 0);
+        mk_ap(cmd, 0, 0, 0, 0, 0x0C, 0, b);
+        EXPECT_AP(b, 0, 0, 0, ST_AP_STANDBY, M ? (ST_DF_OFF_COURSE | ST_DF_WIND_SHIFT) : 0);
+        mk_ap(cmd, 0, 0, 0, 0, 0x03, 0, b); EXPECT_AP(b, 0, 0, 0, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0, 0, 0, 0, 0xF3, 0, b); EXPECT_AP(b, 0, 0, 0, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0, 0, 0, 0, 0xFC, 0, b);
+        EXPECT_AP(b, 0, 0, 0, ST_AP_STANDBY, M ? (ST_DF_OFF_COURSE | ST_DF_WIND_SHIFT) : 0);
+        CHECK_EQ_INT(ST_DF_OFF_COURSE, 0x0200);
+        CHECK_EQ_INT(ST_DF_WIND_SHIFT, 0x0400);
+
+        /* headings: all four quadrants, no odd degree. VW = 0x10 -> 32. */
+        mk_ap(cmd, 0x0, 0x10, 0, 0, 0, 0, b); EXPECT_AP(b, 32, 0, 0, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0x1, 0x10, 0, 0, 0, 0, b); EXPECT_AP(b, 122, 0, 0, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0x2, 0x10, 0, 0, 0, 0, b); EXPECT_AP(b, 212, 0, 0, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0x3, 0x10, 0, 0, 0, 0, b); EXPECT_AP(b, 302, 0, 0, ST_AP_STANDBY, 0);
+        /* odd degree per quadrant: U & 0xC = 4 -> +1, 8 -> +1 (turning right), 0xC -> +2 */
+        mk_ap(cmd, 0x4, 0x10, 0, 0, 0, 0, b); EXPECT_AP(b, 33, 0, 0, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0x8, 0x10, 0, 0, 0, 0, b); EXPECT_AP(b, 33, 0, 0, ST_AP_STANDBY, ST_DF_TURNING_RIGHT);
+        mk_ap(cmd, 0xC, 0x10, 0, 0, 0, 0, b); EXPECT_AP(b, 34, 0, 0, ST_AP_STANDBY, ST_DF_TURNING_RIGHT);
+        mk_ap(cmd, 0x5, 0x10, 0, 0, 0, 0, b); EXPECT_AP(b, 123, 0, 0, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0x9, 0x10, 0, 0, 0, 0, b); EXPECT_AP(b, 123, 0, 0, ST_AP_STANDBY, ST_DF_TURNING_RIGHT);
+        mk_ap(cmd, 0xD, 0x10, 0, 0, 0, 0, b); EXPECT_AP(b, 124, 0, 0, ST_AP_STANDBY, ST_DF_TURNING_RIGHT);
+        mk_ap(cmd, 0x6, 0x10, 0, 0, 0, 0, b); EXPECT_AP(b, 213, 0, 0, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0xA, 0x10, 0, 0, 0, 0, b); EXPECT_AP(b, 213, 0, 0, ST_AP_STANDBY, ST_DF_TURNING_RIGHT);
+        mk_ap(cmd, 0xE, 0x10, 0, 0, 0, 0, b); EXPECT_AP(b, 214, 0, 0, ST_AP_STANDBY, ST_DF_TURNING_RIGHT);
+        mk_ap(cmd, 0x7, 0x10, 0, 0, 0, 0, b); EXPECT_AP(b, 303, 0, 0, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0xB, 0x10, 0, 0, 0, 0, b); EXPECT_AP(b, 303, 0, 0, ST_AP_STANDBY, ST_DF_TURNING_RIGHT);
+        mk_ap(cmd, 0xF, 0x10, 0, 0, 0, 0, b); EXPECT_AP(b, 304, 0, 0, ST_AP_STANDBY, ST_DF_TURNING_RIGHT);
+        /* the largest sum wraps: 270 + 126 = 396 -> 36 */
+        mk_ap(cmd, 0x3, 0x3F, 0, 0, 0, 0, b); EXPECT_AP(b, 36, 0, 0, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0xF, 0x3F, 0, 0, 0, 0, b); EXPECT_AP(b, 38, 0, 0, ST_AP_STANDBY, ST_DF_TURNING_RIGHT);
+
+        /* target: V = high nibble of byte 2, XY half degrees */
+        mk_ap(cmd, 0, 0x00, 0x00, 0, 0, 0, b); EXPECT_AP(b, 0, 0, 0, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0, 0x00, 0x01, 0, 0, 0, b); EXPECT_AP(b, 0, 0.5, 0, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0, 0x00, 0x02, 0, 0, 0, b); EXPECT_AP(b, 0, 1, 0, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0, 0x00, 0xB3, 0, 0, 0, b); EXPECT_AP(b, 0, 89.5, 0, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0, 0x40, 0x00, 0, 0, 0, b); EXPECT_AP(b, 0, 90, 0, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0, 0x80, 0x00, 0, 0, 0, b); EXPECT_AP(b, 0, 180, 0, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0, 0xC0, 0x00, 0, 0, 0, b); EXPECT_AP(b, 0, 270, 0, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0, 0xC0, 0xB3, 0, 0, 0, b); EXPECT_AP(b, 0, 359.5, 0, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0, 0x40, 0x2D, 0, 0, 0, b); EXPECT_AP(b, 0, 112.5, 0, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0, 0x80, 0xB4, 0, 0, 0, b); EXPECT_AP(b, 0, 270, 0, ST_AP_STANDBY, 0);
+        /* only V & 0xC counts for the target: each quadrant over its four V
+         * values (bits 4-5 of byte 2 are heading: 32 degrees per step) */
+        for (v = 0; v < 16; v++) {
+            const double quad[4] = {0, 90, 180, 270};
+            mk_ap(cmd, 0, v << 4, 0x0A, 0, 0, 0, b); /* XY = 10 -> 5 deg */
+            EXPECT_AP(b, 32.0 * (v % 4), quad[v / 4] + 5.0, 0, ST_AP_STANDBY, 0);
+        }
+        /* not wrapped: 270 + 255/2 */
+        /* a target of 360 or more is left out, the rest stays */
+        for (unsigned xy = 180; xy < 256; xy++) {
+            st_decoded_t d;
+            mk_ap(cmd, 0, 0xC0, xy, 2, 0, 5, b);
+            CHECK_EQ_INT(st_codec_decode(b, 9, &d), ST_DEC_OK);
+            CHECK_EQ_INT(d.n, 3);
+            CHECK_EQ_INT(d.v[0].q, ST_Q_HEADING_MAGNETIC);
+            CHECK_EQ_INT(d.v[1].q, ST_Q_RUDDER_ANGLE);
+            CHECK_EQ_INT(d.v[2].q, ST_Q_AUTOPILOT_STATE);
+            CHECK_EQ_INT(d.v[2].code, ST_AP_AUTO);
+        }
+
+        /* rudder: signed degrees */
+        mk_ap(cmd, 0, 0, 0, 0, 0, 0x00, b); EXPECT_AP(b, 0, 0, 0, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0, 0, 0, 0, 0, 0x01, b); EXPECT_AP(b, 0, 0, 1, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0, 0, 0, 0, 0, 0x14, b); EXPECT_AP(b, 0, 0, 20, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0, 0, 0, 0, 0, 0x7F, b); EXPECT_AP(b, 0, 0, 127, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0, 0, 0, 0, 0, 0xFF, b); EXPECT_AP(b, 0, 0, -1, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0, 0, 0, 0, 0, 0xEC, b); EXPECT_AP(b, 0, 0, -20, ST_AP_STANDBY, 0);
+        mk_ap(cmd, 0, 0, 0, 0, 0, 0x80, b); EXPECT_AP(b, 0, 0, -128, ST_AP_STANDBY, 0);
+
+        /* the target's quadrant bits (6-7 of byte 2) do not disturb the
+         * heading (U and bits 0-5), nor U the target */
+        for (v = 0; v < 16; v++) {
+            for (u = 0; u < 16; u++) {
+                st_decoded_t a, ref;
+                mk_ap(cmd, u, 0x15, 0x2D, 0, 0, 0, b);
+                CHECK_EQ_INT(dec(b, 9, &ref), ST_DEC_OK);
+                mk_ap(cmd, u, ((v & 0xC) << 4) | 0x15, 0x2D, 0, 0, 0, b);
+                CHECK_EQ_INT(dec(b, 9, &a), ST_DEC_OK);
+                CHECK(a.v[0].value == ref.v[0].value); /* same U and low 6 bits: same heading */
+                mk_ap(cmd, 0, ((v & 0xC) << 4) | 0x15, 0x2D, 0, 0, 0, b);
+                CHECK_EQ_INT(dec(b, 9, &ref), ST_DEC_OK);
+                CHECK(a.v[1].value == ref.v[1].value); /* same V and XY: same target */
+            }
+        }
+
+        /* the bytes that carry nothing here do not matter */
+        mk_ap(cmd, 0x3, 0x55, 0x66, 0x2, 0, 0x03, b);
+        CHECK_EQ_INT(dec(b, 9, &d), ST_DEC_OK);
+        b[7] = 0x00; b[8] = 0xFF;
+        CHECK_EQ_INT(dec(b, 9, &d), ST_DEC_OK);
+        EXPECT_AP(b, 270 + 42 + 0, 90 + 51, 3, ST_AP_AUTO, 0);
+
+        /* wrong length: 8 and 10 bytes, and 0 / 1 */
+        mk_ap(cmd, 0, 0, 0, 0, 0, 0, b);
+        CHECK_EQ_INT(dec(b, 8, &d), ST_DEC_BAD_LENGTH);
+        CHECK_EQ_INT(d.n, 0);
+        {
+            uint8_t long_b[10];
+            memcpy(long_b, b, 9);
+            long_b[9] = 0;
+            CHECK_EQ_INT(dec(long_b, 10, &d), ST_DEC_BAD_LENGTH);
+            CHECK_EQ_INT(d.n, 0);
+        }
+        CHECK_EQ_INT(dec(b, 1, &d), ST_DEC_BAD_LENGTH);
+        CHECK_EQ_INT(dec(b, 9, &d), ST_DEC_OK);
+    }
+
+    /* 95 has no alarm byte: byte 5 is not read */
+    mk_ap(0x95, 0, 0, 0, 0, 0xFF, 0, b);
+    EXPECT_AP(b, 0, 0, 0, ST_AP_STANDBY, 0);
+
+    /* heading is exactly 9C's for every U and VW (84 and 95, 4096 inputs) */
+    for (c = 0; c < 2; c++) {
+        for (u = 0; u < 16; u++) {
+            for (vw = 0; vw < 256; vw++) {
+                st_decoded_t a, n9;
+                const uint8_t b9[4] = {0x9C, (uint8_t)((u << 4) | 1), (uint8_t)vw, 0x07};
+                mk_ap(cmds[c], u, vw, 0x00, 0, 0, 0x07, b);
+                CHECK_EQ_INT(dec(b9, 4, &n9), ST_DEC_OK);
+                CHECK_EQ_INT(dec(b, 9, &a), ST_DEC_OK);
+                CHECK(a.v[0].value == n9.v[0].value);
+                CHECK(a.v[2].value == n9.v[1].value); /* rudder too */
+                CHECK_EQ_INT(a.flags & ST_DF_TURNING_RIGHT, n9.flags & ST_DF_TURNING_RIGHT);
+            }
+        }
+    }
 }
 
 /* ---- 8. round trip sweeps --------------------------------------------- */
@@ -618,6 +890,7 @@ int main(void)
     RUN(test_missing);
     RUN(test_table);
     RUN(test_result_shape);
+    RUN(test_autopilot);
     RUN(test_roundtrip_sweep);
     return test_report();
 }

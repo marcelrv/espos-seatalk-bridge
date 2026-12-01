@@ -34,7 +34,11 @@ static const st_dgram_info_t k_table[] = {
     {0x30, 3, "lamp", true, false, {ST_Q_LAMP_LEVEL, ST_Q_NONE}, 0},
     {0x52, 4, "sog", true, true, {ST_Q_SPEED_OVER_GROUND, ST_Q_NONE}, 1000},
     {0x53, 3, "cog", true, true, {ST_Q_COURSE_OVER_GROUND_MAGNETIC, ST_Q_NONE}, 1000},
+    {0x84, 9, "autopilot_status", true, false,
+     {ST_Q_HEADING_MAGNETIC, ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC, ST_Q_RUDDER_ANGLE, ST_Q_AUTOPILOT_STATE}, 0},
     {0x89, 5, "compass", true, true, {ST_Q_HEADING_MAGNETIC, ST_Q_NONE}, 1000}, /* ST50 reads heading from 89 (measured) */
+    {0x95, 9, "autopilot_setting", true, false,
+     {ST_Q_HEADING_MAGNETIC, ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC, ST_Q_RUDDER_ANGLE, ST_Q_AUTOPILOT_STATE}, 0},
     {0x9C, 4, "heading_rudder", true, true, {ST_Q_HEADING_MAGNETIC, ST_Q_RUDDER_ANGLE}, 0}, /* autopilot style; ST50 ignores it */
 };
 
@@ -71,6 +75,8 @@ const char *st_quantity_name(st_quantity_t q)
         "heading_magnetic",
         "rudder_angle",
         "lamp_level",
+        "autopilot_target_heading_magnetic",
+        "autopilot_state",
     };
     if ((int)q < 0 || (int)q >= (int)ST_Q_COUNT) return "?";
     return names[q];
@@ -84,6 +90,15 @@ static void add(st_decoded_t *o, st_quantity_t q, double v)
     o->v[o->n].q = q;
     o->v[o->n].kind = ST_V_NUMBER;
     o->v[o->n].value = v;
+    o->n++;
+}
+
+static void add_code(st_decoded_t *o, st_quantity_t q, int32_t code)
+{
+    if (o->n >= ST_DEC_MAX_VALUES) return;
+    o->v[o->n].q = q;
+    o->v[o->n].kind = ST_V_CODE;
+    o->v[o->n].code = code;
     o->n++;
 }
 
@@ -105,6 +120,34 @@ static int heading_deg_53(const uint8_t *b)
     int u = b[1] >> 4;
     int vw = b[2];
     return (u & 0x3) * 90 + (vw & 0x3F) * 2 + (u & 0xC) / 8;
+}
+
+/* Heading of 9C, 84 and 95 (U = high nibble of byte 1, VW = byte 2): the low
+ * 6 bits of VW are the half-quadrant, U & 3 the quadrant, U & 0xC the odd
+ * degree. Sets the turning-right flag (U & 8). */
+static int heading_deg_9c(const uint8_t *b, st_decoded_t *out)
+{
+    int u = b[1] >> 4, vw = b[2];
+    int odd = (u & 0xC) ? (((u & 0xC) == 0xC) ? 2 : 1) : 0;
+    if (u & 8) out->flags |= ST_DF_TURNING_RIGHT;
+    return (u & 0x3) * 90 + (vw & 0x3F) * 2 + odd;
+}
+
+/* 84 and 95 share heading, target, rudder and mode (Knauf). Target: V = high
+ * nibble of byte 2 (bits 6-7 of it are the quadrant), XY = byte 3, in half
+ * degrees. Mode from Z = low nibble of byte 4. */
+static void decode_autopilot(const uint8_t *b, st_decoded_t *out)
+{
+    int v = b[2] >> 4, z = b[4] & 0x0F;
+    double target = (double)(((v & 0xC) >> 2) * 90) + (double)b[3] / 2.0;
+    int32_t state = ST_AP_STANDBY;
+    if (z & 2) state = ST_AP_AUTO;
+    if (z & 4) state = ST_AP_WIND;
+    if (z & 8) state = ST_AP_ROUTE;
+    add(out, ST_Q_HEADING_MAGNETIC, heading_rad(heading_deg_9c(b, out)));
+    if (target < 360.0) add(out, ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC, deg_to_rad(target)); /* else not a heading */
+    add(out, ST_Q_RUDDER_ANGLE, deg_to_rad((double)(int8_t)b[6]));
+    add_code(out, ST_Q_AUTOPILOT_STATE, state);
 }
 
 st_dec_status_t st_codec_decode(const uint8_t *b, uint8_t len, st_decoded_t *out)
@@ -197,18 +240,21 @@ st_dec_status_t st_codec_decode(const uint8_t *b, uint8_t len, st_decoded_t *out
     case 0x53:
         add(out, ST_Q_COURSE_OVER_GROUND_MAGNETIC, heading_rad(heading_deg_53(b)));
         break;
+    case 0x84:
+        if (b[5] & 4) out->flags |= ST_DF_OFF_COURSE;
+        if (b[5] & 8) out->flags |= ST_DF_WIND_SHIFT;
+        decode_autopilot(b, out);
+        break;
+    case 0x95:
+        decode_autopilot(b, out);
+        break;
     case 0x89:
         add(out, ST_Q_HEADING_MAGNETIC, heading_rad(heading_deg_53(b)));
         break;
-    case 0x9C: {
-        int u = b[1] >> 4, vw = b[2];
-        int odd = (u & 0xC) ? (((u & 0xC) == 0xC) ? 2 : 1) : 0;
-        int deg = (u & 0x3) * 90 + (vw & 0x3F) * 2 + odd;
-        if (u & 8) out->flags |= ST_DF_TURNING_RIGHT;
-        add(out, ST_Q_HEADING_MAGNETIC, heading_rad(deg));
+    case 0x9C:
+        add(out, ST_Q_HEADING_MAGNETIC, heading_rad(heading_deg_9c(b, out)));
         add(out, ST_Q_RUDDER_ANGLE, deg_to_rad((double)(int8_t)b[3]));
         break;
-    }
     default:
         return ST_DEC_UNKNOWN;
     }
