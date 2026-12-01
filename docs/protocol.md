@@ -194,7 +194,7 @@ The idea was that releasing the bus at the first wrong bit lets the other device
 
 ## 6. Codec (`st_codec`)
 
-Pure functions, SI units in and out (Signal K conventions: m, m/s, rad, K). Unit-tested on a PC with the byte examples below.
+Pure functions, SI units in and out (Signal K conventions: m, m/s, rad, K; latitude and longitude in degrees). A decoded datagram holds up to 8 values, each a number, a code (one of a fixed set), a short text, or a date or time part. The codec keeps no state: pairing parts from different datagrams (latitude with longitude, date with time) is up to the adapter. Unit-tested on a PC with the byte examples below.
 
 ### 6.1 v1 datagram set
 "Display ✓" means our encoder output is shown correctly by the ST50 Multi (st50-emulator).
@@ -256,6 +256,7 @@ Each datagram type (00, 10, 11, 20, ...) has its own entry in the config. The sa
 ### 7.2 Data flow
 
 - **Bus → Signal K:** every valid foreign datagram → codec → `espos_sk_publish_number(path, value)`.
+  - Texts and codes go out as JSON strings with `espos_sk_publish_json()`, escaped because the bytes come from the bus.
   - The source label is espOS's own (`espos.<hostname>`), which is how loop prevention recognises our values.
   - Throttle at most per path, with espOS batching (`sk.batch_ms`).
 - **Signal K → bus:**

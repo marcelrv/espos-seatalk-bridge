@@ -59,7 +59,7 @@ static volatile st_sk_stats_t s_st;
 
 /* Config the stream task reads. */
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
-static char s_filter[ST_Q_COUNT][FILTER_MAX + 1]; /* guarded by s_mux */
+static char s_filter[ST_SK_N_SRC][FILTER_MAX + 1]; /* by st_sk_src_index(); guarded by s_mux */
 static volatile bool s_mag_fallback = true;
 static volatile uint32_t s_stale_ms = 5000;
 
@@ -83,6 +83,23 @@ static int64_t s_hdg_native_ms = ST_SK_NEVER; /* heading last set (direct or der
 
 /* ------------------------------------------------------------ bus -> SK */
 
+static esp_err_t publish_value(const char *path, const st_value_t *v)
+{
+    switch (v->kind) {
+    case ST_V_NUMBER:
+        return isfinite(v->value) ? espos_sk_publish_number(path, v->value) : ESP_ERR_INVALID_ARG;
+    case ST_V_CODE:
+    case ST_V_TEXT: {
+        char json[64];
+        return st_sk_format_json(v, json, sizeof json) ? espos_sk_publish_json(path, json) : ESP_ERR_INVALID_ARG;
+    }
+    case ST_V_DATE: /* parts: not a Signal K value until they are paired */
+    case ST_V_TIME:
+        break;
+    }
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
 static void on_rx(st_link_event_t ev, const st_datagram_t *dg, st_dec_status_t ds, const st_decoded_t *dec,
                   bool forward, void *arg)
 {
@@ -92,7 +109,7 @@ static void on_rx(st_link_event_t ev, const st_datagram_t *dg, st_dec_status_t d
     }
     for (uint8_t i = 0; i < dec->n && i < ST_DEC_MAX_VALUES; i++) {
         const char *path = st_sk_path_of(dec->v[i].q);
-        if (path && isfinite(dec->v[i].value) && espos_sk_publish_number(path, dec->v[i].value) == ESP_OK) {
+        if (path && publish_value(path, &dec->v[i]) == ESP_OK) {
             s_st.published++;
         }
     }
@@ -108,10 +125,14 @@ static void on_rx(st_link_event_t ev, const st_datagram_t *dg, st_dec_status_t d
 
 static bool filter_allows(st_quantity_t q, const char *source)
 {
+    const int f = st_sk_src_index(q);
+    if (f < 0) {
+        return true;
+    }
     bool ok = true;
     portENTER_CRITICAL(&s_mux);
-    if (s_filter[q][0] != '\0') {
-        ok = source && strcmp(source, s_filter[q]) == 0;
+    if (s_filter[f][0] != '\0') {
+        ok = source && strcmp(source, s_filter[f]) == 0;
     }
     portEXIT_CRITICAL(&s_mux);
     return ok;
@@ -285,6 +306,10 @@ static void apply_config(void)
     size_t nq = 0;
     const st_sk_qpath_t *qp = st_sk_qpaths(&nq);
     for (size_t i = 0; i < nq; i++) {
+        const int f = st_sk_src_index(qp[i].q);
+        if (f < 0) { /* decode-only: no source to choose */
+            continue;
+        }
         char key[16];
         char val[FILTER_MAX + 1] = "";
         size_t len = 0;
@@ -293,7 +318,7 @@ static void apply_config(void)
             val[0] = '\0';
         }
         portENTER_CRITICAL(&s_mux);
-        memcpy(s_filter[qp[i].q], val, sizeof val);
+        memcpy(s_filter[f], val, sizeof val);
         portEXIT_CRITICAL(&s_mux);
     }
 }
@@ -336,6 +361,9 @@ static void check_descriptor(void)
     size_t nq = 0;
     const st_sk_qpath_t *qp = st_sk_qpaths(&nq);
     for (size_t i = 0; i < nq; i++) {
+        if (!qp[i].src) {
+            continue;
+        }
         snprintf(key, sizeof key, "src_%s", qp[i].src);
         if (!espos_config_find_key(ns, key)) {
             ESP_LOGE(TAG, "descriptor lacks key %s", key);

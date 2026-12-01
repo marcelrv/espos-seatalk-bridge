@@ -500,6 +500,37 @@ static void test_table(void)
     CHECK(strcmp(st_quantity_name((st_quantity_t)99), "?") == 0);
 }
 
+/* Every type's result is numbers for now, lists only the quantities of its
+ * table row, and leaves nothing behind from an earlier use of the struct. */
+static void test_result_shape(void)
+{
+    uint8_t n = 0, i, k, m;
+    const st_dgram_info_t *t = st_codec_table(&n);
+    CHECK(n <= ST_CODEC_MAX_TYPES);
+    for (i = 0; i < n; i++) {
+        uint8_t o[18] = {0x30, 0x00, 0x0C}; /* lamp: can't be encoded */
+        uint8_t len = 3;
+        st_decoded_t d;
+        if (t[i].can_encode) len = st_codec_encode(t[i].cmd, all_get, NULL, o);
+        memset(&d, 0xFF, sizeof d);
+        CHECK_EQ_INT(st_codec_decode(o, len, &d), ST_DEC_OK);
+        CHECK(d.n >= 1 && d.n <= ST_DEC_MAX_VALUES);
+        CHECK_EQ_INT(d.flags & 0xFFFF0000u, 0);
+        for (k = 0; k < d.n; k++) {
+            bool listed = false;
+            CHECK_EQ_INT(d.v[k].kind, ST_V_NUMBER);
+            for (m = 0; m < ST_DGRAM_MAX_Q; m++) listed = listed || t[i].q[m] == d.v[k].q;
+            CHECK(listed);
+        }
+        for (; k < ST_DEC_MAX_VALUES; k++) {
+            CHECK_EQ_INT(d.v[k].q, ST_Q_NONE);
+            CHECK_EQ_INT(d.v[k].kind, ST_V_NUMBER);
+            CHECK(d.v[k].value == 0.0);
+        }
+    }
+    CHECK_EQ_INT(ST_V_NUMBER, 0);
+}
+
 /* ---- 8. round trip sweeps --------------------------------------------- */
 
 typedef struct {
@@ -586,6 +617,7 @@ int main(void)
     RUN(test_clamping);
     RUN(test_missing);
     RUN(test_table);
+    RUN(test_result_shape);
     RUN(test_roundtrip_sweep);
     return test_report();
 }

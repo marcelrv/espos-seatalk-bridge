@@ -7,7 +7,8 @@
  * Pure C, no ESP-IDF, no Signal K: unit-tested on a PC (test/host).
  * Values are SI with Signal K's meaning and sign conventions:
  *   metres, m/s, radians, kelvin. Angles relative to the bow are -pi..pi
- *   (negative = port); headings/courses are 0..2pi.
+ *   (negative = port); headings/courses are 0..2pi. One exception: latitude
+ *   and longitude are degrees (north and east positive), as in Signal K.
  * Adapters map quantities to Signal K paths or NMEA 0183 sentences.
  *
  * Formulas: Thomas Knauf, "SeaTalk Technical Reference" (seatalk2.htm).
@@ -42,9 +43,36 @@ typedef enum {
     ST_Q_COUNT
 } st_quantity_t;
 
+/* What a value holds. NUMBER is 0, so a cleared value is the number 0. */
+typedef enum {
+    ST_V_NUMBER = 0, /* value */
+    ST_V_CODE,       /* code: one of a fixed set, named by the adapter */
+    ST_V_TEXT,       /* text: NUL-terminated, as received (not escaped) */
+    ST_V_DATE,       /* date (UTC) */
+    ST_V_TIME,       /* time (UTC) */
+} st_value_kind_t;
+
+#define ST_TEXT_MAX 8 /* longest text: the waypoint name in A1 */
+
+/* One decoded value; kind says which member is valid. The decoder has no
+ * state: pairing parts from different datagrams (latitude with longitude,
+ * date with time) is up to the adapter. */
 typedef struct {
     st_quantity_t q;
-    double value;
+    st_value_kind_t kind;
+    union {
+        double value;
+        int32_t code;
+        char text[ST_TEXT_MAX + 1];
+        struct {
+            uint16_t year; /* full year */
+            uint8_t month; /* 1..12 */
+            uint8_t day;   /* 1..31 */
+        } date;
+        struct {
+            uint8_t hour, min, sec;
+        } time;
+    };
 } st_value_t;
 
 /* Flags reported by the decoder (st_decoded_t.flags). */
@@ -66,12 +94,12 @@ typedef enum {
     ST_DEC_BAD_LENGTH,   /* known command, wrong length: drop and count */
 } st_dec_status_t;
 
-#define ST_DEC_MAX_VALUES 2
+#define ST_DEC_MAX_VALUES 8
 
 typedef struct {
     uint8_t n;
     st_value_t v[ST_DEC_MAX_VALUES];
-    uint16_t flags;
+    uint32_t flags;
 } st_decoded_t;
 
 /* Decode one complete, valid datagram (from st_link, ST_LINK_DATAGRAM only). */
@@ -87,6 +115,11 @@ typedef bool (*st_value_get_fn)(st_quantity_t q, double *value, void *arg);
  * total and trip. Out-of-range values are clamped to what the field holds. */
 uint8_t st_codec_encode(uint8_t cmd, st_value_get_fn get, void *arg, uint8_t *out);
 
+/* Most datagram types st_codec_table() may hold; every one gets a scheduler
+ * slot. Checked when st_codec.c is compiled. */
+#define ST_CODEC_MAX_TYPES 40
+#define ST_DGRAM_MAX_Q ST_DEC_MAX_VALUES
+
 /* Static description of a v1 datagram type. */
 typedef struct {
     uint8_t cmd;
@@ -94,7 +127,7 @@ typedef struct {
     const char *name;          /* "depth", "wind_angle", ... (config key) */
     bool can_decode;
     bool can_encode;
-    st_quantity_t q[ST_DEC_MAX_VALUES]; /* quantities it carries (ST_Q_NONE = unused) */
+    st_quantity_t q[ST_DGRAM_MAX_Q]; /* quantities it carries (ST_Q_NONE = unused) */
     uint32_t default_period_ms; /* spec 5.2 rule 6; 0 = not sent by default */
 } st_dgram_info_t;
 

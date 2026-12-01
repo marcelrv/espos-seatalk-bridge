@@ -44,13 +44,28 @@ static void test_path_table(void)
     CHECK(st_sk_path_of(ST_Q_LAMP_LEVEL) == NULL);
     CHECK(st_sk_path_of(ST_Q_NONE) == NULL);
 
-    /* Every real quantity except the lamp has exactly one row. */
+    /* At most one row per quantity; every row with a src has its own filter. */
     size_t n = 0;
     const st_sk_qpath_t *t = st_sk_qpaths(&n);
-    CHECK_EQ_INT(n, ST_Q_COUNT - 2);
+    CHECK_EQ_INT(n, 11);
+    int with_src = 0;
     for (size_t i = 0; i < n; i++) {
-        CHECK(t[i].src != NULL && strlen(t[i].src) + 4 <= 15); /* "src_<short>" fits an NVS key */
+        CHECK(t[i].q > ST_Q_NONE && t[i].q < ST_Q_COUNT);
+        CHECK(t[i].path != NULL && t[i].path[0] != '\0');
+        for (size_t j = i + 1; j < n; j++) {
+            CHECK(t[i].q != t[j].q);
+        }
+        if (t[i].src) { /* NULL = decode-only */
+            CHECK(strlen(t[i].src) + 4 <= 15); /* "src_<short>" fits an NVS key */
+            CHECK_EQ_INT(st_sk_src_index(t[i].q), with_src);
+            with_src++;
+        } else {
+            CHECK_EQ_INT(st_sk_src_index(t[i].q), -1);
+        }
     }
+    CHECK_EQ_INT(with_src, ST_SK_N_SRC);
+    CHECK_EQ_INT(st_sk_src_index(ST_Q_LAMP_LEVEL), -1);
+    CHECK_EQ_INT(st_sk_src_index(ST_Q_NONE), -1);
 }
 
 static void test_subs(void)
@@ -214,6 +229,68 @@ static void test_defective(void)
     CHECK(st_sk_defective_path(0x10) == NULL);
 }
 
+static st_value_t text_value(const char *bytes, size_t n)
+{
+    st_value_t v;
+    memset(&v, 0, sizeof v);
+    v.kind = ST_V_TEXT;
+    memcpy(v.text, bytes, n);
+    return v;
+}
+
+static void test_format_json(void)
+{
+    char b[64];
+    st_value_t v = text_value("WP01", 4);
+    CHECK_EQ_INT(st_sk_format_json(&v, b, sizeof b), 6);
+    CHECK(strcmp(b, "\"WP01\"") == 0);
+    v = text_value("", 0);
+    CHECK_EQ_INT(st_sk_format_json(&v, b, sizeof b), 2);
+    CHECK(strcmp(b, "\"\"") == 0);
+    v = text_value("A\\\"B", 4);
+    CHECK_EQ_INT(st_sk_format_json(&v, b, sizeof b), 8);
+    CHECK(strcmp(b, "\"A\\\\\\\"B\"") == 0);
+
+    /* Buffer sizes: exactly enough, one short, tiny. */
+    v = text_value("WP01", 4);
+    CHECK_EQ_INT(st_sk_format_json(&v, b, 7), 6);
+    memset(b, 'x', sizeof b);
+    CHECK_EQ_INT(st_sk_format_json(&v, b, 6), 0);
+    CHECK(b[0] == '\0' && b[6] == 'x'); /* nothing past the end */
+    CHECK_EQ_INT(st_sk_format_json(&v, b, 2), 0);
+    CHECK_EQ_INT(st_sk_format_json(&v, b, 0), 0);
+    CHECK_EQ_INT(st_sk_format_json(&v, NULL, 10), 0);
+    CHECK_EQ_INT(st_sk_format_json(NULL, b, sizeof b), 0);
+
+    /* The longest text, all escaped, fits ST_SK_JSON_TEXT_MAX. */
+    v = text_value("\"\"\"\"\"\"\"\"", ST_TEXT_MAX);
+    CHECK_EQ_INT(st_sk_format_json(&v, b, ST_SK_JSON_TEXT_MAX), ST_SK_JSON_TEXT_MAX - 1);
+
+    /* Unterminated, control and non-ASCII bytes are refused. */
+    v = text_value("123456789", ST_TEXT_MAX + 1);
+    CHECK_EQ_INT(st_sk_format_json(&v, b, sizeof b), 0);
+    v = text_value("A\x1f", 2);
+    CHECK_EQ_INT(st_sk_format_json(&v, b, sizeof b), 0);
+    v = text_value("A\x7f", 2);
+    CHECK_EQ_INT(st_sk_format_json(&v, b, sizeof b), 0);
+    v = text_value("A\xe9", 2);
+    CHECK_EQ_INT(st_sk_format_json(&v, b, sizeof b), 0);
+    CHECK(b[0] == '\0');
+
+    /* Unknown code, and kinds that are not strings. */
+    memset(&v, 0, sizeof v);
+    v.kind = ST_V_CODE;
+    v.code = 1;
+    CHECK(st_sk_code_name(ST_Q_NONE, 1) == NULL);
+    CHECK_EQ_INT(st_sk_format_json(&v, b, sizeof b), 0);
+    v.kind = ST_V_NUMBER;
+    CHECK_EQ_INT(st_sk_format_json(&v, b, sizeof b), 0);
+    v.kind = ST_V_DATE;
+    CHECK_EQ_INT(st_sk_format_json(&v, b, sizeof b), 0);
+    v.kind = ST_V_TIME;
+    CHECK_EQ_INT(st_sk_format_json(&v, b, sizeof b), 0);
+}
+
 /* ---- descriptor vs codec table ---- */
 
 static char *s_json;
@@ -301,6 +378,9 @@ static void test_descriptor_matches_codec(void)
     const st_sk_qpath_t *qp = st_sk_qpaths(&nq);
     for (size_t i = 0; i < nq; i++) {
         char key[24];
+        if (!qp[i].src) {
+            continue;
+        }
         snprintf(key, sizeof key, "src_%s", qp[i].src);
         const char *k = find_key_line(key);
         CHECK(k != NULL);
@@ -347,6 +427,7 @@ int main(void)
     RUN(test_derive_mag);
     RUN(test_subst);
     RUN(test_defective);
+    RUN(test_format_json);
     RUN(test_descriptor_matches_codec);
     return test_report();
 }
