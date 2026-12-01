@@ -9,7 +9,7 @@ if(CONFIG_ST_BRIDGE_SIM)
 endif()
 
 set(priv_reqs espos_core espos_sk espos_ota espos_config espos_httpd espos_seatalk
-              esp_driver_gpio esp_driver_uart esp_timer esp_system esp_hw_support
+              esp_driver_gpio esp_driver_uart esp_driver_usb_serial_jtag esp_timer esp_system esp_hw_support
               freertos esp_app_format)
 if(CONFIG_ST_BRIDGE_BENCH)
     list(APPEND priv_reqs nvs_flash lwip esp_driver_usb_serial_jtag)
