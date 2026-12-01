@@ -107,6 +107,44 @@ jobs:
       - name: Check the espOS web UI made it into the image
         run: test -s build/storage.bin
 
+  # The bench console, telnet mirror and simulator are off in every other build,
+  # so a break in their sources or requirements would otherwise go unseen.
+  # sdkconfig.local is the documented way to enable them (README "Bench
+  # console"); the espOS prologue appends it to SDKCONFIG_DEFAULTS.
+  firmware-bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Read pinned IDF version
+        id: idf
+        run: echo "version=$(cat .idf-version)" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to Docker Hub
+        if: vars.DOCKERHUB_USERNAME != ''
+        continue-on-error: true
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Enable the bench console
+        run: |
+          printf '%s\n' CONFIG_ST_BRIDGE_BENCH=y CONFIG_ST_BRIDGE_TELNET=y CONFIG_ST_BRIDGE_SIM=y > sdkconfig.local
+
+      - uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d # v1
+        with:
+          esp_idf_version: ${{ steps.idf.outputs.version }}
+          target: esp32s3
+          command: idf.py build
+
+      - name: Check the bench console was compiled in
+        run: grep -q 'define CONFIG_ST_BRIDGE_BENCH 1' build/config/sdkconfig.h
+
   # The component's standalone example: espOS from the ESP Component Registry
   # and espos_seatalk from this tree (override_path), no prologue. It is what
   # a project consuming the component looks like, so a change that breaks it

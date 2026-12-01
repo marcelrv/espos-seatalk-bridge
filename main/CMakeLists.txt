@@ -8,12 +8,12 @@ if(CONFIG_ST_BRIDGE_SIM)
     list(APPEND srcs st_sim.c)
 endif()
 
+# The last line is for the bench console, but unconditional: requirements are
+# expanded before sdkconfig is loaded, so a CONFIG_ test would not see it.
 set(priv_reqs espos_core espos_sk espos_ota espos_config espos_httpd espos_seatalk
               esp_driver_gpio esp_driver_uart esp_timer esp_system esp_hw_support
-              freertos esp_app_format)
-if(CONFIG_ST_BRIDGE_BENCH)
-    list(APPEND priv_reqs nvs_flash lwip esp_driver_usb_serial_jtag)
-endif()
+              freertos esp_app_format
+              nvs_flash lwip esp_driver_usb_serial_jtag)
 
 idf_component_register(SRCS ${srcs}
                        INCLUDE_DIRS .
