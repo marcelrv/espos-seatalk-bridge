@@ -344,8 +344,51 @@ static void print_sk_stats(void)
                   U(k.mag_derived), U(k.bad_value), U(k.substituted), U(k.native_dropped));
 }
 
+/* Hand-made datagrams: '=' hex digits '.'; never autopilot keys (86). */
+static bool hex_key(char c)
+{
+    static bool on;
+    static char h[40];
+    static size_t n;
+    if (!on) {
+        if (c != '=') {
+            return false;
+        }
+        on = true;
+        n = 0;
+        return true;
+    }
+    if (c == '.') {
+        uint8_t b[18];
+        size_t len = n / 2;
+        on = false;
+        h[n] = 0;
+        for (size_t i = 0; i < len && i < sizeof b; i++) {
+            const char t[3] = {h[2 * i], h[2 * i + 1], 0};
+            b[i] = (uint8_t)strtoul(t, NULL, 16);
+        }
+        if ((n & 1) || len < 3 || len > sizeof b || b[0] == 0x86 || (b[1] & 0x0F) + 3 != (int)len) {
+            st_con_printf("bad datagram %s\n", h);
+            return true;
+        }
+        st_con_printf("queued %s: %s\n", h, esp_err_to_name(st_core_send_once(b, (uint8_t)len, ST_PRIO_NORMAL)));
+        return true;
+    }
+    if (((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f')) && n < sizeof h - 4) {
+        h[n++] = c;
+        return true;
+    }
+    if (c != ' ') {
+        on = false;
+    }
+    return true;
+}
+
 static void handle_cmd(char c)
 {
+    if (hex_key(c)) {
+        return;
+    }
     switch (c) {
     case 'h': st_bench_print_help(); break;
     case 'k':
@@ -536,7 +579,7 @@ static void bench_task(void *arg)
 
 void st_bench_start(void)
 {
-    s_cmd_q = xQueueCreate(16, sizeof(char));
+    s_cmd_q = xQueueCreate(128, sizeof(char));
     if (s_cmd_q == NULL) {
         ESP_LOGE(TAG, "queue create failed");
         return;

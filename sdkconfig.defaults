@@ -12,3 +12,8 @@ CONFIG_ESPOS_SK_PENDING_MAX=16
 # espOS config change listeners: espOS's own modules plus three of ours
 # (st_sk, telnet console, RX/TX lights) come close to the default of 8.
 CONFIG_ESPOS_CONFIG_MAX_SUBSCRIBERS=12
+
+# Bench build, not for merging
+CONFIG_ST_BRIDGE_BENCH=y
+CONFIG_ST_BRIDGE_TELNET=y
+CONFIG_ST_BRIDGE_SIM=y
