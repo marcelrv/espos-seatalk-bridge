@@ -40,7 +40,7 @@ extern "C" {
 #define ST_SCHED_NATIVE_HOLD_MS 10000 /* rule 8 */
 #define ST_SCHED_MAX_RETRIES 5        /* rule 2 */
 #define ST_SCHED_DEFAULT_STALE_MS 5000
-#define ST_SCHED_MAX_SLOTS 24
+#define ST_SCHED_MAX_SLOTS ST_CODEC_MAX_TYPES /* so the table always fits */
 
 typedef enum {
     ST_MODE_OFF = 0,

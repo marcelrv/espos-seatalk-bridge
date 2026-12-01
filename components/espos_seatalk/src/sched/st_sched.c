@@ -77,7 +77,6 @@ void st_sched_init(st_sched_t *s, int64_t now_ms)
     const st_dgram_info_t *tab = st_codec_table(&n);
 
     memset(s, 0, sizeof(*s));
-    if (n > ST_SCHED_MAX_SLOTS) n = ST_SCHED_MAX_SLOTS;
     s->n_slots = n;
     s->now_ms = now_ms;
     for (i = 0; i < n; i++) {

@@ -17,16 +17,33 @@
 extern "C" {
 #endif
 
-/* Quantity <-> Signal K path. LAMP_LEVEL has no row (no Signal K path). */
+/* Quantity <-> Signal K path. LAMP_LEVEL has no row (no Signal K path).
+ * A quantity that only goes bus -> Signal K has no src: there is no Signal K
+ * source to choose, so no config key. */
 typedef struct {
     st_quantity_t q;
     const char *path;
-    const char *src; /* short name: config key "src_<src>" */
+    const char *src; /* short name: config key "src_<src>"; NULL = decode-only */
 } st_sk_qpath_t;
 
 const st_sk_qpath_t *st_sk_qpaths(size_t *count);
 const char *st_sk_path_of(st_quantity_t q);     /* NULL when q has no path */
 const char *st_sk_src_name_of(st_quantity_t q); /* "depth", "awa", ... or NULL */
+
+/* Rows with a src, numbered 0..ST_SK_N_SRC-1 in table order: the index of
+ * their source filter. -1 when q has none. */
+#define ST_SK_N_SRC 11
+int st_sk_src_index(st_quantity_t q);
+
+/* Name of a ST_V_CODE value as Signal K spells it; NULL when unknown. */
+const char *st_sk_code_name(st_quantity_t q, int32_t code);
+
+/* A ST_V_TEXT or ST_V_CODE value as a JSON string, quotes included. Returns
+ * its length, or 0 (buf is then "") for an unknown code, text that is
+ * unterminated or not printable ASCII, a buffer that is too small, or any
+ * other kind. ST_SK_JSON_TEXT_MAX always fits a ST_V_TEXT. */
+#define ST_SK_JSON_TEXT_MAX (ST_TEXT_MAX * 2 + 3)
+size_t st_sk_format_json(const st_value_t *v, char *buf, size_t size);
 
 typedef enum {
     ST_SK_ROLE_DIRECT = 0, /* value goes to quantity q as is */

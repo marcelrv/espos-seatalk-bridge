@@ -7,6 +7,7 @@
 
 #include <math.h>
 #include <stddef.h>
+#include <string.h>
 
 #define ST_PI 3.14159265358979323846
 #define ST_FT_M 0.3048
@@ -38,6 +39,7 @@ static const st_dgram_info_t k_table[] = {
 };
 
 #define TABLE_N (sizeof(k_table) / sizeof(k_table[0]))
+_Static_assert(TABLE_N <= ST_CODEC_MAX_TYPES, "raise ST_CODEC_MAX_TYPES: every type needs a scheduler slot");
 
 const st_dgram_info_t *st_codec_info(uint8_t cmd)
 {
@@ -78,7 +80,9 @@ const char *st_quantity_name(st_quantity_t q)
 
 static void add(st_decoded_t *o, st_quantity_t q, double v)
 {
+    if (o->n >= ST_DEC_MAX_VALUES) return;
     o->v[o->n].q = q;
+    o->v[o->n].kind = ST_V_NUMBER;
     o->v[o->n].value = v;
     o->n++;
 }
@@ -107,10 +111,7 @@ st_dec_status_t st_codec_decode(const uint8_t *b, uint8_t len, st_decoded_t *out
 {
     const st_dgram_info_t *info;
     if (!b || !out || len < 1) return ST_DEC_UNKNOWN;
-    out->n = 0;
-    out->flags = 0;
-    out->v[0].q = out->v[1].q = ST_Q_NONE;
-    out->v[0].value = out->v[1].value = 0.0;
+    memset(out, 0, sizeof(*out));
 
     info = st_codec_info(b[0]);
     if (!info || !info->can_decode) return ST_DEC_UNKNOWN;

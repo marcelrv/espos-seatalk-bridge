@@ -128,7 +128,15 @@ static void on_rx(st_link_event_t ev, const st_datagram_t *dg, st_dec_status_t d
     } else if (ev == ST_LINK_DATAGRAM) {
         if (ds == ST_DEC_OK && dec) {
             for (uint8_t i = 0; i < dec->n; i++) {
-                ADD("-> %s %.4g ", st_quantity_name(dec->v[i].q), dec->v[i].value);
+                const st_value_t *v = &dec->v[i];
+                ADD("-> %s ", st_quantity_name(v->q));
+                switch (v->kind) {
+                case ST_V_NUMBER: ADD("%.4g ", v->value); break;
+                case ST_V_CODE: ADD("code %d ", (int)v->code); break;
+                case ST_V_TEXT: ADD("'%.*s' ", ST_TEXT_MAX, v->text); break;
+                case ST_V_DATE: ADD("%04u-%02u-%02u ", U(v->date.year), U(v->date.month), U(v->date.day)); break;
+                case ST_V_TIME: ADD("%02u:%02u:%02u ", U(v->time.hour), U(v->time.min), U(v->time.sec)); break;
+                }
             }
             if (dec->flags) {
                 ADD("(flags 0x%04X) ", U(dec->flags));

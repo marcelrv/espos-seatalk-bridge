@@ -80,6 +80,81 @@ const char *st_sk_src_name_of(st_quantity_t q)
     return p ? p->src : NULL;
 }
 
+int st_sk_src_index(st_quantity_t q)
+{
+    int idx = 0;
+    for (size_t i = 0; i < N_QPATHS; i++) {
+        if (!k_qpaths[i].src) {
+            continue;
+        }
+        if (k_qpaths[i].q == q) {
+            return idx < ST_SK_N_SRC ? idx : -1;
+        }
+        idx++;
+    }
+    return -1;
+}
+
+const char *st_sk_code_name(st_quantity_t q, int32_t code)
+{
+    /* No datagram carries a code yet. */
+    (void)q;
+    (void)code;
+    return NULL;
+}
+
+size_t st_sk_format_json(const st_value_t *v, char *buf, size_t size)
+{
+    if (!buf || size == 0) {
+        return 0;
+    }
+    buf[0] = '\0';
+    if (!v) {
+        return 0;
+    }
+    const char *s = NULL;
+    size_t max = 0;
+    if (v->kind == ST_V_TEXT) {
+        s = v->text;
+        max = ST_TEXT_MAX;
+    } else if (v->kind == ST_V_CODE) {
+        s = st_sk_code_name(v->q, v->code);
+        max = s ? strlen(s) : 0;
+    }
+    if (!s) {
+        return 0;
+    }
+    size_t len = 0;
+    while (len <= max && s[len] != '\0') {
+        len++;
+    }
+    if (len > max) { /* unterminated */
+        return 0;
+    }
+    /* The text comes from the bus: it can hold quotes and backslashes (82's
+     * characters are 0x30..0x6F) or, when malformed, any byte. */
+    size_t n = 0;
+    if (size < 3) {
+        return 0;
+    }
+    buf[n++] = '"';
+    for (size_t i = 0; i < len; i++) {
+        const unsigned char c = (unsigned char)s[i];
+        const bool esc = c == '"' || c == '\\';
+        if (c < 0x20 || c > 0x7E || n + (esc ? 2u : 1u) + 2u > size) {
+            buf[0] = '\0';
+            return 0;
+        }
+        if (esc) {
+            buf[n++] = '\\';
+        }
+        buf[n++] = (char)c;
+    }
+    buf[n++] = '"';
+    buf[n] = '\0';
+    return n;
+}
+
 bool st_sk_is_own_source(const char *source, const char *hostname)
 {
     if (!source || !hostname || !*hostname) {
