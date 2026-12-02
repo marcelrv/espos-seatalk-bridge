@@ -25,6 +25,7 @@
 #include "sdkconfig.h"
 #include "st_api.h"
 #include "st_leds.h"
+#include "st_status_led.h"
 #if CONFIG_ST_BRIDGE_BENCH
 #include "nvs.h"
 #include "st_bench.h"
@@ -40,6 +41,7 @@ typedef struct {
     int tx_pin;
     bool invert;
     int led_en_pin;
+    int rgb_led_pin;
     bool led_act_hi;
     bool bus_valid;
     bool default_tx_held;
@@ -222,6 +224,23 @@ static esp_err_t before_network_cb(void *arg)
         hw->led_en_pin = -1;
     }
 
+    /* RGB status LED: same pin checks, and never a pin the bus or the lights
+     * use. Brought up (and set off) here so it stops showing a random colour. */
+    int32_t rgb = CONFIG_ST_BRIDGE_RGB_LED_GPIO;
+    if (espos_config_get_i32(HW_NS, "rgb_led_pin", &rgb) != ESP_OK) {
+        rgb = CONFIG_ST_BRIDGE_RGB_LED_GPIO;
+    }
+    hw->rgb_led_pin = (rgb >= 0) ? validate_gpio("rgb_led_pin", (int)rgb, true, CONFIG_ST_BRIDGE_RGB_LED_GPIO) : -1;
+    if (hw->rgb_led_pin >= 0 &&
+        (hw->rgb_led_pin == (int)tx || hw->rgb_led_pin == (int)rx ||
+         hw->rgb_led_pin == hw->tx_pin || hw->rgb_led_pin == hw->rx_pin ||
+         hw->rgb_led_pin == hw->led_en_pin || hw->rgb_led_pin == CONFIG_ST_BRIDGE_TX_GPIO)) {
+        ESP_LOGE(TAG, "%s.rgb_led_pin: GPIO %d conflicts with SeaTalk RX/TX or the lights enable pin",
+                 HW_NS, hw->rgb_led_pin);
+        hw->rgb_led_pin = -1;
+    }
+    st_status_led_init(hw->rgb_led_pin);
+
     seed_ota_manifest_url();
     return ESP_OK;
 }
@@ -287,6 +306,7 @@ void app_main(void)
         .tx_pin = -1,
         .invert = true,
         .led_en_pin = -1,
+        .rgb_led_pin = -1,
         .led_act_hi = true,
         .bus_valid = false,
         .default_tx_held = default_tx_held,
@@ -326,6 +346,8 @@ void app_main(void)
                      CONFIG_ST_BRIDGE_UART_PORT, hw.rx_pin, hw.tx_pin, hw.invert ? "on" : "off");
         }
     }
+
+    st_status_led_start(bus_running, !bus_running);
 
     const esp_err_t api_err = st_api_register(bus_running, hw.tx_pin, hw.rx_pin, hw.invert);
     if (api_err != ESP_OK) {

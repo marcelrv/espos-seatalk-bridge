@@ -25,10 +25,14 @@ whole bus. Pins reserved by flash or PSRAM, and strapping or USB pins other
 than this build's defaults, are refused and logged, leaving the web UI
 reachable for recovery.
 
-| Chip | Default RX | Default TX | Default LED enable | Notes |
-|---|---|---|---|---|
-| **ESP32** | GPIO 32 | GPIO 33 | none (`-1`) | Matches the SeaTalk ESP32 Remote board |
-| **ESP32-S3** | GPIO 13 | GPIO 12 | GPIO 11 (active HIGH) | Matches the ESP32-S3 SuperMini wiring; USB-C is USB Serial/JTAG |
+The same page sets the RGB status LED: `rgb_led_pin` (`-1` = none), `rgb_led_bright`
+(0-100 %, 0 = off, default 5) and `rgb_led_order` (`rgb` or `grb`). See
+[docs/hardware.md](docs/hardware.md#status-leds-esp32-s3-supermini).
+
+| Chip | Default RX | Default TX | Default LED enable | Default RGB LED | Notes |
+|---|---|---|---|---|---|
+| **ESP32** | GPIO 32 | GPIO 33 | none (`-1`) | none (`-1`) | Matches the SeaTalk ESP32 Remote board |
+| **ESP32-S3** | GPIO 13 | GPIO 12 | GPIO 11 (active HIGH) | GPIO 48 | Matches the ESP32-S3 SuperMini wiring; USB-C is USB Serial/JTAG |
 
 > **Bus safety:** On inverted optocoupler/transistor interfaces, driving TX HIGH
 > pulls SeaTalk DATA low and jams the bus. Ensure your TX driver has a hardware

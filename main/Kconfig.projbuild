@@ -39,6 +39,17 @@ menu "SeaTalk bridge"
             the bus activity lights on and off. 11 on the ESP32-S3 SuperMini
             wiring; -1 when the board has no such pin. Overridable at runtime.
 
+    config ST_BRIDGE_RGB_LED_GPIO
+        int "Default GPIO of the RGB status LED (-1 = none)"
+        range -1 48
+        default 48 if IDF_TARGET_ESP32S3
+        default -1
+        help
+            Build default for seatalk_hw.rgb_led_pin: the data pin of an
+            addressable RGB LED that shows the connection status. 48 on the
+            ESP32-S3 SuperMini; -1 on the SeaTalk ESP32 Remote board, which has
+            none. Overridable at runtime in the web UI.
+
     config ST_BRIDGE_OTA_MANIFEST_URL
         string "Default update manifest URL"
         default "https://raw.githubusercontent.com/marcelrv/espos-seatalk-bridge/ota-manifest/manifest.json"
