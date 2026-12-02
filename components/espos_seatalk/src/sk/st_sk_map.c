@@ -41,6 +41,7 @@ static const st_sk_sub_t k_subs[] = {
     {"navigation.magneticVariation", ST_Q_NONE, ST_SK_ROLE_VARIATION, 1000},
 };
 #define N_SUBS (sizeof k_subs / sizeof k_subs[0])
+_Static_assert(N_SUBS == ST_SK_N_SUBS, "update ST_SK_N_SUBS");
 
 const st_sk_qpath_t *st_sk_qpaths(size_t *count)
 {
@@ -234,6 +235,181 @@ st_sk_val_t st_sk_parse_value(const char *s, double *out)
     }
     *out = v;
     return ST_SK_VAL_NUMBER;
+}
+
+/* n digits at *s as a number, or -1; advances *s. */
+static int digits(const char **s, int n)
+{
+    int v = 0;
+    for (int i = 0; i < n; i++) {
+        if (!isdigit((unsigned char)**s)) {
+            return -1;
+        }
+        v = v * 10 + (**s - '0');
+        (*s)++;
+    }
+    return v;
+}
+
+static bool skip_char(const char **s, char c)
+{
+    if (**s != c) {
+        return false;
+    }
+    (*s)++;
+    return true;
+}
+
+bool st_sk_parse_time(const char *iso, int64_t *ms)
+{
+    if (!iso || !ms) {
+        return false;
+    }
+    const char *s = iso;
+    int y, mo, d, h, mi, sec;
+    if ((y = digits(&s, 4)) < 0 || !skip_char(&s, '-') || (mo = digits(&s, 2)) < 0 || !skip_char(&s, '-') ||
+        (d = digits(&s, 2)) < 0 || !(skip_char(&s, 'T') || skip_char(&s, 't')) || (h = digits(&s, 2)) < 0 ||
+        !skip_char(&s, ':') ||
+        (mi = digits(&s, 2)) < 0 || !skip_char(&s, ':') || (sec = digits(&s, 2)) < 0) {
+        return false;
+    }
+    static const uint8_t mdays[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (y < 1970 || mo < 1 || mo > 12 || h > 23 || mi > 59 || sec > 59) {
+        return false;
+    }
+    const bool leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    if (d < 1 || d > mdays[mo - 1] + (mo == 2 && leap ? 1 : 0)) {
+        return false;
+    }
+    int frac = 0;
+    if (*s == '.') {
+        s++;
+        if (!isdigit((unsigned char)*s)) {
+            return false;
+        }
+        for (int scale = 100; isdigit((unsigned char)*s); s++) {
+            frac += (*s - '0') * scale;
+            scale /= 10;
+        }
+    }
+    int off_min = 0;
+    if (*s == 'Z' || *s == 'z') {
+        s++;
+    } else if (*s == '+' || *s == '-') {
+        const int sign = *s++ == '-' ? -1 : 1;
+        const int oh = digits(&s, 2);
+        if (oh < 0 || oh > 23 || !skip_char(&s, ':')) {
+            return false;
+        }
+        const int om = digits(&s, 2);
+        if (om < 0 || om > 59) {
+            return false;
+        }
+        off_min = sign * (oh * 60 + om);
+    } else {
+        return false;
+    }
+    if (*s != '\0') {
+        return false;
+    }
+    /* Days since 1970-01-01, counting years from March. */
+    const int yy = mo <= 2 ? y - 1 : y;
+    const int doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const int64_t days = (int64_t)yy * 365 + yy / 4 - yy / 100 + yy / 400 + doy - 719468;
+    *ms = (((days * 24 + h) * 60 + mi - off_min) * 60 + sec) * 1000 + frac;
+    return true;
+}
+
+static uint32_t hash_source(const char *s) /* FNV-1a */
+{
+    uint32_t h = 2166136261u;
+    for (; s && *s; s++) {
+        h = (h ^ (uint8_t)*s) * 16777619u;
+    }
+    return h;
+}
+
+bool st_sk_age_fresh(st_sk_age_t *a, int64_t *newest_off, const char *source, const char *timestamp, int64_t now_ms,
+                     uint32_t limit_ms)
+{
+    int64_t ts;
+    if (!st_sk_parse_time(timestamp, &ts)) {
+        return true;
+    }
+    const int64_t off = ts - now_ms;
+    const int64_t limit = (int64_t)limit_ms;
+    const uint32_t src = hash_source(source);
+    size_t slot = ST_SK_AGE_SOURCES;
+    for (size_t i = 0; i < ST_SK_AGE_SOURCES && slot == ST_SK_AGE_SOURCES; i++) {
+        if (a->e[i].used && a->e[i].src == src) {
+            slot = i;
+        }
+    }
+    if (slot == ST_SK_AGE_SOURCES) {
+        /* A free entry, or that of the source not heard for longest, once
+         * that is past the limit. */
+        for (size_t i = 0; i < ST_SK_AGE_SOURCES; i++) {
+            if (!a->e[i].used) {
+                slot = i;
+                break;
+            }
+            if (now_ms - a->e[i].seen_ms > limit &&
+                (slot == ST_SK_AGE_SOURCES || a->e[i].seen_ms < a->e[slot].seen_ms)) {
+                slot = i;
+            }
+        }
+        if (slot == ST_SK_AGE_SOURCES) {
+            return false;
+        }
+        memset(&a->e[slot], 0, sizeof a->e[slot]);
+        a->e[slot].used = true;
+        a->e[slot].src = src;
+        a->e[slot].stab_off = off;
+        a->e[slot].stab_ms = now_ms;
+    }
+    a->e[slot].seen_ms = now_ms;
+    /* Until it has kept pace for the limit a source is also compared with the
+     * newest off seen on any path; after that only with its own best. */
+    const bool newest_ok = *newest_off == ST_SK_NEVER || off >= *newest_off - limit;
+    const bool max_ok = a->e[slot].has_max && off >= a->e[slot].max_off - limit;
+    const int64_t drift = off > a->e[slot].stab_off ? off - a->e[slot].stab_off : a->e[slot].stab_off - off;
+    /* Below the limit itself, or a frozen timestamp (drift = elapsed time)
+     * could pass as stable at a short limit. */
+    const int64_t tol = limit / 2 < ST_SK_AGE_STABLE_MS ? limit / 2 : ST_SK_AGE_STABLE_MS;
+    if (a->e[slot].proven ? max_ok : newest_ok && (!a->e[slot].has_max || max_ok)) {
+        if (!a->e[slot].has_max) {
+            a->e[slot].has_max = true;
+            a->e[slot].max_off = off;
+        } else if (off > a->e[slot].max_off) {
+            a->e[slot].max_off = off;
+        }
+        /* Proven: its off has been stable for the limit, not just accepted. */
+        if (drift > tol) {
+            a->e[slot].stab_off = off;
+            a->e[slot].stab_ms = now_ms;
+        } else if (now_ms - a->e[slot].stab_ms >= limit) {
+            a->e[slot].proven = true;
+        }
+    } else {
+        if (drift > tol) {
+            a->e[slot].stab_off = off;
+            a->e[slot].stab_ms = now_ms;
+            return false;
+        }
+        if (now_ms - a->e[slot].stab_ms < limit) {
+            return false;
+        }
+        /* Kept pace with the device clock for the limit: accepted again. */
+        a->e[slot].has_max = true;
+        a->e[slot].proven = true;
+        a->e[slot].max_off = off;
+        a->e[slot].stab_off = off;
+        a->e[slot].stab_ms = now_ms;
+    }
+    if (*newest_off == ST_SK_NEVER || off > *newest_off) {
+        *newest_off = off;
+    }
+    return true;
 }
 
 bool st_sk_derive_mag(bool enabled, int64_t now_ms, double true_v, int64_t mag_ms, double variation,

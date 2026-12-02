@@ -73,6 +73,7 @@ static void test_subs(void)
     size_t n = 0;
     const st_sk_sub_t *s = st_sk_subs(&n);
     CHECK_EQ_INT(n, 14);
+    CHECK_EQ_INT(n, ST_SK_N_SUBS);
     int direct = 0, hdg = 0, cog = 0, var = 0;
     for (size_t i = 0; i < n; i++) {
         switch (s[i].role) {
@@ -200,6 +201,577 @@ static void test_derive_mag(void)
     /* Non-finite inputs. */
     CHECK(!st_sk_derive_mag(true, now, NAN, ST_SK_NEVER, var, now, 5000, &m));
     CHECK(!st_sk_derive_mag(true, now, 1.0, ST_SK_NEVER, NAN, now, 5000, &m));
+}
+
+static int64_t tms(const char *s)
+{
+    int64_t v = -1;
+    CHECK(st_sk_parse_time(s, &v));
+    return v;
+}
+
+static void test_parse_time(void)
+{
+    CHECK(tms("1970-01-01T00:00:00Z") == 0);
+    CHECK(tms("2000-03-01T00:00:00Z") == 951868800000LL);
+    CHECK(tms("2024-02-29T12:34:56.789Z") == 1709210096789LL);
+    CHECK(tms("2026-11-30T22:36:07.693Z") == 1796078167693LL);
+    CHECK(tms("2026-11-30T22:36:07.6Z") == 1796078167600LL);
+    CHECK(tms("2026-11-30T22:36:07.693999Z") == 1796078167693LL);
+    CHECK(tms("2026-12-01T00:36:07.693+02:00") == 1796078167693LL);
+    CHECK(tms("2026-11-30T17:06:07.693-05:30") == 1796078167693LL);
+    CHECK(tms("2026-11-30t22:36:07.693z") == 1796078167693LL);
+    CHECK(tms("2027-01-01T00:00:00Z") - tms("2026-12-31T23:59:59Z") == 1000);
+
+    static const char *const bad[] = {"", "2026", "2026-11-30", "2026-11-30T22:36:07", "2026-11-30 22:36:07Z",
+                                      "2026-13-01T00:00:00Z", "2026-00-01T00:00:00Z", "2026-02-29T00:00:00Z",
+                                      "2026-01-00T00:00:00Z", "2026-01-01T24:00:00Z", "2026-01-01T00:60:00Z",
+                                      "2026-01-01T00:00:60Z", "2026-01-01T00:00:61Z", "2026-01-01T00:00:00.Z",
+                                      "2026-01-01T00:00:00Zx",
+                                      "2026-01-01T00:00:00+2:00", "2026-01-01T00:00:00+02:60", "1969-12-31T23:59:59Z",
+                                      "-026-01-01T00:00:00Z"};
+    int64_t v = 7;
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        CHECK(!st_sk_parse_time(bad[i], &v));
+    }
+    CHECK(!st_sk_parse_time(NULL, &v));
+    CHECK(v == 7); /* untouched */
+}
+
+#define OLD_TS "2026-11-30T22:36:07.693Z"
+
+static const char *iso_at(int sec)
+{
+    static char b[48];
+    snprintf(b, sizeof b, "2026-12-01T21:%02d:%02d.000Z", sec / 60, sec % 60);
+    return b;
+}
+
+static const char *iso_ms(int64_t ms)
+{
+    static char b[48];
+    snprintf(b, sizeof b, "2026-12-01T21:%02d:%02d.%03dZ", (int)(ms / 60000), (int)(ms / 1000 % 60), (int)(ms % 1000));
+    return b;
+}
+
+/* Limit 5000 ms in every test but the last. */
+static bool age(st_sk_age_t *a, int64_t *newest, const char *source, const char *ts, int64_t now)
+{
+    return st_sk_age_fresh(a, newest, source, ts, now, 5000);
+}
+
+/* A timestamp of the given hour (a clock that is behind) and sec seconds. */
+static const char *iso_zone(int sec, const char *hh)
+{
+    static char b[48];
+    snprintf(b, sizeof b, "2026-12-01T%s:%02d:%02dZ", hh, sec / 60, sec % 60);
+    return b;
+}
+
+/* The case from the bench: one live source, and one that recomputes a value
+ * with the timestamp of yesterday, in either order. The old one is accepted
+ * once if it came first, and never if the live one did. */
+static void test_age_two_sources(void)
+{
+    for (int old_first = 0; old_first < 2; old_first++) {
+        st_sk_age_t a;
+        int64_t newest = ST_SK_NEVER;
+        int old_ok = 0;
+        memset(&a, 0, sizeof a);
+        for (int s = 0; s < 60; s++) {
+            const int64_t now = 1000000 + s * 1000;
+            if (old_first && age(&a, &newest, "derived-data", OLD_TS, now)) old_ok++;
+            CHECK(age(&a, &newest, "sksim", iso_at(s), now + 1));
+            if (!old_first && age(&a, &newest, "derived-data", OLD_TS, now + 2)) old_ok++;
+        }
+        CHECK_EQ_INT(old_ok, old_first ? 1 : 0);
+    }
+}
+
+static void test_age_rules(void)
+{
+    st_sk_age_t a;
+    int64_t newest = ST_SK_NEVER;
+    memset(&a, 0, sizeof a);
+
+    /* No usable timestamp: always accepted, and nothing is remembered. */
+    CHECK(age(&a, &newest, "x", NULL, 0));
+    CHECK(age(&a, &newest, "x", "soon", 99999));
+    CHECK(newest == ST_SK_NEVER && !a.e[0].used);
+
+    /* Same timestamp: fresh until the limit, boundary included. A NULL
+     * source is a source like any other. */
+    CHECK(age(&a, &newest, NULL, iso_at(0), 1000));
+    CHECK(age(&a, &newest, NULL, iso_at(0), 6000));
+    CHECK(!age(&a, &newest, NULL, iso_at(0), 6001));
+    CHECK(!age(&a, &newest, NULL, iso_at(0), 900000));
+    /* After a long silence it is fresh again once it is in step with the
+     * clock. */
+    CHECK(age(&a, &newest, NULL, iso_at(900), 901000));
+
+    /* A slightly older timestamp (out of order) does not renew the age. */
+    CHECK(age(&a, &newest, NULL, iso_at(898), 901100));
+    CHECK(!age(&a, &newest, NULL, iso_at(899), 906001));
+
+    /* A clock that is behind: refused until it has kept pace for the limit. */
+    for (int k = 0; k < 10; k++) {
+        CHECK_EQ_INT(age(&a, &newest, "slow", iso_zone(k, "19"), 910000 + k * 1000), k >= 5);
+    }
+
+    /* A source alternating between two old timestamps never renews itself. */
+    memset(&a, 0, sizeof a);
+    newest = ST_SK_NEVER;
+    CHECK(age(&a, &newest, "x", iso_at(100), 0));
+    for (int t = 6000; t < 60000; t += 1000) {
+        CHECK(!age(&a, &newest, "x", iso_at(90), t));
+        CHECK(!age(&a, &newest, "x", iso_at(100), t + 500));
+    }
+
+    /* A live source that mixes in an old backlog under the same label: the
+     * backlog is never accepted, the live part is. */
+    memset(&a, 0, sizeof a);
+    newest = ST_SK_NEVER;
+    for (int s = 0; s < 30; s++) {
+        CHECK(age(&a, &newest, "x", iso_at(200 + s), 100000 + s * 1000));
+        CHECK(!age(&a, &newest, "x", iso_at(120 + s), 100500 + s * 1000));
+    }
+    for (int s = 30; s < 60; s++) {
+        CHECK(age(&a, &newest, "x", iso_at(200 + s), 100000 + s * 1000));
+    }
+
+    /* More sources than entries. Fixed timestamps: each is accepted for the
+     * limit at most. Advancing: the first four are. The fifth never gets an
+     * entry while the others are heard. */
+    for (int adv = 0; adv < 2; adv++) {
+        int late = 0, first4 = 0, fifth = 0;
+        memset(&a, 0, sizeof a);
+        newest = ST_SK_NEVER;
+        for (int s = 0; s < 30; s++) {
+            for (int i = 0; i < 5; i++) {
+                char name[16];
+                snprintf(name, sizeof name, "s%d", i);
+                const bool ok = age(&a, &newest, name, iso_at(adv ? 100 + s : 100), s * 1000 + i);
+                if (ok && s > 5) late++;
+                if (ok && i < 4) first4++;
+                if (ok && i == 4) fifth++;
+            }
+        }
+        CHECK_EQ_INT(fifth, 0);
+        CHECK_EQ_INT(late, adv ? 24 * 4 : 0);
+        CHECK_EQ_INT(first4, adv ? 30 * 4 : 6 + 3 * 5); /* a frozen one is also held to the newest */
+    }
+    /* Quiet sources give up their entry: a newcomer in step is accepted, a
+     * returning old value counts as new and is refused. */
+    CHECK(age(&a, &newest, "late", iso_at(200), 60000)); /* off 140000, newest 99996 */
+    CHECK(!age(&a, &newest, "s0", iso_at(100), 60100));
+
+    /* The limit is per call: variation is slow. */
+    memset(&a, 0, sizeof a);
+    newest = ST_SK_NEVER;
+    CHECK(st_sk_age_fresh(&a, &newest, "v", iso_at(0), 0, ST_SK_VARIATION_MAX_AGE_MS));
+    CHECK(st_sk_age_fresh(&a, &newest, "v", iso_at(0), ST_SK_VARIATION_MAX_AGE_MS, ST_SK_VARIATION_MAX_AGE_MS));
+    CHECK(!st_sk_age_fresh(&a, &newest, "v", iso_at(0), ST_SK_VARIATION_MAX_AGE_MS + 1, ST_SK_VARIATION_MAX_AGE_MS));
+}
+
+/* Clocks that are wrong, set, or corrected. */
+static void test_age_clocks(void)
+{
+    st_sk_age_t a, other;
+    int64_t newest = ST_SK_NEVER;
+    memset(&a, 0, sizeof a);
+    memset(&other, 0, sizeof other);
+
+    /* A clock far in the future on another path blocks nobody for good: the
+     * correct clock is accepted once it has kept pace for the limit. */
+    CHECK(age(&other, &newest, "future", "2036-01-01T00:00:00Z", 0));
+    for (int k = 0; k < 12; k++) {
+        CHECK_EQ_INT(age(&a, &newest, "x", iso_at(k), 1000 + k * 1000), k >= 5);
+    }
+
+    /* A clock that was ahead and is corrected: refused for the limit, then
+     * accepted, and it stays so. */
+    memset(&a, 0, sizeof a);
+    newest = ST_SK_NEVER;
+    CHECK(age(&a, &newest, "x", iso_at(220), 0));
+    CHECK(age(&a, &newest, "x", iso_at(221), 1000));
+    for (int s = 2; s < 100; s++) {
+        CHECK_EQ_INT(age(&a, &newest, "x", iso_at(200 + s), s * 1000), s >= 7);
+    }
+
+    /* A clock set forward is accepted at once; set back to the right time
+     * it is refused for the limit. */
+    memset(&a, 0, sizeof a);
+    newest = ST_SK_NEVER;
+    for (int s = 0; s < 10; s++) {
+        CHECK(age(&a, &newest, "x", iso_at(s), s * 1000));
+    }
+    for (int s = 10; s < 20; s++) {
+        CHECK(age(&a, &newest, "x", iso_at(400 + s), s * 1000));
+    }
+    for (int s = 20; s < 40; s++) {
+        CHECK_EQ_INT(age(&a, &newest, "x", iso_at(s), s * 1000), s >= 25);
+    }
+
+    /* A source that advances 6 s per second is taken for a clock set forward
+     * every time (the documented limit). */
+    memset(&a, 0, sizeof a);
+    newest = ST_SK_NEVER;
+    for (int s = 0; s < 10; s++) {
+        CHECK(age(&a, &newest, "x", iso_at(6 * s), s * 1000));
+    }
+
+    /* Rewound, silent for 5001 ms, then +1 ms: still refused. The offset
+     * moved, so the run starts over. */
+    memset(&a, 0, sizeof a);
+    newest = ST_SK_NEVER;
+    CHECK(age(&a, &newest, "x", iso_ms(100000 % 3600000), 0));
+    CHECK(!age(&a, &newest, "x", iso_ms(50000), 1000));
+    CHECK(!age(&a, &newest, "x", iso_ms(50001), 6001));
+    CHECK(!age(&a, &newest, "x", iso_ms(50002), 6002));
+}
+
+/* The edges of freshness and of stability, limit 5000, with the best off at
+ * 100000. */
+static void test_age_edges(void)
+{
+    st_sk_age_t a;
+    int64_t newest;
+    /* Fresh down to exactly limit below the best. */
+    memset(&a, 0, sizeof a);
+    newest = ST_SK_NEVER;
+    CHECK(age(&a, &newest, "x", iso_ms(100000), 0));
+    CHECK(age(&a, &newest, "x", iso_ms(96000), 1000));
+    memset(&a, 0, sizeof a);
+    newest = ST_SK_NEVER;
+    CHECK(age(&a, &newest, "x", iso_ms(100000), 0));
+    CHECK(!age(&a, &newest, "x", iso_ms(95999), 1000));
+    /* A new source exactly limit below the newest is accepted, 1 ms more is
+     * refused. */
+    memset(&a, 0, sizeof a);
+    newest = ST_SK_NEVER;
+    CHECK(age(&a, &newest, "x", iso_ms(100000), 0));
+    CHECK(age(&a, &newest, "y", iso_ms(95000), 0));
+    CHECK(!age(&a, &newest, "z", iso_ms(94999), 0));
+
+    /* Stability: from a rewind (best 100000, off 49000 from 1000 on),
+     * off may wander 1000 and the run must last the limit. */
+    for (int c = 0; c < 5; c++) {
+        memset(&a, 0, sizeof a);
+        newest = ST_SK_NEVER;
+        CHECK(age(&a, &newest, "x", iso_ms(100000), 0));
+        CHECK(!age(&a, &newest, "x", iso_ms(50000), 1000)); /* off 49000: run starts */
+        switch (c) {
+        case 0: /* exactly 1000 off and exactly the limit: accepted */
+            CHECK(age(&a, &newest, "x", iso_ms(56000), 6000));
+            break;
+        case 1: /* run one ms short */
+            CHECK(!age(&a, &newest, "x", iso_ms(55999), 5999));
+            CHECK(age(&a, &newest, "x", iso_ms(56000), 6000));
+            break;
+        case 2: /* wandered 1001: the run starts over at 6000 (off 50001) */
+            CHECK(!age(&a, &newest, "x", iso_ms(56001), 6000));
+            CHECK(!age(&a, &newest, "x", iso_ms(61000), 10999));
+            CHECK(age(&a, &newest, "x", iso_ms(61001), 11000));
+            break;
+        case 3: /* a wander of less than 1000 in between does not matter */
+            CHECK(!age(&a, &newest, "x", iso_ms(50500), 1500)); /* off 49000 */
+            CHECK(age(&a, &newest, "x", iso_ms(55000), 6000));  /* off 49000 */
+            break;
+        default: /* once accepted, the new best is the rebased off */
+            CHECK(age(&a, &newest, "x", iso_ms(55000), 6000));
+            CHECK(age(&a, &newest, "x", iso_ms(56000), 7000));
+            CHECK(!age(&a, &newest, "x", iso_ms(56000), 12001));
+            break;
+        }
+    }
+}
+
+/* Buffered readings sent in a burst after the live one are never accepted. */
+static void test_age_buffered(void)
+{
+    st_sk_age_t a;
+    int64_t newest = ST_SK_NEVER;
+    int ok = 0;
+    memset(&a, 0, sizeof a);
+    CHECK(age(&a, &newest, "x", iso_at(100), 0));
+    for (int k = 1; k < 40; k++) {
+        if (age(&a, &newest, "x", iso_at(80), k * 1000)) ok++;
+        if (age(&a, &newest, "x", iso_at(90), k * 1000 + 100)) ok++;
+    }
+    CHECK_EQ_INT(ok, 0);
+}
+
+/* Frozen sources are accepted for the limit. While they are heard they keep
+ * their entries; once they are quiet a live newcomer takes one. */
+static void test_age_frozen(void)
+{
+    st_sk_age_t a;
+    int64_t newest = ST_SK_NEVER;
+    int frozen_late = 0, live_ok = 0;
+    memset(&a, 0, sizeof a);
+    for (int s = 0; s < 10; s++) {
+        for (int i = 0; i < 4; i++) {
+            char name[16];
+            snprintf(name, sizeof name, "f%d", i);
+            const bool ok = age(&a, &newest, name, iso_at(100), s * 1000 + i);
+            if (ok && s >= 6) frozen_late++;
+            CHECK_EQ_INT(ok, s <= (i == 0 ? 5 : 4));
+        }
+        if (age(&a, &newest, "live", iso_at(100 + s), s * 1000 + 10)) live_ok++;
+    }
+    CHECK_EQ_INT(frozen_late, 0);
+    CHECK_EQ_INT(live_ok, 0); /* no entry free, none quiet */
+    for (int s = 10; s < 30; s++) { /* the frozen ones went quiet at 9 s */
+        CHECK_EQ_INT(age(&a, &newest, "live", iso_at(100 + s), s * 1000 + 10), s >= 14);
+    }
+}
+
+/* A source silent for ten minutes that resumes in real time is accepted. */
+static void test_age_silent(void)
+{
+    st_sk_age_t a;
+    int64_t newest = ST_SK_NEVER;
+    memset(&a, 0, sizeof a);
+    for (int s = 0; s < 6; s++) {
+        CHECK(age(&a, &newest, "x", iso_at(s), s * 1000));
+    }
+    CHECK(age(&a, &newest, "x", iso_at(605), 605000));
+    CHECK(age(&a, &newest, "x", iso_at(606), 606000));
+}
+
+/* The first value from a source can be an old one from the server's cache. */
+static void test_age_cached(void)
+{
+    st_sk_age_t a, other;
+    int64_t newest = ST_SK_NEVER;
+    memset(&a, 0, sizeof a);
+    CHECK(age(&a, &newest, "x", iso_at(320), 100));
+    for (int s = 1; s < 30; s++) {
+        CHECK(age(&a, &newest, "x", iso_at(500 + s), 100 + s * 1000));
+    }
+
+    /* With a newer one on another path the cached value is refused, and the
+     * live ones are accepted from the first. */
+    memset(&a, 0, sizeof a);
+    memset(&other, 0, sizeof other);
+    newest = ST_SK_NEVER;
+    CHECK(age(&other, &newest, "gps", iso_at(500), 0));
+    CHECK(!age(&a, &newest, "x", iso_at(320), 100));
+    for (int s = 1; s < 30; s++) {
+        CHECK(age(&a, &newest, "x", iso_at(500 + s), 100 + s * 1000));
+    }
+
+    /* A slow source: the live value comes well after the cached one, and the
+     * new timestamp then ages like any other. */
+    memset(&a, 0, sizeof a);
+    newest = ST_SK_NEVER;
+    CHECK(age(&a, &newest, "x", iso_at(320), 0));
+    CHECK(age(&a, &newest, "x", iso_at(500), 8000));
+    CHECK(age(&a, &newest, "x", iso_at(500), 13000));
+    CHECK(!age(&a, &newest, "x", iso_at(500), 13001));
+
+    /* Old at first, then a step forward that is still old: refused. */
+    memset(&a, 0, sizeof a);
+    memset(&other, 0, sizeof other);
+    newest = ST_SK_NEVER;
+    CHECK(age(&other, &newest, "gps", iso_at(500), 0));
+    CHECK(!age(&a, &newest, "x", iso_at(100), 100));
+    CHECK(!age(&a, &newest, "x", iso_at(160), 1100));
+    CHECK(!age(&a, &newest, "x", iso_at(220), 2100));
+}
+
+/* A server that repeats the last timestamp for a minute: live again at real
+ * time is accepted at once. */
+static void test_age_repeat(void)
+{
+    st_sk_age_t a;
+    int64_t newest = ST_SK_NEVER;
+    memset(&a, 0, sizeof a);
+    for (int s = 0; s < 20; s++) {
+        CHECK(age(&a, &newest, "x", iso_at(s), s * 1000));
+    }
+    for (int s = 20; s < 80; s++) {
+        CHECK_EQ_INT(age(&a, &newest, "x", iso_at(19), s * 1000), s <= 24);
+    }
+    for (int s = 80; s < 100; s++) {
+        CHECK(age(&a, &newest, "x", iso_at(s), s * 1000));
+    }
+}
+
+/* Both spellings of the date separator and the zone are one timestamp. */
+static void test_age_spelling(void)
+{
+    st_sk_age_t a;
+    int64_t newest = ST_SK_NEVER;
+    memset(&a, 0, sizeof a);
+    CHECK(age(&a, &newest, "x", "2026-12-01T21:00:00Z", 0));
+    CHECK(age(&a, &newest, "x", "2026-12-01t21:00:00z", 5000));
+    CHECK(!age(&a, &newest, "x", "2026-12-01t21:00:00Z", 5001));
+    CHECK(!age(&a, &newest, "x", "2026-12-01T21:00:00z", 9000));
+    CHECK(age(&a, &newest, "x", "2026-12-01t21:00:09.1z", 9100));
+}
+
+/* A source is compared with the newest off on any path until it has kept
+ * pace for the limit. */
+static void test_age_probation(void)
+{
+    st_sk_age_t a, other;
+    int64_t newest;
+    const char *far = "2036-01-01T00:00:00Z";
+    for (int c = 0; c < 4; c++) {
+        memset(&a, 0, sizeof a);
+        memset(&other, 0, sizeof other);
+        newest = ST_SK_NEVER;
+        CHECK(age(&a, &newest, "x", iso_ms(0), 0));
+        /* a stable off for exactly the limit: proven; 1 ms less: not yet */
+        const int64_t t1 = c == 1 ? 4999 : 5000;
+        const int64_t shift = c == 2 ? 1000 : c == 3 ? 1001 : 0; /* the off may wander 1000 */
+        CHECK(age(&a, &newest, "x", iso_ms(t1 + shift), t1));
+        CHECK(age(&other, &newest, "far", far, 5200));
+        /* the newest is now far ahead */
+        /* its off moves by 3 s: only a proven source is still taken */
+        CHECK_EQ_INT(age(&a, &newest, "x", iso_ms(5500 + 3000), 5500), c == 0 || c == 2);
+        CHECK(!age(&a, &newest, "new", iso_at(6), 6000));
+    }
+
+    /* Not proven: refused after the other path got ahead, accepted again once
+     * it has kept pace for the limit. */
+    memset(&a, 0, sizeof a);
+    memset(&other, 0, sizeof other);
+    newest = ST_SK_NEVER;
+    CHECK(age(&a, &newest, "x", iso_at(0), 0));
+    CHECK(age(&a, &newest, "x", iso_at(1), 1000));
+    CHECK(age(&other, &newest, "far", far, 1500));
+    for (int s = 2; s < 12; s++) {
+        CHECK_EQ_INT(age(&a, &newest, "x", iso_at(s), s * 1000), s >= 5); /* the run began at 0 */
+    }
+}
+
+/* Proven means a stable off for the limit, not just accepted for the limit. */
+static void test_age_proven_stable(void)
+{
+    const uint32_t lim = 600000; /* variation */
+    st_sk_age_t a;
+    int64_t newest = ST_SK_NEVER;
+    memset(&a, 0, sizeof a);
+    CHECK(st_sk_age_fresh(&a, &newest, "A", iso_at(100), 0, lim));
+    CHECK(st_sk_age_fresh(&a, &newest, "A", iso_at(400), 600000, lim)); /* T + 300 s: fresh, not proven */
+    /* B has current offsets and is well ahead of A's now. */
+    CHECK(st_sk_age_fresh(&a, &newest, "B", iso_at(1100), 600500, lim));
+    CHECK(!st_sk_age_fresh(&a, &newest, "A", iso_at(400), 601000, lim));
+    CHECK(!st_sk_age_fresh(&a, &newest, "A", iso_at(400), 602000, lim));
+
+    /* A live source with a constant off is proven at the limit: afterwards
+     * it does not care about a path that is far ahead. */
+    st_sk_age_t b;
+    memset(&b, 0, sizeof b);
+    newest = ST_SK_NEVER;
+    for (int s = 0; s <= 700; s += 10) {
+        CHECK(st_sk_age_fresh(&b, &newest, "x", iso_at(s), s * 1000, lim));
+    }
+    CHECK(st_sk_age_fresh(&a, &newest, "far", "2036-01-01T00:00:00Z", 701000, lim));
+    CHECK(st_sk_age_fresh(&b, &newest, "x", iso_at(710), 710000, lim));
+}
+
+/* Which entry a newcomer takes, and when it takes none. */
+static void test_age_evict_order(void)
+{
+    st_sk_age_t a, before;
+    int64_t newest = ST_SK_NEVER;
+    memset(&a, 0, sizeof a);
+    for (int i = 0; i < 4; i++) {
+        char name[16];
+        snprintf(name, sizeof name, "a%d", i);
+        CHECK(age(&a, &newest, name, iso_at(100), i));
+    }
+    before = a;
+    const int64_t nbefore = newest;
+    CHECK(!age(&a, &newest, "n0", iso_at(100), 5000)); /* the oldest is not past the limit */
+    CHECK(memcmp(&a, &before, sizeof a) == 0 && newest == nbefore);
+    CHECK(age(&a, &newest, "n0", iso_at(105), 5001)); /* takes a0: heard longest ago */
+    CHECK(a.e[0].seen_ms == 5001 && a.e[1].seen_ms == 1 && a.e[2].seen_ms == 2 && a.e[3].seen_ms == 3);
+    CHECK(age(&a, &newest, "n1", iso_at(105), 5002)); /* takes a1 */
+    CHECK(a.e[1].seen_ms == 5002 && a.e[2].seen_ms == 2);
+    CHECK(age(&a, &newest, "n2", iso_at(105), 5003)); /* takes a2 */
+    CHECK(a.e[2].seen_ms == 5003 && a.e[3].seen_ms == 3);
+
+    /* A free entry is used before a quiet one is given up. */
+    memset(&a, 0, sizeof a);
+    newest = ST_SK_NEVER;
+    CHECK(age(&a, &newest, "a0", iso_at(100), 0));
+    CHECK(age(&a, &newest, "n", iso_at(110), 10000));
+    CHECK(a.e[0].seen_ms == 0 && a.e[1].seen_ms == 10000);
+
+    /* An entry that keeps sending a frozen timestamp is still heard, so it
+     * is not given up. */
+    memset(&a, 0, sizeof a);
+    newest = ST_SK_NEVER;
+    for (int i = 0; i < 4; i++) {
+        char name[16];
+        snprintf(name, sizeof name, "a%d", i);
+        age(&a, &newest, name, iso_at(100), i);
+    }
+    for (int s = 1; s <= 10; s++) {
+        age(&a, &newest, "a0", iso_at(100), s * 1000);
+    }
+    CHECK(age(&a, &newest, "n", iso_at(110), 10010)); /* takes a1, not a0 */
+    CHECK(a.e[0].seen_ms == 10000 && a.e[1].seen_ms == 10010);
+}
+
+/* Five sources in rotation, each every 6 s with the same timestamp: nothing
+ * is accepted after the first. An evicted live one comes back in step. */
+static void test_age_evicted(void)
+{
+    st_sk_age_t a;
+    int64_t newest = ST_SK_NEVER;
+    memset(&a, 0, sizeof a);
+    for (int k = 0; k < 100; k++) {
+        char name[16];
+        snprintf(name, sizeof name, "s%d", k % 5);
+        CHECK_EQ_INT(age(&a, &newest, name, iso_at(100), k * 6000), k == 0);
+    }
+    CHECK(age(&a, &newest, "s0", iso_at(800), 700000)); /* off 100000 again */
+    CHECK(age(&a, &newest, "s0", iso_at(801), 701000));
+}
+
+/* A replay must not pass as an advance. */
+static void test_age_replay(void)
+{
+    st_sk_age_t a;
+    int64_t newest = ST_SK_NEVER;
+    int ok = 0;
+    memset(&a, 0, sizeof a);
+    for (int c = 0; c < 50; c++) {
+        const int64_t t = (int64_t)c * 8000;
+        if (age(&a, &newest, "x", iso_at(100), t)) ok++;
+        if (age(&a, &newest, "x", iso_at(90), t + 6000)) ok++;
+        if (age(&a, &newest, "x", iso_at(91), t + 7000)) ok++;
+    }
+    CHECK_EQ_INT(ok, 1); /* the very first */
+}
+
+/* At the shortest timeout a frozen timestamp must still expire for good, and
+ * an advancing one stay accepted. */
+static void test_age_short_limit(void)
+{
+    for (int limit = 1000; limit <= 2000; limit += 1000) {
+        st_sk_age_t a;
+        int64_t newest = ST_SK_NEVER;
+        int late = 0;
+        memset(&a, 0, sizeof a);
+        for (int s = 0; s < 60; s++) {
+            if (st_sk_age_fresh(&a, &newest, "frozen", iso_at(100), (int64_t)s * 1000, (uint32_t)limit) &&
+                s > limit / 1000) {
+                late++;
+            }
+        }
+        CHECK_EQ_INT(late, 0);
+        memset(&a, 0, sizeof a);
+        newest = ST_SK_NEVER;
+        for (int s = 0; s < 60; s++) {
+            CHECK(st_sk_age_fresh(&a, &newest, "live", iso_at(100 + s), (int64_t)s * 1000, (uint32_t)limit));
+        }
+    }
 }
 
 static void test_subst(void)
@@ -425,6 +997,23 @@ int main(void)
     RUN(test_wrap);
     RUN(test_parse_value);
     RUN(test_derive_mag);
+    RUN(test_parse_time);
+    RUN(test_age_two_sources);
+    RUN(test_age_rules);
+    RUN(test_age_clocks);
+    RUN(test_age_edges);
+    RUN(test_age_buffered);
+    RUN(test_age_frozen);
+    RUN(test_age_silent);
+    RUN(test_age_cached);
+    RUN(test_age_repeat);
+    RUN(test_age_spelling);
+    RUN(test_age_probation);
+    RUN(test_age_proven_stable);
+    RUN(test_age_evict_order);
+    RUN(test_age_evicted);
+    RUN(test_age_replay);
+    RUN(test_age_short_limit);
     RUN(test_subst);
     RUN(test_defective);
     RUN(test_format_json);

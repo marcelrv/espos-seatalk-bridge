@@ -62,6 +62,7 @@ typedef struct {
     uint16_t period_ms;
 } st_sk_sub_t;
 
+#define ST_SK_N_SUBS 14
 const st_sk_sub_t *st_sk_subs(size_t *count);
 
 /* Own-source rule: source == hostname or starts with hostname + ".".
@@ -83,6 +84,60 @@ st_sk_val_t st_sk_parse_value(const char *value_json, double *out);
 
 #define ST_SK_NEVER INT64_MIN
 #define ST_SK_VARIATION_MAX_AGE_MS (10 * 60 * 1000)
+
+/* Timestamp of a Signal K update (ISO 8601 date and time with Z or an offset)
+ * as Unix ms. False for NULL or anything else. */
+bool st_sk_parse_time(const char *iso, int64_t *ms);
+
+/* Which updates of one subscribed path are old data in a new envelope.
+ *
+ * Arrival proves nothing: a plugin can keep publishing a value computed from
+ * a reading of yesterday, with yesterday's timestamp. The device may not know
+ * the time, so a timestamp is never compared with a clock: what counts is
+ * that it keeps pace with the device's own clock (a monotonic one). Per
+ * source, off = timestamp - local time stays nearly constant while the source
+ * is live; a frozen or recomputed old value loses 1 s per s. The value plays
+ * no part. */
+#define ST_SK_AGE_SOURCES 4
+#define ST_SK_AGE_STABLE_MS 1000 /* how much off may wander while judged stable (at most half the limit) */
+typedef struct {
+    struct {
+        bool used;
+        bool has_max;     /* max_off is set; false: refused for now */
+        bool proven;      /* its off was stable for the limit: the newest off no longer matters */
+        uint32_t src;     /* hash of the source label */
+        int64_t max_off;  /* best off accepted from it, ms */
+        int64_t stab_off; /* off when the current run of stable off began */
+        int64_t stab_ms;  /* local time that run began */
+        int64_t seen_ms;  /* local time of its last update */
+    } e[ST_SK_AGE_SOURCES];
+} st_sk_age_t; /* zeroed = empty */
+
+/* Is this update fresh? A value counts as fresh while its timestamp keeps
+ * pace with the device's own clock.
+ *  - No readable timestamp: yes, and nothing is remembered.
+ *  - Its off is at most limit_ms below the best off accepted from the source
+ *    (limit_ms itself still counts): yes. A frozen or recomputed old value
+ *    stops after limit_ms.
+ *  - A source is also compared with *newest_off (the best off accepted from
+ *    any source on any path, ST_SK_NEVER at first) until its off has been
+ *    stable for limit_ms (within the tolerance below): before that its off
+ *    must be at most limit_ms below it. So an old value that comes first is
+ *    accepted (for at most limit_ms) only until a newer timestamp shows up,
+ *    and a live one that comes after it is accepted at once.
+ *  - Otherwise no, until its off has stayed within ST_SK_AGE_STABLE_MS (or
+ *    half the limit if less) of where it was for limit_ms or more: then it is accepted again, its off is
+ *    its new best and it counts as kept pace. So a source that went back in
+ *    time, or was refused because another source's clock is ahead, returns
+ *    once its timestamps have kept pace for limit_ms. A frozen timestamp
+ *    never gets there.
+ *  - At most ST_SK_AGE_SOURCES sources per path: a new one takes the entry of
+ *    the one not heard for longest, if that is more than limit_ms ago, else
+ *    it is refused and nothing changes.
+ * Limit: a replay of old data at real-time speed or faster looks like a live
+ * source, or a clock set forward, and is accepted. */
+bool st_sk_age_fresh(st_sk_age_t *a, int64_t *newest_off, const char *source, const char *timestamp, int64_t now_ms,
+                     uint32_t limit_ms);
 
 /* Magnetic fallback decision. Times are ms on one clock; ST_SK_NEVER = no
  * value yet. The magnetic value is derived (true - variation, wrapped to
