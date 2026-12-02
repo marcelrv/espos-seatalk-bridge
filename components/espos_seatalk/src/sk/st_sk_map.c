@@ -540,9 +540,14 @@ bool st_sk_pair_filtered(st_sk_pair_t *p, bool is_lon, double deg, int64_t now_m
     }
     *lat = p->lat;
     *lon = p->lon;
+    return true;
+}
+
+void st_sk_pair_published(st_sk_pair_t *p, int64_t now_ms)
+{
+    if (!p) return;
     p->have_pub = true;
     p->pub_ms = now_ms;
-    return true;
 }
 
 bool st_sk_pair_raw_due(const st_sk_pair_t *p, int64_t now_ms)
@@ -561,6 +566,13 @@ void st_sk_datetime_date(st_sk_dt_t *d, unsigned year, unsigned month, unsigned 
     d->have_date = true;
 }
 
+static bool date_after(unsigned y, unsigned m, unsigned d, unsigned y0, unsigned m0, unsigned d0)
+{
+    if (y != y0) return y > y0;
+    if (m != m0) return m > m0;
+    return d > d0;
+}
+
 size_t st_sk_datetime_time(st_sk_dt_t *d, unsigned hour, unsigned min, unsigned sec, int64_t now_ms, char *buf,
                            size_t size)
 {
@@ -570,7 +582,13 @@ size_t st_sk_datetime_time(st_sk_dt_t *d, unsigned hour, unsigned min, unsigned 
     if (!d) return 0;
     back = d->last_tod - tod > ST_SK_MIDNIGHT_BACK_S; /* zeroed: no time yet, never back */
     d->last_tod = tod;
-    if (back) d->have_date = false; /* midnight passed: wait for a new date */
+    /* midnight passed: the stored date is stale, unless the stored date is later than the date that was in use then */
+    if (back && !date_after(d->year, d->month, d->day, d->used_year, d->used_month, d->used_day)) {
+        d->have_date = false;
+    }
+    d->used_year = d->have_date ? d->year : 0;
+    d->used_month = d->have_date ? d->month : 0;
+    d->used_day = d->have_date ? d->day : 0;
     if (!d->have_date || now_ms - d->date_ms > ST_SK_DATE_MAX_AGE_MS) return 0;
     return st_sk_format_datetime(d->year, d->month, d->day, hour, min, sec, buf, size);
 }

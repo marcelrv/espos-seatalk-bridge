@@ -117,11 +117,13 @@ static esp_err_t publish_value(const char *path, const st_value_t *v)
     return ESP_ERR_NOT_SUPPORTED;
 }
 
-static void publish_json_counted(const char *path, const char *json)
+static bool publish_json_counted(const char *path, const char *json)
 {
     if (espos_sk_publish_json(path, json) == ESP_OK) {
         s_st.published++;
+        return true;
     }
+    return false;
 }
 
 /* Latitude/longitude (50, 51), raw position (58), time (54) and date (56):
@@ -137,7 +139,9 @@ static void on_gnss(const st_decoded_t *dec)
         if ((v->q == ST_Q_LATITUDE || v->q == ST_Q_LONGITUDE) && v->kind == ST_V_NUMBER) {
             if (st_sk_pair_filtered(&s_pair, v->q == ST_Q_LONGITUDE, v->value, now_ms, &lat, &lon) &&
                 st_sk_format_position(lat, lon, json, sizeof json)) {
-                publish_json_counted(ST_SK_PATH_POSITION, json);
+                if (publish_json_counted(ST_SK_PATH_POSITION, json)) {
+                    st_sk_pair_published(&s_pair, now_ms); /* starts the raw hold */
+                }
             }
         } else if (v->q == ST_Q_LATITUDE_RAW && v->kind == ST_V_NUMBER) {
             raw_lat = v;

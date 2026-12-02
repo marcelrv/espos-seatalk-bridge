@@ -203,10 +203,13 @@ typedef struct {
 
 /* A filtered latitude (is_lon false) or longitude arrived. True when the
  * other half is no more than ST_SK_PAIR_MS old: *lat and *lon are then the
- * pair to publish, and the pair counts as published at now_ms (it does not
- * matter to the pairing whether the publish then succeeds). An old half is
- * never combined with a new one. */
+ * pair to publish. It does not start the raw hold: the caller reports a
+ * successful publish with st_sk_pair_published(). An old half is never
+ * combined with a new one. */
 bool st_sk_pair_filtered(st_sk_pair_t *p, bool is_lon, double deg, int64_t now_ms, double *lat, double *lon);
+
+/* The filtered pair from st_sk_pair_filtered() was really published at now_ms. */
+void st_sk_pair_published(st_sk_pair_t *p, int64_t now_ms);
 
 /* May a raw position (58, a complete position itself) be published now? Not
  * while a filtered pair was published less than ST_SK_RAW_HOLD_MS ago, so the
@@ -216,6 +219,7 @@ bool st_sk_pair_raw_due(const st_sk_pair_t *p, int64_t now_ms);
 typedef struct {
     bool have_date;
     unsigned year, month, day;
+    unsigned used_year, used_month, used_day; /* the date in use at the last time, 0 = none */
     int64_t date_ms;  /* local time the date arrived */
     int32_t last_tod; /* last time of day, seconds since midnight */
 } st_sk_dt_t;
@@ -227,7 +231,9 @@ void st_sk_datetime_date(st_sk_dt_t *d, unsigned year, unsigned month, unsigned 
  * st_sk_format_datetime), or 0 when nothing is to be published: no date, a
  * date older than ST_SK_DATE_MAX_AGE_MS, or midnight passed (the time went
  * back by more than ST_SK_MIDNIGHT_BACK_S since the last one): the stored
- * date is then forgotten until a new one arrives. */
+ * date is then forgotten until a new one arrives, unless the stored date is later than the date used with
+ * the previous time (an old day's date
+ * arriving late is not the new day's). */
 size_t st_sk_datetime_time(st_sk_dt_t *d, unsigned hour, unsigned min, unsigned sec, int64_t now_ms, char *buf,
                            size_t size);
 
