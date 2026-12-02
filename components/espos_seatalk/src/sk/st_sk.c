@@ -398,6 +398,11 @@ static void apply_config(void)
         char val[16] = "";
         size_t len = 0;
         st_dgram_cfg_t c = {.mode = ST_MODE_AUTO, .period_ms = t->default_period_ms, .stale_ms = (uint32_t)stale_ms};
+        if (t->cmd == 0x99) {
+            /* Signal K sends variation only when it changes, which can be
+             * minutes apart: hold it as long as the magnetic fallback does. */
+            c.stale_ms = ST_SK_VARIATION_MAX_AGE_MS;
+        }
 
         snprintf(key, sizeof key, "m_%02x", t->cmd);
         if (espos_config_get_str(CFG_NS, key, val, sizeof val, &len) != ESP_OK || !st_mode_from_name(val, &c.mode)) {
