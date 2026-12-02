@@ -152,13 +152,15 @@ static void tick_cb(void *arg)
         s_last_brightness = s_brightness;
         s_sent_valid = false; /* force a resend at the new level */
     }
+    /* Sample even while off, so turning the LED back on does not take an old
+     * counter change for fresh bus data. */
+    st_led_inputs_t in;
+    gather(&in, esp_timer_get_time() / 1000);
     if (s_brightness <= 0) {
         send_rgb(0, 0, 0); /* a no-op after the first time */
         return;
     }
     s_tick++;
-    st_led_inputs_t in;
-    gather(&in, esp_timer_get_time() / 1000);
     const st_led_pattern_t p = st_led_pattern(&in);
     const bool lit = !p.blink || ((s_tick / BLINK_TICKS) & 1) == 0;
     if (!lit) {
