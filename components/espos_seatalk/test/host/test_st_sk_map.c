@@ -195,6 +195,9 @@ static void test_parse_position(void)
         }
     }
     CHECK(la == 7 && lo == 8); /* untouched on failure */
+    /* a long but valid number token */
+    CHECK(st_sk_parse_position("{\"latitude\":52.5000000000000000000000000000000000000000,\"longitude\":-4.25000000000000000000000000000000}", &la, &lo) &&
+          la == 52.5 && lo == -4.25);
     /* escapes in other members (and keys) are stepped over */
     CHECK(st_sk_parse_position("{\"x\":\"a\\\"b\\\\\",\"la\\u0074\":0,\"latitude\":1,\"longitude\":2}", &la, &lo) &&
           la == 1 && lo == 2);

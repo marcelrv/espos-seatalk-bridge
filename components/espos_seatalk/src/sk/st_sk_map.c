@@ -343,12 +343,19 @@ bool st_sk_parse_time(const char *iso, int64_t *ms)
 static bool token_number(const char *s, size_t n, double *out)
 {
     char tmp[32];
-    if (n == 0 || n >= sizeof tmp) {
+    /* A longer token is still a valid number (trailing zeros): copy it to
+     * the heap rather than refuse the whole position. */
+    char *buf = n < sizeof tmp ? tmp : malloc(n + 1);
+    if (n == 0 || !buf) {
         return false;
     }
-    memcpy(tmp, s, n);
-    tmp[n] = '\0';
-    return st_sk_parse_value(tmp, out) == ST_SK_VAL_NUMBER;
+    memcpy(buf, s, n);
+    buf[n] = '\0';
+    const bool ok = st_sk_parse_value(buf, out) == ST_SK_VAL_NUMBER;
+    if (buf != tmp) {
+        free(buf);
+    }
+    return ok;
 }
 
 /* *s at the first character of a value: moves it past the value and
