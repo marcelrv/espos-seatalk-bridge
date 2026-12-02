@@ -622,11 +622,18 @@ size_t st_sk_datetime_time(st_sk_dt_t *d, unsigned hour, unsigned min, unsigned 
     d->last_tod = tod;
     d->has_tod = true;
     if (back) {
-        /* midnight passed: the pending next day is now the day; without one, the current date is over */
-        if (d->has_next) dt_promote_next(d);
-        else d->cur_valid = false;
-    } else if (d->has_next && now_ms - d->cur_ms > ST_SK_DATE_MAX_AGE_MS) {
-        /* the current date stopped arriving while the next one keeps coming: the day changed */
+        /* midnight passed: a fresh pending next day is now the day. Without one, or with one that
+         * stopped arriving, the current date is over; it stays (cur_ms) as the lower bound. */
+        if (d->has_next && now_ms - d->next_ms <= ST_SK_DATE_MAX_AGE_MS) {
+            dt_promote_next(d);
+        } else {
+            d->has_next = false;
+            d->cur_valid = false;
+        }
+    } else if (d->has_next && now_ms - d->cur_ms > ST_SK_DATE_MAX_AGE_MS &&
+               tod < 24 * 3600 - ST_SK_MIDNIGHT_HOLD_S) {
+        /* the current date stopped arriving while the next one keeps coming: the day changed.
+         * Not in the last hour of the day: midnight promotes it then. */
         dt_promote_next(d);
     }
     if (!d->has_cur || !d->cur_valid || now_ms - d->cur_ms > ST_SK_DATE_MAX_AGE_MS) return 0;

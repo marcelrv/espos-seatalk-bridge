@@ -1219,6 +1219,7 @@ static void test_datetime_pairing(void)
 
     CHECK_EQ_INT(ST_SK_DATE_MAX_AGE_MS, 60000);
     CHECK_EQ_INT(ST_SK_MIDNIGHT_BACK_S, 43200);
+    CHECK_EQ_INT(ST_SK_MIDNIGHT_HOLD_S, 3600);
 
     /* a time without a date publishes nothing; a date alone neither (it has no output) */
     memset(&d, 0, sizeof d);
@@ -1381,6 +1382,55 @@ static void test_datetime_pairing(void)
     CHECK(strcmp(b, "\"2026-12-02T15:00:02Z\"") == 0);
     CHECK_EQ_INT(st_sk_datetime_time(&d, 15, 0, 3, 70001, b, sizeof b), 22);
     CHECK(strcmp(b, "\"2026-12-03T15:00:03Z\"") == 0);
+
+    /* a held next date that is older than 60 s at midnight is dropped, not promoted: a late Dec 2
+     * date after midnight does not bring the old day back, only a fresh Dec 3 date publishes */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 15, 0, 0, 1000, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 3, 2000); /* held, then never refreshed */
+    st_sk_datetime_date(&d, 2026, 12, 2, 100000);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 20, 0, 0, 100500, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-02T20:00:00Z\"") == 0);
+    st_sk_datetime_date(&d, 2026, 12, 2, 200000);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 59, 59, 201000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-02T23:59:59Z\"") == 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 0, 202000, b, sizeof b), 0); /* next is 200 s old */
+    st_sk_datetime_date(&d, 2026, 12, 2, 202500);                          /* late old-day date */
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 1, 203000, b, sizeof b), 0);
+    st_sk_datetime_date(&d, 2026, 12, 3, 203500);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 2, 204000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-03T00:00:02Z\"") == 0);
+
+    /* last hour of the day: a stale current date does not hand over to the held next date early,
+     * it publishes nothing until midnight promotes the next one */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 57, 0, 1000, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 2, 100000); /* the last Dec 2 date, 23:58:00 */
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 58, 0, 100500, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 3, 110000);
+    st_sk_datetime_date(&d, 2026, 12, 3, 175500);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 59, 30, 176000, b, sizeof b), 0); /* cur is 76 s old */
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 0, 177000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-03T00:00:00Z\"") == 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 1, 178000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-03T00:00:01Z\"") == 0);
+
+    /* the hold is exactly the last hour: at 22:59:59 the stale promotion still works, at 23:00:00 not */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 22, 59, 58, 1000, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 3, 2000);
+    st_sk_datetime_date(&d, 2026, 12, 3, 69000);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 22, 59, 59, 70000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-03T22:59:59Z\"") == 0);
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 22, 59, 58, 1000, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 3, 2000);
+    st_sk_datetime_date(&d, 2026, 12, 3, 69000);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 0, 0, 70000, b, sizeof b), 0);
 
     /* morning: a later date is a correction and applies at once (no midnight is coming) */
     memset(&d, 0, sizeof d);

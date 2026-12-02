@@ -180,6 +180,9 @@ bool st_sk_use_subst(st_sk_subst_t mode, int64_t now_ms, int64_t native_ms, uint
 #define ST_SK_RAW_HOLD_MS 5000      /* raw position (58) waits this long after a filtered one */
 #define ST_SK_DATE_MAX_AGE_MS 60000 /* a date older than this is not combined with a time */
 #define ST_SK_MIDNIGHT_BACK_S (12 * 3600) /* a time that goes back by more than this: midnight passed */
+/* in the last hour of the day a held next date waits for midnight instead of taking over when the
+ * current date goes stale */
+#define ST_SK_MIDNIGHT_HOLD_S 3600
 
 /* {"longitude":-123.1234567,"latitude":-45.1234567}, %.7f. Returns the
  * length, or 0 (buf is then "") for a value that is not finite or beyond
@@ -212,13 +215,15 @@ bool st_sk_pair_filtered(st_sk_pair_t *p, bool is_lon, double deg, int64_t now_m
 void st_sk_pair_published(st_sk_pair_t *p, int64_t now_ms);
 
 /* May a raw position (58, a complete position itself) be published now? Not
- * while a filtered pair was published less than ST_SK_RAW_HOLD_MS ago, so the
- * two never alternate. */
+ * while a filtered pair was published less than ST_SK_RAW_HOLD_MS ago: the raw
+ * position is published only when no filtered pair was published in that time,
+ * so while filtered positions keep arriving the raw one is not used. */
 bool st_sk_pair_raw_due(const st_sk_pair_t *p, int64_t now_ms);
 
 /* The date pairing. cur is the date to publish with; it is valid until midnight
  * passes without a new date. next is a later date seen before midnight, held until
- * midnight (the time goes back) or until cur stops arriving. */
+ * midnight (the time goes back), or until cur stops arriving, but not in the last
+ * ST_SK_MIDNIGHT_HOLD_S of the day. */
 typedef struct {
     bool has_cur;   /* cur exists, for comparing dates */
     bool cur_valid; /* cur may be published */
@@ -245,9 +250,12 @@ void st_sk_datetime_date(st_sk_dt_t *d, unsigned year, unsigned month, unsigned 
  * st_sk_format_datetime), or 0 when nothing is to be published: no date, cur
  * not refreshed for ST_SK_DATE_MAX_AGE_MS, or cur is over.
  * Midnight passed when the time goes back by more than ST_SK_MIDNIGHT_BACK_S:
- * a held next date becomes cur, otherwise cur is over until a later date
- * arrives. A held next date also becomes cur when cur has not been refreshed
- * for ST_SK_DATE_MAX_AGE_MS. */
+ * a held next date that was received at most ST_SK_DATE_MAX_AGE_MS ago becomes
+ * cur. Otherwise the held date is dropped and cur is over until a later date
+ * arrives (cur's date stays as the lower bound). Before midnight, a held next
+ * date also becomes cur when cur has not been refreshed for
+ * ST_SK_DATE_MAX_AGE_MS, unless the time is in the last ST_SK_MIDNIGHT_HOLD_S
+ * of the day: then a stale cur publishes nothing until midnight. */
 size_t st_sk_datetime_time(st_sk_dt_t *d, unsigned hour, unsigned min, unsigned sec, int64_t now_ms, char *buf,
                            size_t size);
 
