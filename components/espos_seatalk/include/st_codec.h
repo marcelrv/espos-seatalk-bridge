@@ -40,8 +40,18 @@ typedef enum {
     ST_Q_HEADING_MAGNETIC = 10,      /* rad    navigation.headingMagnetic (0..2pi) */
     ST_Q_RUDDER_ANGLE = 11,          /* rad    steering.rudderAngle (+ = starboard) */
     ST_Q_LAMP_LEVEL = 12,            /* 0..3   internal: display backlight level (not SI) */
+    ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC = 13, /* rad steering.autopilot.target.headingMagnetic (0..2pi) */
+    ST_Q_AUTOPILOT_STATE = 14,       /* code   steering.autopilot.state (ST_V_CODE, st_autopilot_state_t) */
     ST_Q_COUNT
 } st_quantity_t;
+
+/* Codes of ST_Q_AUTOPILOT_STATE (84, 95). Never renumber. */
+typedef enum {
+    ST_AP_STANDBY = 0,
+    ST_AP_AUTO,
+    ST_AP_WIND,
+    ST_AP_ROUTE,
+} st_autopilot_state_t;
 
 /* What a value holds. NUMBER is 0, so a cleared value is the number 0. */
 typedef enum {
@@ -85,7 +95,9 @@ enum {
     ST_DF_UNIT_MS = 0x0020,          /* 11 XX&0x80: number is m/s, not knots */
     ST_DF_UNIT_MPH = 0x0040,         /* 26 E&2: number is mph, not knots */
     ST_DF_INVALID = 0x0080,          /* 26 D&4 == 0: current speed not valid */
-    ST_DF_TURNING_RIGHT = 0x0100,    /* 9C U&8 */
+    ST_DF_TURNING_RIGHT = 0x0100,    /* 9C, 84, 95 U&8 */
+    ST_DF_OFF_COURSE = 0x0200,       /* 84 M&4 (decoded, not published) */
+    ST_DF_WIND_SHIFT = 0x0400,       /* 84 M&8 (decoded, not published) */
 };
 
 typedef enum {

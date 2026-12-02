@@ -21,6 +21,9 @@ static const st_sk_qpath_t k_qpaths[] = {
     {ST_Q_COURSE_OVER_GROUND_MAGNETIC, "navigation.courseOverGroundMagnetic", "cog"},
     {ST_Q_HEADING_MAGNETIC, "navigation.headingMagnetic", "hdg"},
     {ST_Q_RUDDER_ANGLE, "steering.rudderAngle", "rudder"},
+    /* Decode-only: no source to choose, no config key. */
+    {ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC, "steering.autopilot.target.headingMagnetic", NULL},
+    {ST_Q_AUTOPILOT_STATE, "steering.autopilot.state", NULL},
 };
 #define N_QPATHS (sizeof k_qpaths / sizeof k_qpaths[0])
 
@@ -98,9 +101,15 @@ int st_sk_src_index(st_quantity_t q)
 
 const char *st_sk_code_name(st_quantity_t q, int32_t code)
 {
-    /* No datagram carries a code yet. */
-    (void)q;
-    (void)code;
+    if (q == ST_Q_AUTOPILOT_STATE) {
+        switch (code) {
+        case ST_AP_STANDBY: return "standby";
+        case ST_AP_AUTO: return "auto";
+        case ST_AP_WIND: return "wind";
+        case ST_AP_ROUTE: return "route";
+        default: break;
+        }
+    }
     return NULL;
 }
 

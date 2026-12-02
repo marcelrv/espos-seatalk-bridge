@@ -41,13 +41,17 @@ static void test_path_table(void)
     CHECK(strcmp(st_sk_path_of(ST_Q_COURSE_OVER_GROUND_MAGNETIC), "navigation.courseOverGroundMagnetic") == 0);
     CHECK(strcmp(st_sk_path_of(ST_Q_HEADING_MAGNETIC), "navigation.headingMagnetic") == 0);
     CHECK(strcmp(st_sk_path_of(ST_Q_RUDDER_ANGLE), "steering.rudderAngle") == 0);
+    CHECK(strcmp(st_sk_path_of(ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC), "steering.autopilot.target.headingMagnetic") == 0);
+    CHECK(strcmp(st_sk_path_of(ST_Q_AUTOPILOT_STATE), "steering.autopilot.state") == 0);
+    CHECK(st_sk_src_name_of(ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC) == NULL); /* decode-only */
+    CHECK(st_sk_src_name_of(ST_Q_AUTOPILOT_STATE) == NULL);
     CHECK(st_sk_path_of(ST_Q_LAMP_LEVEL) == NULL);
     CHECK(st_sk_path_of(ST_Q_NONE) == NULL);
 
     /* At most one row per quantity; every row with a src has its own filter. */
     size_t n = 0;
     const st_sk_qpath_t *t = st_sk_qpaths(&n);
-    CHECK_EQ_INT(n, 11);
+    CHECK_EQ_INT(n, 13);
     int with_src = 0;
     for (size_t i = 0; i < n; i++) {
         CHECK(t[i].q > ST_Q_NONE && t[i].q < ST_Q_COUNT);
@@ -855,6 +859,38 @@ static void test_format_json(void)
     v.code = 1;
     CHECK(st_sk_code_name(ST_Q_NONE, 1) == NULL);
     CHECK_EQ_INT(st_sk_format_json(&v, b, sizeof b), 0);
+
+    /* Autopilot state codes. */
+    {
+        static const char *const want[] = {"\"standby\"", "\"auto\"", "\"wind\"", "\"route\""};
+        v.q = ST_Q_AUTOPILOT_STATE;
+        for (int c = 0; c < 4; c++) {
+            v.code = c;
+            CHECK_EQ_INT(st_sk_format_json(&v, b, sizeof b), strlen(want[c]));
+            CHECK(strcmp(b, want[c]) == 0);
+        }
+        CHECK(strcmp(st_sk_code_name(ST_Q_AUTOPILOT_STATE, 0), "standby") == 0);
+        CHECK(strcmp(st_sk_code_name(ST_Q_AUTOPILOT_STATE, 3), "route") == 0);
+        for (int c = -1; c <= 5; c += 6) { /* -1 and 5: unknown */
+            v.code = c;
+            CHECK(st_sk_code_name(ST_Q_AUTOPILOT_STATE, c) == NULL);
+            CHECK_EQ_INT(st_sk_format_json(&v, b, sizeof b), 0);
+            CHECK(b[0] == '\0');
+        }
+        v.code = 4;
+        CHECK_EQ_INT(st_sk_format_json(&v, b, sizeof b), 0);
+        /* the same code under another quantity is not a state */
+        v.q = ST_Q_HEADING_MAGNETIC;
+        v.code = 1;
+        CHECK_EQ_INT(st_sk_format_json(&v, b, sizeof b), 0);
+        /* a buffer too small for "standby" */
+        v.q = ST_Q_AUTOPILOT_STATE;
+        v.code = 0;
+        CHECK_EQ_INT(st_sk_format_json(&v, b, 9), 0);
+        CHECK_EQ_INT(st_sk_format_json(&v, b, 10), 9);
+        v.q = ST_Q_NONE;
+        v.code = 1;
+    }
     v.kind = ST_V_NUMBER;
     CHECK_EQ_INT(st_sk_format_json(&v, b, sizeof b), 0);
     v.kind = ST_V_DATE;
@@ -919,7 +955,7 @@ static void test_descriptor_matches_codec(void)
     }
     uint8_t n = 0;
     const st_dgram_info_t *tab = st_codec_table(&n);
-    CHECK_EQ_INT(n, 15);
+    CHECK_EQ_INT(n, 17);
     for (uint8_t i = 0; i < n; i++) {
         char key[16], grp[48];
         snprintf(grp, sizeof grp, "\"group\": \"%02X %s\"", tab[i].cmd, tab[i].name);
@@ -980,12 +1016,12 @@ static void test_descriptor_matches_codec(void)
               line_has(k, "\"enum\": [\"off\", \"fallback\", \"replace\"]"));
     }
 
-    /* Key count: 4 general + 2 substitutes + 15 modes + 14 periods + 11 sources. */
+    /* Key count: 4 general + 2 substitutes + 17 modes + 14 periods + 11 sources. */
     int keys = 0;
     for (const char *p = s_json; (p = strstr(p, "{\"name\": \"")) != NULL; p++) {
         keys++;
     }
-    CHECK_EQ_INT(keys, 4 + 2 + 15 + 14 + 11);
+    CHECK_EQ_INT(keys, 4 + 2 + 17 + 14 + 11);
     free(s_json);
 }
 
