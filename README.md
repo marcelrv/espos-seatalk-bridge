@@ -169,9 +169,11 @@ machine-wide and caps parallelism. It needs `flock`, `nproc` and `ionice`.
 The device's web UI is espOS's, with the SeaTalk page added by the small Vite
 project in [ui/](ui/) (`ui/src/seatalk.tsx`). Its built, gzipped bundle
 `ui/dist-gz/` is committed and embedded in the app image, so a firmware build
-needs no Node. After changing anything under `ui/` (or updating the `espos`
-submodule, whose UI it includes), rebuild it with Node 24 and commit the
-result; CI fails when the committed bundle does not match the sources:
+needs no Node. After changing anything under `ui/`, rebuild it with Node 24
+and commit the result; CI fails when the committed bundle does not match the
+sources. The bundle includes espOS's UI, so it also changes with the `espos`
+submodule: the espOS tracking PRs (`track-espos.yml`) rebuild it themselves,
+but a submodule moved by hand needs the same rebuild:
 
 ```sh
 cd ui && npm ci && npm run build   # typecheck, bundle, gzip into ui/dist-gz/
