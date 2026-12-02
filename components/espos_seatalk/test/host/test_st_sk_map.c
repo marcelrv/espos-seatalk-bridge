@@ -721,6 +721,30 @@ static void test_age_replay(void)
     CHECK_EQ_INT(ok, 1); /* the very first */
 }
 
+/* At the shortest timeout a frozen timestamp must still expire for good, and
+ * an advancing one stay accepted. */
+static void test_age_short_limit(void)
+{
+    for (int limit = 1000; limit <= 2000; limit += 1000) {
+        st_sk_age_t a;
+        int64_t newest = ST_SK_NEVER;
+        int late = 0;
+        memset(&a, 0, sizeof a);
+        for (int s = 0; s < 60; s++) {
+            if (st_sk_age_fresh(&a, &newest, "frozen", iso_at(100), (int64_t)s * 1000, (uint32_t)limit) &&
+                s > limit / 1000) {
+                late++;
+            }
+        }
+        CHECK_EQ_INT(late, 0);
+        memset(&a, 0, sizeof a);
+        newest = ST_SK_NEVER;
+        for (int s = 0; s < 60; s++) {
+            CHECK(st_sk_age_fresh(&a, &newest, "live", iso_at(100 + s), (int64_t)s * 1000, (uint32_t)limit));
+        }
+    }
+}
+
 static void test_subst(void)
 {
     st_sk_subst_t m = ST_SK_SUBST_REPLACE;
@@ -959,6 +983,7 @@ int main(void)
     RUN(test_age_evict_order);
     RUN(test_age_evicted);
     RUN(test_age_replay);
+    RUN(test_age_short_limit);
     RUN(test_subst);
     RUN(test_defective);
     RUN(test_format_json);

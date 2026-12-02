@@ -387,7 +387,10 @@ bool st_sk_age_fresh(st_sk_age_t *a, int64_t *newest_off, const char *source, co
         a->e[slot].stab_ms = now_ms;
     } else {
         const int64_t drift = off > a->e[slot].stab_off ? off - a->e[slot].stab_off : a->e[slot].stab_off - off;
-        if (drift > ST_SK_AGE_STABLE_MS) {
+        /* Below the limit itself, or a frozen timestamp (drift = elapsed
+         * time) could pass as stable at a short limit. */
+        const int64_t tol = limit / 2 < ST_SK_AGE_STABLE_MS ? limit / 2 : ST_SK_AGE_STABLE_MS;
+        if (drift > tol) {
             a->e[slot].stab_off = off;
             a->e[slot].stab_ms = now_ms;
             return false;

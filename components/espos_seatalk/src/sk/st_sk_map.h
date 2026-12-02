@@ -99,7 +99,7 @@ bool st_sk_parse_time(const char *iso, int64_t *ms);
  * is live; a frozen or recomputed old value loses 1 s per s. The value plays
  * no part. */
 #define ST_SK_AGE_SOURCES 4
-#define ST_SK_AGE_STABLE_MS 1000 /* how much off may wander while it is judged stable */
+#define ST_SK_AGE_STABLE_MS 1000 /* how much off may wander while judged stable (at most half the limit) */
 typedef struct {
     struct {
         bool used;
@@ -125,7 +125,7 @@ typedef struct {
  *    limit_ms: before that its off must be at most limit_ms below it. So an
  *    old value that comes first is accepted once, and a live one that comes
  *    after it is accepted at once.
- *  - Otherwise no, until its off has stayed within ST_SK_AGE_STABLE_MS of
+ *  - Otherwise no, until its off has stayed within ST_SK_AGE_STABLE_MS (at most half the limit) of
  *    where it was for limit_ms or more: then it is accepted again, its off is
  *    its new best and it counts as kept pace. So a source that went back in
  *    time, or was refused because another source's clock is ahead, returns
