@@ -74,7 +74,14 @@ export function SeatalkPage() {
   // Reload the values when anyone saves a setting (the Config page in
   // another tab, an import): this page should never show an old setup.
   useEffect(() => {
-    get<ConfigDoc>("/config").then((d) => { setCfg(d); setCfgErr(""); }, (e: unknown) => setCfgErr(errText(e)));
+    // Only the latest request may land: an older one answering late must
+    // not put back settings a newer one already replaced.
+    let current = true;
+    get<ConfigDoc>("/config").then(
+      (d) => { if (current) { setCfg(d); setCfgErr(""); } },
+      (e: unknown) => { if (current) setCfgErr(errText(e)); },
+    );
+    return () => { current = false; };
   }, [remote?.n]);
 
   const nsSchema = schema.data?.properties[NS];
@@ -213,7 +220,12 @@ function ConfigLink({ ns, title, cls, children }: { ns: string; title: string; c
   const to = `/config#${ns}`;
   return (
     <a href={hrefFor("/config") + `#${ns}`} class={cls} title={title}
-      onClick={(e) => { e.preventDefault(); navigate(to); }}>{children}</a>
+      onClick={(e) => {
+        // Ctrl/Cmd/Shift/middle click: let the browser open a new tab or window.
+        if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        navigate(to);
+      }}>{children}</a>
   );
 }
 
