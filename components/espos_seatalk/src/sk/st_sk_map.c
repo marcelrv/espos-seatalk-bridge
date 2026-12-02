@@ -556,21 +556,59 @@ bool st_sk_pair_raw_due(const st_sk_pair_t *p, int64_t now_ms)
     return !p->have_pub || now_ms - p->pub_ms >= ST_SK_RAW_HOLD_MS;
 }
 
-void st_sk_datetime_date(st_sk_dt_t *d, unsigned year, unsigned month, unsigned day, int64_t now_ms)
-{
-    if (!d) return;
-    d->year = year;
-    d->month = month;
-    d->day = day;
-    d->date_ms = now_ms;
-    d->have_date = true;
-}
-
 static bool date_after(unsigned y, unsigned m, unsigned d, unsigned y0, unsigned m0, unsigned d0)
 {
     if (y != y0) return y > y0;
     if (m != m0) return m > m0;
     return d > d0;
+}
+
+static void dt_set_cur(st_sk_dt_t *d, unsigned y, unsigned m, unsigned day, int64_t ms)
+{
+    d->year = y;
+    d->month = m;
+    d->day = day;
+    d->cur_ms = ms;
+    d->has_cur = true;
+    d->cur_valid = true;
+    d->has_next = false;
+}
+
+static void dt_promote_next(st_sk_dt_t *d)
+{
+    dt_set_cur(d, d->next_year, d->next_month, d->next_day, d->next_ms);
+}
+
+void st_sk_datetime_date(st_sk_dt_t *d, unsigned year, unsigned month, unsigned day, int64_t now_ms)
+{
+    bool after;
+    if (!d) return;
+    if (!d->has_cur) {
+        dt_set_cur(d, year, month, day, now_ms);
+        return;
+    }
+    if (d->cur_valid && year == d->year && month == d->month && day == d->day) {
+        d->cur_ms = now_ms;
+        return;
+    }
+    after = date_after(year, month, day, d->year, d->month, d->day);
+    if (after) {
+        if (d->cur_valid && d->has_tod && d->last_tod >= 12 * 3600) {
+            /* afternoon or evening: the next day, sent before midnight. Wait for midnight. */
+            d->next_year = year;
+            d->next_month = month;
+            d->next_day = day;
+            d->next_ms = now_ms;
+            d->has_next = true;
+        } else {
+            /* the day is over (cur invalid) or it is morning: a forward correction */
+            dt_set_cur(d, year, month, day, now_ms);
+        }
+        return;
+    }
+    /* before the current date, or the same date while it is invalid: a late frame of an old day.
+     * Unless the current date has not been refreshed for a long time: then this one is the truth. */
+    if (now_ms - d->cur_ms > ST_SK_DATE_MAX_AGE_MS) dt_set_cur(d, year, month, day, now_ms);
 }
 
 size_t st_sk_datetime_time(st_sk_dt_t *d, unsigned hour, unsigned min, unsigned sec, int64_t now_ms, char *buf,
@@ -580,15 +618,17 @@ size_t st_sk_datetime_time(st_sk_dt_t *d, unsigned hour, unsigned min, unsigned 
     bool back;
     if (buf && size > 0) buf[0] = '\0';
     if (!d) return 0;
-    back = d->last_tod - tod > ST_SK_MIDNIGHT_BACK_S; /* zeroed: no time yet, never back */
+    back = d->has_tod && d->last_tod - tod > ST_SK_MIDNIGHT_BACK_S;
     d->last_tod = tod;
-    /* midnight passed: the stored date is stale, unless the stored date is later than the date that was in use then */
-    if (back && !date_after(d->year, d->month, d->day, d->used_year, d->used_month, d->used_day)) {
-        d->have_date = false;
+    d->has_tod = true;
+    if (back) {
+        /* midnight passed: the pending next day is now the day; without one, the current date is over */
+        if (d->has_next) dt_promote_next(d);
+        else d->cur_valid = false;
+    } else if (d->has_next && now_ms - d->cur_ms > ST_SK_DATE_MAX_AGE_MS) {
+        /* the current date stopped arriving while the next one keeps coming: the day changed */
+        dt_promote_next(d);
     }
-    d->used_year = d->have_date ? d->year : 0;
-    d->used_month = d->have_date ? d->month : 0;
-    d->used_day = d->have_date ? d->day : 0;
-    if (!d->have_date || now_ms - d->date_ms > ST_SK_DATE_MAX_AGE_MS) return 0;
+    if (!d->has_cur || !d->cur_valid || now_ms - d->cur_ms > ST_SK_DATE_MAX_AGE_MS) return 0;
     return st_sk_format_datetime(d->year, d->month, d->day, hour, min, sec, buf, size);
 }

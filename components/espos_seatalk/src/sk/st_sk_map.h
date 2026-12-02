@@ -216,24 +216,38 @@ void st_sk_pair_published(st_sk_pair_t *p, int64_t now_ms);
  * two never alternate. */
 bool st_sk_pair_raw_due(const st_sk_pair_t *p, int64_t now_ms);
 
+/* The date pairing. cur is the date to publish with; it is valid until midnight
+ * passes without a new date. next is a later date seen before midnight, held until
+ * midnight (the time goes back) or until cur stops arriving. */
 typedef struct {
-    bool have_date;
+    bool has_cur;   /* cur exists, for comparing dates */
+    bool cur_valid; /* cur may be published */
+    bool has_next;
+    bool has_tod; /* a time was seen */
     unsigned year, month, day;
-    unsigned used_year, used_month, used_day; /* the date in use at the last time, 0 = none */
-    int64_t date_ms;  /* local time the date arrived */
+    unsigned next_year, next_month, next_day;
+    int64_t cur_ms;   /* local time cur was last received */
+    int64_t next_ms;  /* local time next was last received */
     int32_t last_tod; /* last time of day, seconds since midnight */
 } st_sk_dt_t;
 
-/* A date arrived (the decoder has checked it). Publishes nothing by itself. */
+/* A date arrived (the decoder has checked it). Publishes nothing by itself.
+ * - No date yet: it becomes cur.
+ * - The same as cur: cur is refreshed.
+ * - Later than cur: in the afternoon or evening half of the day (last time at or
+ *   after 12:00) it is the next day sent early, and is held as next. In the
+ *   morning half, or when cur is already over, it replaces cur at once.
+ * - Not later than cur (a late frame of an old day): ignored, unless cur was
+ *   not refreshed for ST_SK_DATE_MAX_AGE_MS. Then it replaces cur. */
 void st_sk_datetime_date(st_sk_dt_t *d, unsigned year, unsigned month, unsigned day, int64_t now_ms);
 
 /* A time arrived. Returns the length of the JSON string written to buf (see
- * st_sk_format_datetime), or 0 when nothing is to be published: no date, a
- * date older than ST_SK_DATE_MAX_AGE_MS, or midnight passed (the time went
- * back by more than ST_SK_MIDNIGHT_BACK_S since the last one): the stored
- * date is then forgotten until a new one arrives, unless the stored date is later than the date used with
- * the previous time (an old day's date
- * arriving late is not the new day's). */
+ * st_sk_format_datetime), or 0 when nothing is to be published: no date, cur
+ * not refreshed for ST_SK_DATE_MAX_AGE_MS, or cur is over.
+ * Midnight passed when the time goes back by more than ST_SK_MIDNIGHT_BACK_S:
+ * a held next date becomes cur, otherwise cur is over until a later date
+ * arrives. A held next date also becomes cur when cur has not been refreshed
+ * for ST_SK_DATE_MAX_AGE_MS. */
 size_t st_sk_datetime_time(st_sk_dt_t *d, unsigned hour, unsigned min, unsigned sec, int64_t now_ms, char *buf,
                            size_t size);
 

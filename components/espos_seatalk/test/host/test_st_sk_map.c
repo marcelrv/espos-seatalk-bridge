@@ -1342,6 +1342,82 @@ static void test_datetime_pairing(void)
     CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 0, 100, b, sizeof b), 22);
     CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 59, 59, 200, b, sizeof b), 22);
 
+    /* bug: the next day's date arrives between two times before midnight. 23:59:59 still belongs to
+     * Dec 2, and 00:00:00 publishes Dec 3 (the date is not dropped at midnight) */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 59, 58, 1000, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 3, 1500);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 59, 59, 2000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-02T23:59:59Z\"") == 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 0, 3000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-03T00:00:00Z\"") == 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 1, 4000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-03T00:00:01Z\"") == 0);
+
+    /* bug: a late Dec 2 date after midnight does not bring the old day back. It stays silent
+     * until the Dec 3 date arrives */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 59, 59, 1000, b, sizeof b), 22);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 0, 2000, b, sizeof b), 0);
+    st_sk_datetime_date(&d, 2026, 12, 2, 2500);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 1, 3000, b, sizeof b), 0);
+    st_sk_datetime_date(&d, 2026, 12, 3, 3500);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 2, 4000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-03T00:00:02Z\"") == 0);
+
+    /* afternoon, no time near midnight: Dec 3 is held while Dec 2 keeps being the day. Once Dec 2
+     * has not arrived for more than 60 s, Dec 3 takes over */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 15, 0, 0, 1000, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 2, 10000);
+    st_sk_datetime_date(&d, 2026, 12, 3, 20000);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 15, 0, 1, 30000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-02T15:00:01Z\"") == 0);
+    st_sk_datetime_date(&d, 2026, 12, 3, 40000);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 15, 0, 2, 70000, b, sizeof b), 22); /* exactly 60 s: still Dec 2 */
+    CHECK(strcmp(b, "\"2026-12-02T15:00:02Z\"") == 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 15, 0, 3, 70001, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-03T15:00:03Z\"") == 0);
+
+    /* morning: a later date is a correction and applies at once (no midnight is coming) */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 8, 0, 0, 1000, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 3, 1500);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 8, 0, 1, 2000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-03T08:00:01Z\"") == 0);
+
+    /* a date before the current one is a late frame: ignored. After the current date has not
+     * arrived for more than 60 s, it is accepted (a genuine step back, e.g. a simulator reset) */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 0, 1000, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 1, 2000);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 1, 3000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-02T10:00:01Z\"") == 0);
+    st_sk_datetime_date(&d, 2026, 12, 1, 60000); /* Dec 2 is 60 s old: not yet */
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 2, 60000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-02T10:00:02Z\"") == 0);
+    st_sk_datetime_date(&d, 2026, 12, 1, 60001);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 3, 60001, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-01T10:00:03Z\"") == 0);
+
+    /* no time seen yet: the first date is taken, a later time publishes */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 500);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 0, 0, 1000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-02T23:00:00Z\"") == 0);
+
+    /* a stale date (older than 60 s) publishes nothing */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    memset(b, 'X', sizeof b);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 9, 0, 0, 60001, b, sizeof b), 0);
+    CHECK_EQ_INT(b[0], 0);
+
     /* buffer too small, no state */
     memset(&d, 0, sizeof d);
     st_sk_datetime_date(&d, 2026, 12, 2, 0);
