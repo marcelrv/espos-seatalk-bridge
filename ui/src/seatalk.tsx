@@ -311,6 +311,10 @@ function NsCard({ ns, s, cfg, unmappedSrc }: { ns: string; s: JsonSchemaNs; cfg:
 
 function TypeTable({ rows, cols, cfg, nsSchema, liveError, haveLive }:
   { rows: TypeRow[]; cols: Column[]; cfg: ConfigDoc; nsSchema: JsonSchemaNs; liveError: string; haveLive: boolean }) {
+  // After a failed refresh the live cells keep the last answer: dim them
+  // and say so, as the bus summary does. A good refresh clears the error.
+  const oldCls = liveError ? "st-stale" : undefined;
+  const oldTip = liveError ? "last known state, not current" : undefined;
   const [onlyChanged, setOnlyChanged] = useState(false);
   const title = nsSchema.title ?? NS;
   const hasSrc = rows.some((r) => r.src.length > 0);
@@ -328,7 +332,8 @@ function TypeTable({ rows, cols, cfg, nsSchema, liveError, haveLive }:
             onChange={(e) => setOnlyChanged((e.target as HTMLInputElement).checked)} /> only changed</label>
         </span>
       </h2>
-      {liveError && <Msg kind="warn" text={`Live state unavailable: ${liveError}`} />}
+      {liveError && <Msg kind="warn" text={`Live state unavailable: ${liveError}` +
+        (haveLive ? ". The bus columns show the last known state." : "")} />}
       <p class="muted small">
         Values in <b>bold</b> differ from the default. Click one to edit it on the Config page
         ({title}; pick the type's tab there). Live state refreshes every {POLL_MS / 1000} s.
@@ -369,8 +374,8 @@ function TypeTable({ rows, cols, cfg, nsSchema, liveError, haveLive }:
                   )) : <span class="muted">–</span>}
                 </td>
               )}
-              {haveLive && <td><FromBus d={r.live} /></td>}
-              {haveLive && <td><ToBus d={r.live} /></td>}
+              {haveLive && <td class={oldCls} title={oldTip}><FromBus d={r.live} /></td>}
+              {haveLive && <td class={oldCls} title={oldTip}><ToBus d={r.live} /></td>}
             </tr>
           ))}
           {!shown.length && (
