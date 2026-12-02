@@ -30,7 +30,7 @@ static void test_priority(void)
 
     a = in(false, true, true, false, false);
     p = st_led_pattern(&a);
-    CHECK(p.r == 255 && p.g == 160 && !p.blink); /* yellow */
+    CHECK(p.r == 255 && p.g == 98 && !p.blink); /* yellow */
 
     a = in(false, true, true, true, false);
     p = st_led_pattern(&a);

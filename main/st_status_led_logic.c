@@ -19,7 +19,7 @@ st_led_pattern_t st_led_pattern(const st_led_inputs_t *in)
         return (st_led_pattern_t){255, 0, 0, true};
     }
     if (!in->bus_data) {
-        return (st_led_pattern_t){255, 160, 0, false}; /* yellow */
+        return (st_led_pattern_t){255, 98, 0, false}; /* yellow; more green looks greenish on the SuperMini LED */
     }
     return (st_led_pattern_t){0, 255, 0, false};
 }
