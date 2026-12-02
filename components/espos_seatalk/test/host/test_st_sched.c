@@ -500,6 +500,37 @@ static void test_heading_only(void)
     CHECK_EQ_INT(buf[0], 0x9C);
 }
 
+static void test_has_value(void)
+{
+    st_sched_t s;
+    st_sched_init(&s, 0);
+    /* No value yet: nothing to encode. */
+    CHECK(!st_sched_has_value(&s, 0x52, 0));
+    st_sched_set_value(&s, ST_Q_SPEED_OVER_GROUND, 3.0, 1000);
+    CHECK(st_sched_has_value(&s, 0x52, 1000));
+    /* stale_ms itself still counts, one ms more does not. */
+    CHECK(st_sched_has_value(&s, 0x52, 1000 + ST_SCHED_DEFAULT_STALE_MS));
+    CHECK(!st_sched_has_value(&s, 0x52, 1001 + ST_SCHED_DEFAULT_STALE_MS));
+    /* 25 needs both total and trip. */
+    st_sched_set_value(&s, ST_Q_TOTAL_LOG, 50000.0, 1000);
+    CHECK(!st_sched_has_value(&s, 0x25, 1000));
+    st_sched_set_value(&s, ST_Q_TRIP_LOG, 1000.0, 1000);
+    CHECK(st_sched_has_value(&s, 0x25, 1000));
+    /* Receive-only and unknown types never have one. */
+    CHECK(!st_sched_has_value(&s, 0x84, 1000));
+    CHECK(!st_sched_has_value(&s, 0xF0, 1000));
+    /* It only looks: the same as what st_sched_next() then does with it. */
+    {
+        uint8_t buf[24], cmd = 0;
+        const int64_t due = st_sched_slot(&s, 0x52)->due_ms;
+        isolate(&s, 0x52);
+        st_sched_set_value(&s, ST_Q_SPEED_OVER_GROUND, 3.0, due);
+        CHECK(st_sched_has_value(&s, 0x52, due));
+        CHECK(st_sched_next(&s, due, buf, &cmd, NULL) > 0);
+        CHECK_EQ_INT(cmd, 0x52);
+    }
+}
+
 int main(void)
 {
     RUN(test_init);
@@ -512,5 +543,6 @@ int main(void)
     RUN(test_set_cfg);
     RUN(test_next_due);
     RUN(test_heading_only);
+    RUN(test_has_value);
     return test_report();
 }

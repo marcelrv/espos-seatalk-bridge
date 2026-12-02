@@ -514,6 +514,14 @@ esp_err_t st_core_get_slot(uint8_t cmd, st_slot_t *out)
     return sl ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
 
+bool st_core_slot_ready(uint8_t cmd)
+{
+    LOCK();
+    const bool ready = st_sched_has_value(&s_sched, cmd, now_ms());
+    UNLOCK();
+    return ready;
+}
+
 double st_core_planned_rate(void)
 {
     LOCK();

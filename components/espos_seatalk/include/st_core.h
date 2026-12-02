@@ -76,6 +76,9 @@ esp_err_t st_core_set_dgram_cfg(uint8_t cmd, const st_dgram_cfg_t *cfg);
 esp_err_t st_core_get_dgram_cfg(uint8_t cmd, st_dgram_cfg_t *cfg);
 /* Copy of one slot (config, state, per-type stats). */
 esp_err_t st_core_get_slot(uint8_t cmd, st_slot_t *out);
+/* True when the values cmd's datagram needs are present and fresh right now
+ * (st_sched_has_value under the core's lock). */
+bool st_core_slot_ready(uint8_t cmd);
 double st_core_planned_rate(void);
 
 /* Queue one datagram (e.g. autopilot key 0x86 at HIGH, $STALK at NORMAL).

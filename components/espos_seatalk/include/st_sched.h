@@ -120,6 +120,13 @@ bool st_sched_on_foreign(st_sched_t *s, uint8_t cmd, int64_t now_ms);
 /* True while AUTO holds this type back for a native talker. */
 bool st_sched_native_active(const st_sched_t *s, uint8_t cmd, int64_t now_ms);
 
+/* True when cmd's datagram could be encoded at now_ms: every value it needs
+ * is present and younger than the slot's stale_ms (the same check
+ * st_sched_next() makes; a slot that fails it is counted in stale_skips).
+ * False for an unknown cmd or one that cannot be encoded. Changes nothing. */
+#define ST_SCHED_ENCODE_MAX 18 /* st_codec_encode()'s output buffer */
+bool st_sched_has_value(const st_sched_t *s, uint8_t cmd, int64_t now_ms);
+
 /* Pick and encode the next datagram due at now_ms.
  *  - candidates: period > 0, due <= now, mode TO_BUS or BOTH, or AUTO
  *    without a native talker in the last ST_SCHED_NATIVE_HOLD_MS;

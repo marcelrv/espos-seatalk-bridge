@@ -4,7 +4,8 @@
 # Follows signalk-espOS/espOS release tags and opens a PR bumping the espos/
 # submodule (and .idf-version when espOS moves IDF) in a signed-off (DCO)
 # commit, together with the espOS workflow pins in release-please.yml
-# (release-firmware.yml) and firmware-build.yml (build-firmware.yml). Changing
+# (release-firmware.yml) and firmware-build.yml (build-firmware.yml), and the
+# web UI bundle (ui/dist-gz) rebuilt for the new espOS. Changing
 # those pins needs a token with the workflows permission (a GitHub App granted
 # it); without one the PR asks for them by hand. Merging that PR
 # lets release-please propose the next signed firmware release.
@@ -149,6 +150,36 @@ jobs:
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
+      # The web UI bundle (ui/dist-gz, committed) includes espOS's UI, so it
+      # changes with the submodule and CI's web-ui job fails until it is
+      # rebuilt. Rebuild it here for the same commit. A failed build leaves
+      # the bundle as it was and says so in the PR, as for the pins.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.target.outputs.skip == 'false'
+        with:
+          # 24, the version ci.yml checks the committed bundle with.
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Rebuild the web UI bundle
+        id: ui
+        if: steps.target.outputs.skip == 'false'
+        run: |
+          set -uo pipefail
+          if (cd ui && npm ci && npm run build); then
+            if [ -n "$(git status --porcelain -- ui/dist-gz)" ]; then
+              echo "ui=rebuilt" >> "$GITHUB_OUTPUT"
+            else
+              echo "ui=unchanged" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "::warning::The web UI build failed; leaving ui/dist-gz for the PR."
+            git checkout --quiet -- ui/dist-gz
+            git clean -fdq -- ui/dist-gz
+            echo "ui=failed" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Get optional GitHub App token for the PR
         id: app-token
         if: steps.target.outputs.skip == 'false' && env.APP_CONFIGURED == 'true'
@@ -178,6 +209,7 @@ jobs:
           CONSTRAINTS: ${{ steps.bump.outputs.constraints }}
           NEW_RANGE: ${{ steps.bump.outputs.new_range }}
           SHA: ${{ steps.bump.outputs.sha }}
+          UI: ${{ steps.ui.outputs.ui }}
         run: |
           set -euo pipefail
           BRANCH="track-espos-$TAG"
@@ -218,8 +250,13 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$BRANCH"
+          # -A on the directory: the bundle's file names carry content hashes,
+          # so a rebuild deletes files as well as adding them.
           git add espos .idf-version "${PIN_FILES[@]}"
-          MSG=(-m "fix: bump espOS to $TAG" -m "Moves the espos submodule from $OLD_DESC to $TAG.")
+          git add -A ui/dist-gz
+          BASE_MSG=(-m "fix: bump espOS to $TAG" -m "Moves the espos submodule from $OLD_DESC to $TAG.")
+          [ "$UI" = rebuilt ] && BASE_MSG+=(-m "Rebuilds the web UI bundle (ui/dist-gz), which includes espOS's UI.")
+          MSG=("${BASE_MSG[@]}")
           [ "$PIN" = moved ] && MSG+=(-m "Moves the espOS workflow pins in release-please.yml and firmware-build.yml to the same commit.")
           git commit --quiet --signoff "${MSG[@]}"
           if ! git push --quiet "$REMOTE" "$BRANCH"; then
@@ -229,8 +266,7 @@ jobs:
             # submodule bump alone and leave the pins to the reviewer.
             echo "::warning::Could not push the workflow pin changes; leaving the pins for the PR."
             git checkout --quiet HEAD~1 -- "${PIN_FILES[@]}"
-            git commit --quiet --amend --signoff -m "fix: bump espOS to $TAG" \
-              -m "Moves the espos submodule from $OLD_DESC to $TAG."
+            git commit --quiet --amend --signoff "${BASE_MSG[@]}"
             git push --quiet "$REMOTE" "$BRANCH"
             PIN=manual
           fi
@@ -258,6 +294,14 @@ jobs:
                 ;;
             esac
             echo
+            case "$UI" in
+              rebuilt) echo "The web UI bundle \`ui/dist-gz\` was rebuilt for this espOS."; echo ;;
+              failed)
+                echo "> [!WARNING]"
+                echo "> The web UI bundle could not be rebuilt (see the [run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)); CI's web-ui check fails until \`cd ui && npm ci && npm run build\` is run and \`ui/dist-gz\` committed."
+                echo
+                ;;
+            esac
             if [ "$IDF_MOVED" = true ]; then
               echo "### ESP-IDF moved: $OLD_IDF -> $NEW_IDF"
               echo

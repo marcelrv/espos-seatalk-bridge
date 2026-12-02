@@ -143,7 +143,7 @@ The SuperMini has three LEDs:
 
 - **Red:** power. Not driven by the firmware.
 - **Blue, next to the USB connector:** the TP4054 charge indicator. Not driven by the firmware; it blinks about once a second when no battery is connected.
-- **RGB on GPIO 48:** the status LED, driven by the firmware. It takes the colour bytes in RGB order (not the usual WS2812 GRB). The SeaTalk ESP32 Remote board has none, so the pin defaults to `-1` there and nothing is driven.
+- **RGB on GPIO 48:** the status LED, driven by the firmware. Boards differ: of two SuperMini boards on the bench, one takes the colour bytes in RGB order and the other in the usual WS2812 GRB order. If green shows as red, set `rgb_led_order` to `grb`. The SeaTalk ESP32 Remote board has none, so the pin defaults to `-1` there and nothing is driven.
 
 Colours, highest priority first:
 

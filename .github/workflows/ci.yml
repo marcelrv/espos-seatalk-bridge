@@ -63,6 +63,39 @@ jobs:
             /tmp/seatalk_hw.json \
             main/config/seatalk_console.json
 
+  # The web UI bundle (ui/dist-gz) is committed so the firmware build needs no
+  # Node. Rebuild it here and fail when the committed one is not what the
+  # sources make (forgot to rebuild, or built from a dirty tree).
+  web-ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # 24, what the bundle is built and committed with: another Node may
+          # gzip to different bytes and fail the check below with nothing wrong.
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci
+        working-directory: ui
+      - run: npm run lint
+        working-directory: ui
+      - run: npm run build
+        working-directory: ui
+      # Staged whole, so a stale file the build no longer makes (asset names
+      # carry content hashes) counts as a difference as well as a new one.
+      - name: The committed bundle matches the sources
+        run: |
+          git add -A ui/dist-gz
+          if ! git diff --cached --exit-code --stat HEAD -- ui/dist-gz; then
+            echo "::error::ui/dist-gz is out of date: run 'cd ui && npm ci && npm run build' and commit it"
+            exit 1
+          fi
+
   host-tests:
     runs-on: ubuntu-latest
     steps:
