@@ -50,6 +50,8 @@ static const st_sk_sub_t k_subs[] = {
     {"navigation.headingTrue", ST_Q_HEADING_MAGNETIC, ST_SK_ROLE_TRUE_HDG, 1000},
     {"navigation.courseOverGroundTrue", ST_Q_COURSE_OVER_GROUND_MAGNETIC, ST_SK_ROLE_TRUE_COG, 1000},
     {"navigation.magneticVariation", ST_Q_NONE, ST_SK_ROLE_VARIATION, 1000},
+    {"navigation.position", ST_Q_LATITUDE, ST_SK_ROLE_POSITION, 1000},
+    {"navigation.datetime", ST_Q_TIME, ST_SK_ROLE_DATETIME, 1000},
 };
 #define N_SUBS (sizeof k_subs / sizeof k_subs[0])
 _Static_assert(N_SUBS == ST_SK_N_SUBS, "update ST_SK_N_SUBS");
@@ -334,6 +336,169 @@ bool st_sk_parse_time(const char *iso, int64_t *ms)
     const int doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1;
     const int64_t days = (int64_t)yy * 365 + yy / 4 - yy / 100 + yy / 400 + doy - 719468;
     *ms = (((days * 24 + h) * 60 + mi - off_min) * 60 + sec) * 1000 + frac;
+    return true;
+}
+
+/* The number in [s, s + n) as a JSON number (strict characters only). */
+static bool token_number(const char *s, size_t n, double *out)
+{
+    char tmp[32];
+    if (n == 0 || n >= sizeof tmp) {
+        return false;
+    }
+    memcpy(tmp, s, n);
+    tmp[n] = '\0';
+    return st_sk_parse_value(tmp, out) == ST_SK_VAL_NUMBER;
+}
+
+/* *s at the first character of a value: moves it past the value and
+ * remembers where the value began and ended. Strings, numbers, literals and
+ * nested objects or arrays are skipped; a string may not hold a backslash. */
+static bool skip_json_value(const char **s, const char **begin, const char **end)
+{
+    int depth = 0;
+    const char *p = *s;
+    *begin = p;
+    for (; *p; p++) {
+        if (*p == '"') {
+            for (p++; *p && *p != '"'; p++) {
+                if (*p == '\\') {
+                    return false;
+                }
+            }
+            if (!*p) {
+                return false;
+            }
+        } else if (*p == '{' || *p == '[') {
+            depth++;
+        } else if (*p == '}' || *p == ']') {
+            if (depth == 0) {
+                break;
+            }
+            depth--;
+        } else if (depth == 0 && (*p == ',' || is_ws(*p))) {
+            break;
+        }
+    }
+    if (depth != 0 || p == *begin) {
+        return false;
+    }
+    *end = p;
+    *s = p;
+    return true;
+}
+
+bool st_sk_parse_position(const char *s, double *lat, double *lon)
+{
+    double la = 0, lo = 0;
+    bool have_la = false, have_lo = false;
+    if (!s || !lat || !lon) {
+        return false;
+    }
+    while (is_ws(*s)) {
+        s++;
+    }
+    if (*s++ != '{') {
+        return false;
+    }
+    for (;;) {
+        while (is_ws(*s)) {
+            s++;
+        }
+        if (*s++ != '"') {
+            return false;
+        }
+        const char *key = s;
+        while (*s && *s != '"' && *s != '\\') {
+            s++;
+        }
+        if (*s != '"') {
+            return false;
+        }
+        const size_t kn = (size_t)(s - key);
+        s++;
+        while (is_ws(*s)) {
+            s++;
+        }
+        if (*s++ != ':') {
+            return false;
+        }
+        while (is_ws(*s)) {
+            s++;
+        }
+        const char *vb, *ve;
+        if (!skip_json_value(&s, &vb, &ve)) {
+            return false;
+        }
+        const bool is_lat = kn == 8 && strncmp(key, "latitude", 8) == 0;
+        const bool is_lon = kn == 9 && strncmp(key, "longitude", 9) == 0;
+        if (is_lat || is_lon) {
+            double v;
+            if ((is_lat ? have_la : have_lo) || !token_number(vb, (size_t)(ve - vb), &v)) {
+                return false;
+            }
+            if (is_lat) {
+                la = v;
+                have_la = true;
+            } else {
+                lo = v;
+                have_lo = true;
+            }
+        }
+        while (is_ws(*s)) {
+            s++;
+        }
+        if (*s == ',') {
+            s++;
+            continue;
+        }
+        if (*s++ != '}') {
+            return false;
+        }
+        break;
+    }
+    while (is_ws(*s)) {
+        s++;
+    }
+    if (*s != '\0' || !have_la || !have_lo || !isfinite(la) || !isfinite(lo) || fabs(la) > 90.0 || fabs(lo) > 180.0) {
+        return false;
+    }
+    *lat = la;
+    *lon = lo;
+    return true;
+}
+
+bool st_sk_parse_datetime(const char *s, double *unix_s)
+{
+    char iso[41];
+    size_t n = 0;
+    int64_t ms;
+    if (!s || !unix_s) {
+        return false;
+    }
+    while (is_ws(*s)) {
+        s++;
+    }
+    if (*s++ != '"') {
+        return false;
+    }
+    while (*s && *s != '"' && *s != '\\' && n < sizeof iso - 1) {
+        iso[n++] = *s++;
+    }
+    if (*s++ != '"') {
+        return false;
+    }
+    while (is_ws(*s)) {
+        s++;
+    }
+    if (*s != '\0') {
+        return false;
+    }
+    iso[n] = '\0';
+    if (!st_sk_parse_time(iso, &ms)) {
+        return false;
+    }
+    *unix_s = (double)ms / 1000.0;
     return true;
 }
 

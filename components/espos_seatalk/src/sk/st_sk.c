@@ -65,7 +65,8 @@ static volatile st_sk_stats_t s_st;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static char s_filter[ST_SK_N_SRC][FILTER_MAX + 1]; /* by st_sk_src_index(); guarded by s_mux */
 /* Variation from the bus (99), written by st_task in on_rx() (forwarded
- * datagrams only), read by the stream task. Guarded by s_mux. Time is
+ * datagrams of other devices only: st_link drops our own echo, so a 99 we
+ * send never lands here, see docs/protocol.md 7.2), read by the stream task. Guarded by s_mux. Time is
  * esp_timer ms, like s_var_ms. */
 static double s_bus_var;
 static int64_t s_bus_var_ms = ST_SK_NEVER;
@@ -244,6 +245,21 @@ static void substitute(st_quantity_t from, double v, int64_t now_ms)
     }
 }
 
+/* The value of an update: a number (position: two numbers, date and time:
+ * unix seconds) or null. Anything else is bad. */
+static st_sk_val_t parse_update(st_sk_role_t role, const char *json, double *v, double *v2)
+{
+    if (role != ST_SK_ROLE_POSITION && role != ST_SK_ROLE_DATETIME) {
+        return st_sk_parse_value(json, v);
+    }
+    double dummy;
+    if (st_sk_parse_value(json, &dummy) == ST_SK_VAL_NULL) {
+        return ST_SK_VAL_NULL;
+    }
+    const bool ok = role == ST_SK_ROLE_POSITION ? st_sk_parse_position(json, v, v2) : st_sk_parse_datetime(json, v);
+    return ok ? ST_SK_VAL_NUMBER : ST_SK_VAL_BAD;
+}
+
 static void on_sk(const espos_sk_update_t *u, void *arg)
 {
     const st_sk_sub_t *sub = (const st_sk_sub_t *)arg;
@@ -258,14 +274,15 @@ static void on_sk(const espos_sk_update_t *u, void *arg)
         s_st.filtered++;
         return;
     }
-    double v = 0;
-    const st_sk_val_t kind = st_sk_parse_value(u->value_json, &v);
+    double v = 0, v2 = 0;
+    const st_sk_val_t kind = parse_update(sub->role, u->value_json, &v, &v2);
     if (kind == ST_SK_VAL_BAD) {
         s_st.bad_value++;
         return;
     }
     if (kind == ST_SK_VAL_NULL && sub->role == ST_SK_ROLE_VARIATION) {
         s_var_ms = ST_SK_NEVER; /* clearing is always safe: not held to the age check */
+        set_q(ST_Q_MAGNETIC_VARIATION, NAN);
         return;
     }
     const int64_t now_ms = esp_timer_get_time() / 1000;
@@ -299,6 +316,15 @@ static void on_sk(const espos_sk_update_t *u, void *arg)
     case ST_SK_ROLE_VARIATION:
         s_var_ms = is_null ? ST_SK_NEVER : now_ms;
         s_var = v;
+        set_q(ST_Q_MAGNETIC_VARIATION, is_null ? NAN : v); /* 99, and the stale check stops it with the source */
+        break;
+    case ST_SK_ROLE_POSITION: /* both halves from this one value */
+        set_q(ST_Q_LATITUDE, is_null ? NAN : v);
+        set_q(ST_Q_LONGITUDE, is_null ? NAN : v2);
+        break;
+    case ST_SK_ROLE_DATETIME: /* unix seconds in both, see st_codec.h */
+        set_q(ST_Q_TIME, is_null ? NAN : v);
+        set_q(ST_Q_DATE, is_null ? NAN : v);
         break;
     case ST_SK_ROLE_TRUE_HDG:
     case ST_SK_ROLE_TRUE_COG: {

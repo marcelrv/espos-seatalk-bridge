@@ -208,6 +208,17 @@ static void test_echo_never_datagram(void)
     /* ECHO_BAD echoes behave the same */
     CHECK_EQ_INT(feed1(&c, 0x00, (uint8_t)(ST_F_ECHO | ST_F_ECHO_BAD | ST_F_CMD), 0), ST_LINK_NONE);
     CHECK_EQ_INT(c.l.st.echo_bytes, 6);
+    /* the bridge's own 99 (variation) never comes back as a received datagram: the bus
+     * variation used by the magnetic fallback cannot be our own value (protocol.md 7.2) */
+    {
+        static const uint8_t v[] = {0x99, 0x00, 0x03};
+        ctx_init(&c, 1000);
+        for (i = 0; i < 3; i++) {
+            CHECK_EQ_INT(feed1(&c, v[i], (uint8_t)(ST_F_ECHO | (i == 0 ? ST_F_CMD : 0)), 0), ST_LINK_NONE);
+        }
+        CHECK_EQ_INT(c.nrec, 0);
+        CHECK_EQ_INT(c.l.st.datagrams, 0);
+    }
 }
 
 static void test_echo_closes_foreign_datagram(void)

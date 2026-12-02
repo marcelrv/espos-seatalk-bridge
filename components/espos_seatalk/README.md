@@ -7,7 +7,7 @@ Signal K bridge component for ESP-IDF 6 (`esp32` and `esp32s3`).
 
 - **PHY (`st_phy`)**: 4800 baud 9-bit UART (parity-bit command recovery), IRAM ISR, byte-by-byte self-echo collision detection, and TX-low bus safety.
 - **Link (`st_link`)**: Datagram framing, echo filtering, and quiet-gap accounting.
-- **Codec (`st_codec`)**: Decode/encode for common SeaTalk 1 datagrams (depth, wind, speed, log, water temperature, SOG, COG, heading, rudder, lamp; autopilot status 84 and 95, waypoint name 82 and navigation 85, variation 99, and GPS position, time, date and fix 50, 51, 54, 56, 57, 58 and A5, decode only).
+- **Codec (`st_codec`)**: Decode/encode for common SeaTalk 1 datagrams (depth, wind, speed, log, water temperature, SOG, COG, heading, rudder, lamp; autopilot status 84 and 95, waypoint name 82 and navigation 85, variation 99, and GPS position, time, date and fix 50, 51, 54, 56, 57, 58 and A5; of these 50, 51, 54, 56 and 99 can also be sent, off by default).
 - **Scheduler (`st_sched`)**: Per-datagram mode (`off`, `to_sk`, `to_bus`, `both`, `auto`) and polite periodic transmit scheduling.
 - **Core (`st_core`)**: Single bus task with collision backoff, bus-held-low fail-safe, and one-off TX queue.
 - **Signal K adapter (`st_sk`, optional)**: Compiled automatically when `espos_sk`, `espos_config`, and `espos_net` are present in the build. Registers the `seatalk` settings namespace in the espOS web UI.

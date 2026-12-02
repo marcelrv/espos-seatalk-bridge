@@ -52,13 +52,21 @@ typedef enum {
     ST_Q_LONGITUDE = 22,             /* deg    longitude of navigation.position, filtered (51), + = east, no path: the adapter pairs it */
     ST_Q_LATITUDE_RAW = 23,          /* deg    latitude, unfiltered (58), no path */
     ST_Q_LONGITUDE_RAW = 24,         /* deg    longitude, unfiltered (58), no path */
-    ST_Q_TIME = 25,                  /* time   UTC time of day (54, ST_V_TIME), no path: the adapter pairs it with the date */
-    ST_Q_DATE = 26,                  /* date   UTC date (56, ST_V_DATE), no path */
+    ST_Q_TIME = 25,                  /* time   UTC time of day (54, ST_V_TIME), no path: the adapter pairs it with the date.
+                                      * Bus direction (encoder): unix seconds, UTC, double (see below) */
+    ST_Q_DATE = 26,                  /* date   UTC date (56, ST_V_DATE), no path. Bus direction: unix seconds, as TIME */
     ST_Q_SATELLITES = 27,            /* count  navigation.gnss.satellites */
     ST_Q_HDOP_RAW = 28,              /* raw    horizontal dilution as sent (57: byte, A5 57: HH & 0x7C), scale unknown, no path */
     ST_Q_GNSS_QUALITY = 29,          /* code   GPS signal quality (A5 57: QQ & 0x0F) as a number, no path */
     ST_Q_COUNT
 } st_quantity_t;
+
+/* Date and time towards the bus. The value store holds one double per
+ * quantity, so the adapter stores the same unix time (seconds since 1970,
+ * UTC; one Signal K navigation.datetime) in both ST_Q_TIME and ST_Q_DATE: 54
+ * sends its time of day, 56 its civil date (years 2000..2255). The decoder
+ * emits ST_V_TIME / ST_V_DATE parts instead; they never enter the value store.
+ * Latitude and longitude are degrees both ways. */
 
 /* Codes of ST_Q_AUTOPILOT_STATE (84, 95). Never renumber. */
 typedef enum {
@@ -141,7 +149,9 @@ typedef bool (*st_value_get_fn)(st_quantity_t q, double *value, void *arg);
 /* Encode datagram 'cmd' into out (>= 18 bytes). Returns the length, or 0
  * when cmd can't be encoded or a required value is missing or not finite
  * (the slot then stays silent; never 0 on the display). Optional inputs: 9C rudder (0 when missing). 25 needs both
- * total and trip. Out-of-range values are clamped to what the field holds. */
+ * total and trip. Out-of-range values are clamped to what the field holds, except latitude and longitude
+ * (50, 51: beyond 90 / 180 degrees) and date and time (54, 56: not a unix time, or a year outside 2000..2255),
+ * which are refused. */
 uint8_t st_codec_encode(uint8_t cmd, st_value_get_fn get, void *arg, uint8_t *out);
 
 /* Most datagram types st_codec_table() may hold; every one gets a scheduler
