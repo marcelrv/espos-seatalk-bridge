@@ -3,8 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * GET /api/v1/seatalk — lightweight JSON bus health & counter endpoint.
- * Runs on the esp_http_server task; reads only non-blocking snapshots from
- * st_core and st_sk.
+ * GET /api/v1/seatalk/datagrams — per datagram type: what the codec can do,
+ *   the mode and period in effect, and the slot's live state and counters
+ *   (the web UI's SeaTalk page).
+ * Both run on the esp_http_server task; they read only non-blocking
+ * snapshots from st_core and st_sk.
  */
 #include "st_api.h"
 
@@ -12,6 +15,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "esp_timer.h"
 #include "espos_httpd.h"
 #include "espos_seatalk.h"
 #include "st_core.h"
@@ -66,6 +70,126 @@ static esp_err_t handle_get_seatalk(httpd_req_t *req)
     return espos_httpd_send_json(req, NULL, buf);
 }
 
+static const char *prio_name(st_prio_t p)
+{
+    switch (p) {
+    case ST_PRIO_LOW: return "low";
+    case ST_PRIO_HIGH: return "high";
+    default: return "normal";
+    }
+}
+
+/* Comma-separated JSON strings of the source filters (src_<name>) of the
+ * quantities a type carries, each once, into buf. */
+static void src_list(const st_dgram_info_t *info, char *buf, size_t n)
+{
+    size_t o = 0;
+    buf[0] = '\0';
+    for (int i = 0; i < ST_DGRAM_MAX_Q && info->q[i] != ST_Q_NONE; i++) {
+        const char *name = st_sk_src_name(info->q[i]);
+        if (!name) {
+            continue;
+        }
+        bool dup = false;
+        for (int j = 0; j < i; j++) {
+            const char *prev = st_sk_src_name(info->q[j]);
+            if (prev && strcmp(prev, name) == 0) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) {
+            continue;
+        }
+        const int w = snprintf(buf + o, n - o, "%s\"%s\"", o ? "," : "", name);
+        if (w < 0 || (size_t)w >= n - o) {
+            buf[o] = '\0'; /* drop a name that does not fit rather than send half of it */
+            return;
+        }
+        o += (size_t)w;
+    }
+}
+
+/* One element of "types". Without a running bus there is no scheduler to
+ * ask: the codec's static table only, with "live":false. */
+static int dgram_json(char *buf, size_t n, const st_dgram_info_t *info, bool running, int64_t now_ms, bool first)
+{
+    char src[96];
+    src_list(info, src, sizeof src);
+
+    st_slot_t sl;
+    if (!running || st_core_get_slot(info->cmd, &sl) != ESP_OK) {
+        return snprintf(buf, n,
+                        "%s{\"cmd\":\"%02X\",\"name\":\"%s\",\"can_decode\":%s,\"can_encode\":%s,"
+                        "\"default_period_ms\":%" PRIu32 ",\"src\":[%s],\"live\":false}",
+                        first ? "" : ",", info->cmd, info->name, info->can_decode ? "true" : "false",
+                        info->can_encode ? "true" : "false", info->default_period_ms, src);
+    }
+
+    /* The same rules as st_sched: AUTO holds back while another device sent
+     * this type within ST_SCHED_NATIVE_HOLD_MS; only these modes send. */
+    const bool seen = sl.native_seen_ms != INT64_MIN;
+    const int64_t age = seen ? now_ms - sl.native_seen_ms : -1;
+    const bool native = seen && (age < 0 || age < (int64_t)ST_SCHED_NATIVE_HOLD_MS);
+    const st_mode_t m = sl.cfg.mode;
+    const bool to_sk = m == ST_MODE_TO_SK || m == ST_MODE_BOTH || m == ST_MODE_AUTO;
+    const bool may_send = info->can_encode && sl.cfg.period_ms > 0 &&
+                          (m == ST_MODE_TO_BUS || m == ST_MODE_BOTH || (m == ST_MODE_AUTO && !native));
+    char age_txt[24];
+    if (seen) {
+        snprintf(age_txt, sizeof age_txt, "%" PRId64, age < 0 ? (int64_t)0 : age);
+    } else {
+        strcpy(age_txt, "null");
+    }
+    return snprintf(buf, n,
+                    "%s{\"cmd\":\"%02X\",\"name\":\"%s\",\"can_decode\":%s,\"can_encode\":%s,"
+                    "\"default_period_ms\":%" PRIu32 ",\"src\":[%s],\"live\":true,"
+                    "\"mode\":\"%s\",\"period_ms\":%" PRIu32 ",\"stale_ms\":%" PRIu32 ",\"prio\":\"%s\","
+                    "\"to_sk\":%s,\"sending\":%s,\"native\":%s,\"rx_age_ms\":%s,"
+                    "\"rx\":%" PRIu32 ",\"tx\":%" PRIu32 ",\"retried_ok\":%" PRIu32 ",\"collisions\":%" PRIu32 ","
+                    "\"dropped\":%" PRIu32 ",\"stale_skips\":%" PRIu32 ",\"native_pauses\":%" PRIu32 "}",
+                    first ? "" : ",", info->cmd, info->name, info->can_decode ? "true" : "false",
+                    info->can_encode ? "true" : "false", info->default_period_ms, src, st_mode_name(m),
+                    sl.cfg.period_ms, sl.cfg.stale_ms, prio_name(sl.prio), to_sk ? "true" : "false",
+                    may_send ? "true" : "false", native ? "true" : "false", age_txt, sl.st.rx_foreign, sl.st.sent,
+                    sl.st.retried_ok, sl.st.collisions, sl.st.dropped, sl.st.stale_skips, sl.st.native_pauses);
+}
+
+/* Some 30 types at ~400 bytes each: too much for one buffer on the server
+ * task's stack, so the answer goes out in chunks, one type per chunk. */
+static esp_err_t handle_get_datagrams(httpd_req_t *req)
+{
+    const st_api_ctx_t *ctx = (const st_api_ctx_t *)req->user_ctx;
+    uint8_t count = 0;
+    const st_dgram_info_t *tab = st_codec_table(&count);
+    const int64_t now_ms = esp_timer_get_time() / 1000;
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+
+    char buf[512];
+    int n = snprintf(buf, sizeof buf, "{\"running\":%s,\"native_hold_ms\":%d,\"types\":[",
+                     ctx->running ? "true" : "false", ST_SCHED_NATIVE_HOLD_MS);
+    esp_err_t err = httpd_resp_send_chunk(req, buf, n);
+    bool first = true;
+    for (uint8_t i = 0; err == ESP_OK && i < count; i++) {
+        n = dgram_json(buf, sizeof buf, &tab[i], ctx->running, now_ms, first);
+        if (n < 0 || (size_t)n >= sizeof buf) {
+            /* Headers are gone: keep the document valid, the type is left out. */
+            continue;
+        }
+        err = httpd_resp_send_chunk(req, buf, n);
+        first = false;
+    }
+    if (err == ESP_OK) {
+        err = httpd_resp_send_chunk(req, "]}", 2);
+    }
+    if (err == ESP_OK) {
+        err = httpd_resp_send_chunk(req, NULL, 0);
+    }
+    return err;
+}
+
 esp_err_t st_api_register(bool running, int tx_pin, int rx_pin, bool invert)
 {
     s_ctx.running = running;
@@ -79,5 +203,15 @@ esp_err_t st_api_register(bool running, int tx_pin, int rx_pin, bool invert)
         .handler = handle_get_seatalk,
         .user_ctx = &s_ctx,
     };
-    return espos_httpd_register(&uri);
+    esp_err_t err = espos_httpd_register(&uri);
+    if (err != ESP_OK) {
+        return err;
+    }
+    const httpd_uri_t dgrams = {
+        .uri = "/api/v1/seatalk/datagrams",
+        .method = HTTP_GET,
+        .handler = handle_get_datagrams,
+        .user_ctx = &s_ctx,
+    };
+    return espos_httpd_register(&dgrams);
 }

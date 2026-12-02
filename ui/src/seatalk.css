@@ -1,0 +1,13 @@
+/* SPDX-FileCopyrightText: 2026 Marcel Verpaalen */
+/* SPDX-License-Identifier: Apache-2.0 */
+/* The SeaTalk page (seatalk.tsx), on top of espOS's style.css. */
+.st-general { margin-bottom: 1rem; }
+.st-val { color: var(--fg); border-bottom: 1px dotted var(--muted); }
+.st-val:hover { color: var(--accent); border-bottom-color: var(--accent); }
+/* A value that differs from the default: the point of the page. */
+.st-changed { font-weight: 700; color: var(--accent); }
+.st-changed::after { content: "●"; font-size: 9px; vertical-align: super; margin-left: .2rem; color: var(--warn); }
+tr.st-row-changed td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
+.st-types td { white-space: nowrap; }
+.st-types td:first-child { white-space: normal; min-width: 9rem; }
+.st-bus { margin: 0 0 1rem; }

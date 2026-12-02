@@ -13,3 +13,11 @@ path = ["**/*.json", "**/*.json.in", "**/*.md", "**/*.png", "**/*.jpg", "version
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Marcel Verpaalen"
 SPDX-License-Identifier = "Apache-2.0"
+
+# The web UI's page shell and its generated, gzipped bundle (ui/, built by
+# `npm run build`; the sources carry their own headers).
+[[annotations]]
+path = ["ui/index.html", "ui/dist-gz/**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Marcel Verpaalen"
+SPDX-License-Identifier = "Apache-2.0"

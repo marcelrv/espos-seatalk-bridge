@@ -65,6 +65,34 @@ The same page sets the RGB status LED: `rgb_led_pin` (`-1` = none), `rgb_led_bri
 
 ![espOS config page with the SeaTalk bridge settings](docs/config-page.jpg)
 
+### The SeaTalk page
+
+The **SeaTalk** tab of the web UI shows the whole setup on one page: the bus
+state, the general and hardware settings, and a table with one row per
+datagram type (mode, send period, Signal K source filter). Values that differ
+from the default are in bold, so what has been changed stands out; every value
+links to the **Config** page to edit it (it opens the right section; pick the
+type's tab there). The table also shows, refreshed every few seconds, whether
+another device sends the type on the bus, when it was last received, and
+whether the bridge is sending it. The live part comes from
+`GET /api/v1/seatalk/datagrams`, one entry per type:
+
+```json
+{"running": true, "native_hold_ms": 10000, "types": [
+  {"cmd": "52", "name": "sog", "can_decode": true, "can_encode": true,
+   "default_period_ms": 1000, "src": ["sog"], "live": true,
+   "mode": "auto", "period_ms": 1000, "stale_ms": 5000, "prio": "normal",
+   "to_sk": true, "sending": true, "native": false, "rx_age_ms": null,
+   "rx": 0, "tx": 812, "retried_ok": 1, "collisions": 1, "dropped": 0,
+   "stale_skips": 3, "native_pauses": 0}]}
+```
+
+`native` is true while another device has sent the type within
+`native_hold_ms` (in `auto` mode the bridge then holds its own back);
+`rx_age_ms` is the time since then (`null`: never); `src` names the source
+filter settings (`src_<name>`). With the bus stopped, `running` and `live`
+are false and only the static fields are given.
+
 ## Is it working?
 
 Check `http://<device>.local/api/v1/seatalk` from any browser:
@@ -135,6 +163,21 @@ idf.py -B build-esp32s3 -p /dev/ttyACM0 flash monitor
 
 `scripts/build.sh` forwards to espOS's build wrapper, which serialises builds
 machine-wide and caps parallelism. It needs `flock`, `nproc` and `ionice`.
+
+### Web UI
+
+The device's web UI is espOS's, with the SeaTalk page added by the small Vite
+project in [ui/](ui/) (`ui/src/seatalk.tsx`). Its built, gzipped bundle
+`ui/dist-gz/` is committed and embedded in the app image, so a firmware build
+needs no Node. After changing anything under `ui/` (or updating the `espos`
+submodule, whose UI it includes), rebuild it with Node 24 and commit the
+result; CI fails when the committed bundle does not match the sources:
+
+```sh
+cd ui && npm ci && npm run build   # typecheck, bundle, gzip into ui/dist-gz/
+npm run lint
+ESPOS_API=http://<device> npm run dev   # work on it against a device
+```
 
 ### macOS
 
