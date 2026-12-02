@@ -34,10 +34,10 @@ static const st_dgram_info_t k_table[] = {
     {0x30, 3, "lamp", true, false, {ST_Q_LAMP_LEVEL, ST_Q_NONE}, 0},
     {0x52, 4, "sog", true, true, {ST_Q_SPEED_OVER_GROUND, ST_Q_NONE}, 1000},
     {0x53, 3, "cog", true, true, {ST_Q_COURSE_OVER_GROUND_MAGNETIC, ST_Q_NONE}, 1000},
-    {0x50, 5, "latitude", true, false, {ST_Q_LATITUDE, ST_Q_NONE}, 0},
-    {0x51, 5, "longitude", true, false, {ST_Q_LONGITUDE, ST_Q_NONE}, 0},
-    {0x54, 4, "gps_time", true, false, {ST_Q_TIME, ST_Q_NONE}, 0},
-    {0x56, 4, "gps_date", true, false, {ST_Q_DATE, ST_Q_NONE}, 0},
+    {0x50, 5, "latitude", true, true, {ST_Q_LATITUDE, ST_Q_NONE}, 0},
+    {0x51, 5, "longitude", true, true, {ST_Q_LONGITUDE, ST_Q_NONE}, 0},
+    {0x54, 4, "gps_time", true, true, {ST_Q_TIME, ST_Q_NONE}, 0},
+    {0x56, 4, "gps_date", true, true, {ST_Q_DATE, ST_Q_NONE}, 0},
     {0x57, 3, "gps_info", true, false, {ST_Q_SATELLITES, ST_Q_HDOP_RAW}, 0},
     {0x58, 8, "position_raw", true, false, {ST_Q_LATITUDE_RAW, ST_Q_LONGITUDE_RAW}, 0},
     {0x82, 8, "waypoint_name", true, false, {ST_Q_WAYPOINT_NAME, ST_Q_NONE}, 0},
@@ -48,7 +48,7 @@ static const st_dgram_info_t k_table[] = {
     {0x89, 5, "compass", true, true, {ST_Q_HEADING_MAGNETIC, ST_Q_NONE}, 1000}, /* ST50 reads heading from 89 (measured) */
     {0x95, 9, "autopilot_setting", true, false,
      {ST_Q_HEADING_MAGNETIC, ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC, ST_Q_RUDDER_ANGLE, ST_Q_AUTOPILOT_STATE}, 0},
-    {0x99, 3, "variation", true, false, {ST_Q_MAGNETIC_VARIATION, ST_Q_NONE}, 0},
+    {0x99, 3, "variation", true, true, {ST_Q_MAGNETIC_VARIATION, ST_Q_NONE}, 0},
     {0x9C, 4, "heading_rudder", true, true, {ST_Q_HEADING_MAGNETIC, ST_Q_RUDDER_ANGLE}, 0}, /* autopilot style; ST50 ignores it */
     {0xA5, 0, "gps_fix", true, false, {ST_Q_SATELLITES, ST_Q_GNSS_QUALITY, ST_Q_HDOP_RAW}, 0}, /* length varies, see decode */
 };
@@ -549,6 +549,60 @@ static void put16(uint8_t *p, unsigned v)
     p[1] = (uint8_t)((v >> 8) & 0xFF);
 }
 
+/* Whole degrees and hundredths of a minute of |deg|, rounded: 59.995 minutes
+ * carries into the degree. */
+static void split_deg_min(double deg_abs, unsigned *d, unsigned *m100)
+{
+    double whole = floor(deg_abs);
+    long long m = rnd((deg_abs - whole) * 6000.0);
+    if (m >= 6000) {
+        m -= 6000;
+        whole += 1.0;
+    }
+    *d = (unsigned)whole;
+    *m100 = (unsigned)m;
+}
+
+/* 50 / 51: inverse of decode_coord. Zero is north / east, as the decoder
+ * reads it. False for a value out of range (the slot stays silent). */
+static bool enc_coord(bool lat, double v, uint8_t *out)
+{
+    const double max = lat ? 90.0 : 180.0;
+    unsigned d, m100;
+    bool neg = v < 0.0;
+    if (fabs(v) > max) return false;
+    split_deg_min(fabs(v), &d, &m100);
+    if (d == 0 && m100 == 0) neg = false;
+    out[1] = 0x02;
+    out[2] = (uint8_t)d;
+    put16(&out[3], m100 | ((lat ? neg : !neg) ? 0x8000u : 0u));
+    return true;
+}
+
+/* Seconds since 1970 (UTC, whole seconds, floor) of a value that must be
+ * finite and in 1970..~5000; false otherwise. */
+static bool unix_s(double v, long long *s)
+{
+    if (!(v >= 0.0) || v > 1e11) return false;
+    *s = (long long)floor(v);
+    return true;
+}
+
+/* Civil date of a day count since 1970-01-01 (proleptic Gregorian). */
+static void civil_from_days(long long z, long long *y, unsigned *m, unsigned *d)
+{
+    long long era, yoe, doy, doe, mp;
+    z += 719468;
+    era = z / 146097; /* z >= 0 here */
+    doe = z - era * 146097;
+    yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    mp = (5 * doy + 2) / 153;
+    *d = (unsigned)(doy - (153 * mp + 2) / 5 + 1);
+    *m = (unsigned)(mp < 10 ? mp + 3 : mp - 9);
+    *y = yoe + era * 400 + (*m <= 2 ? 1 : 0);
+}
+
 /* A missing or non-finite (NaN, inf) required value keeps the slot silent:
  * a display must go blank rather than show 0 (spec 5.2 rule 7). */
 #define NEED(q, var)                                                 \
@@ -693,6 +747,52 @@ uint8_t st_codec_encode(uint8_t cmd, st_value_get_fn get, void *arg, uint8_t *ou
         out[1] = (uint8_t)((u << 4) | 0x01);
         out[2] = vw;
         out[3] = (uint8_t)(int8_t)r;
+        break;
+    }
+    case 0x50:
+    case 0x51:
+        NEED(cmd == 0x50 ? ST_Q_LATITUDE : ST_Q_LONGITUDE, a);
+        if (!enc_coord(cmd == 0x50, a, out)) return 0;
+        break;
+    case 0x54: {
+        long long t;
+        unsigned sod, h, m, sec;
+        NEED(ST_Q_TIME, a); /* unix seconds, see st_codec.h */
+        if (!unix_s(a, &t)) return 0;
+        sod = (unsigned)(t % 86400);
+        h = sod / 3600;
+        m = (sod % 3600) / 60;
+        sec = sod % 60;
+        out[1] = (uint8_t)(((sec & 0x0F) << 4) | 0x01);
+        out[2] = (uint8_t)((m << 2) | (sec >> 4));
+        out[3] = (uint8_t)h;
+        break;
+    }
+    case 0x56: {
+        long long t, y;
+        unsigned mo, d;
+        NEED(ST_Q_DATE, a); /* unix seconds, see st_codec.h */
+        if (!unix_s(a, &t)) return 0;
+        civil_from_days(t / 86400, &y, &mo, &d);
+        if (y < 2000 || y > 2255) return 0; /* the year is one byte after 2000 */
+        out[1] = (uint8_t)((mo << 4) | 0x01);
+        out[2] = (uint8_t)d;
+        out[3] = (uint8_t)(y - 2000);
+        break;
+    }
+    case 0x99: {
+        /* West positive on the bus. Negated as an integer: no -0. */
+        long long r;
+        double deg;
+        NEED(ST_Q_MAGNETIC_VARIATION, a);
+        deg = rad_to_deg(a);
+        /* Clamped before rounding, so a huge value never overflows the integer.
+         * -128 is not a variation: keep it symmetric. */
+        if (deg > 127.0) deg = 127.0;
+        if (deg < -127.0) deg = -127.0;
+        r = rnd(deg);
+        out[1] = 0x00;
+        out[2] = (uint8_t)(int8_t)(-(int)r);
         break;
     }
     default:

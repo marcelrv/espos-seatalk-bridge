@@ -49,12 +49,14 @@ typedef enum {
     ST_SK_ROLE_DIRECT = 0, /* value goes to quantity q as is */
     ST_SK_ROLE_TRUE_HDG,   /* navigation.headingTrue: feeds HEADING_MAGNETIC */
     ST_SK_ROLE_TRUE_COG,   /* navigation.courseOverGroundTrue: feeds COG_MAGNETIC */
-    ST_SK_ROLE_VARIATION,  /* navigation.magneticVariation */
+    ST_SK_ROLE_VARIATION,  /* navigation.magneticVariation: feeds MAGNETIC_VARIATION (99) and the magnetic fallback */
+    ST_SK_ROLE_POSITION,   /* navigation.position: feeds LATITUDE and LONGITUDE (50, 51) together */
+    ST_SK_ROLE_DATETIME,   /* navigation.datetime: feeds TIME and DATE (54, 56) together, unix seconds */
 } st_sk_role_t;
 
 /* One Signal K subscription. q is the quantity the update feeds (for the
  * true paths the magnetic quantity they can stand in for; ST_Q_NONE for the
- * variation). */
+ * variation; for position and date and time the first quantity of the pair). */
 typedef struct {
     const char *path;
     st_quantity_t q;
@@ -62,7 +64,7 @@ typedef struct {
     uint16_t period_ms;
 } st_sk_sub_t;
 
-#define ST_SK_N_SUBS 14
+#define ST_SK_N_SUBS 16
 const st_sk_sub_t *st_sk_subs(size_t *count);
 
 /* Own-source rule: source == hostname or starts with hostname + ".".
@@ -81,6 +83,19 @@ typedef enum { ST_SK_VAL_NUMBER = 0, ST_SK_VAL_NULL, ST_SK_VAL_BAD } st_sk_val_t
 /* value_json -> number | null | bad (object, string, bool, trailing garbage,
  * NaN/Inf, empty). *out is set only for NUMBER. */
 st_sk_val_t st_sk_parse_value(const char *value_json, double *out);
+
+/* navigation.position as {"latitude":52.1,"longitude":4.9} (further members,
+ * such as altitude, are ignored) -> degrees. False unless both members are
+ * numbers, finite, within +-90 / +-180, and each appears once. null is not
+ * handled here: check st_sk_parse_value() for it first. */
+bool st_sk_parse_position(const char *value_json, double *lat, double *lon);
+
+/* navigation.datetime as a JSON string ("2026-12-02T17:05:15.888Z", the
+ * fraction is optional) -> unix seconds, UTC, with the fraction. An offset
+ * ("+01:00") is converted, not rejected. False for anything else, including
+ * a year before 1970, an impossible date, a string longer than 40
+ * characters or one with escapes. Not handled here: null (see above). */
+bool st_sk_parse_datetime(const char *value_json, double *unix_s);
 
 #define ST_SK_NEVER INT64_MIN
 #define ST_SK_VARIATION_MAX_AGE_MS (10 * 60 * 1000)

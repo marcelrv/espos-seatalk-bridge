@@ -107,9 +107,9 @@ static void test_subs(void)
 {
     size_t n = 0;
     const st_sk_sub_t *s = st_sk_subs(&n);
-    CHECK_EQ_INT(n, 14);
+    CHECK_EQ_INT(n, 16);
     CHECK_EQ_INT(n, ST_SK_N_SUBS);
-    int direct = 0, hdg = 0, cog = 0, var = 0;
+    int direct = 0, hdg = 0, cog = 0, var = 0, pos = 0, dt = 0;
     for (size_t i = 0; i < n; i++) {
         switch (s[i].role) {
         case ST_SK_ROLE_DIRECT:
@@ -130,6 +130,16 @@ static void test_subs(void)
             var++;
             CHECK(strcmp(s[i].path, "navigation.magneticVariation") == 0);
             break;
+        case ST_SK_ROLE_POSITION:
+            pos++;
+            CHECK_EQ_INT(s[i].q, ST_Q_LATITUDE);
+            CHECK(strcmp(s[i].path, "navigation.position") == 0);
+            break;
+        case ST_SK_ROLE_DATETIME:
+            dt++;
+            CHECK_EQ_INT(s[i].q, ST_Q_TIME);
+            CHECK(strcmp(s[i].path, "navigation.datetime") == 0);
+            break;
         }
         const bool wind = s[i].q == ST_Q_WIND_ANGLE_APPARENT || s[i].q == ST_Q_WIND_SPEED_APPARENT;
         CHECK_EQ_INT(s[i].period_ms, wind ? 500 : 1000);
@@ -138,6 +148,122 @@ static void test_subs(void)
     CHECK_EQ_INT(hdg, 1);
     CHECK_EQ_INT(cog, 1);
     CHECK_EQ_INT(var, 1);
+    CHECK_EQ_INT(pos, 1);
+    CHECK_EQ_INT(dt, 1);
+}
+
+static void test_parse_position(void)
+{
+    double la = 99, lo = 99;
+    CHECK(st_sk_parse_position("{\"latitude\":52.5,\"longitude\":4.9}", &la, &lo));
+    CHECK_NEAR(la, 52.5, 1e-12);
+    CHECK_NEAR(lo, 4.9, 1e-12);
+    /* order, spaces, extra members (also nested) */
+    CHECK(st_sk_parse_position(" { \"longitude\" : -123.1234567 , \"latitude\" : -45.5 } ", &la, &lo));
+    CHECK_NEAR(la, -45.5, 1e-12);
+    CHECK_NEAR(lo, -123.1234567, 1e-12);
+    CHECK(st_sk_parse_position("{\"longitude\":1,\"altitude\":{\"a\":[1,2,{\"b\":\"}\"}]},\"latitude\":2,\"x\":\"y z\"}", &la, &lo));
+    CHECK_NEAR(la, 2, 1e-12);
+    CHECK_NEAR(lo, 1, 1e-12);
+    /* the edges are valid, 0 too */
+    CHECK(st_sk_parse_position("{\"latitude\":90,\"longitude\":-180}", &la, &lo) && la == 90 && lo == -180);
+    CHECK(st_sk_parse_position("{\"latitude\":-90,\"longitude\":180}", &la, &lo) && la == -90 && lo == 180);
+    CHECK(st_sk_parse_position("{\"latitude\":0,\"longitude\":0}", &la, &lo) && la == 0 && lo == 0);
+    CHECK(st_sk_parse_position("{\"latitude\":1e1,\"longitude\":-1.5E+1}", &la, &lo) && la == 10 && lo == -15);
+
+    la = 7;
+    lo = 8;
+    {
+        static const char *const bad[] = {
+            "", "null", "5", "\"x\"", "[]", "{}", "{", "{\"latitude\":1}", "{\"longitude\":1}",
+            "{\"latitude\":1,\"longitude\":}", "{\"latitude\":90.0001,\"longitude\":0}",
+            "{\"latitude\":-90.0001,\"longitude\":0}", "{\"latitude\":0,\"longitude\":180.0001}",
+            "{\"latitude\":0,\"longitude\":-180.1}", "{\"latitude\":null,\"longitude\":1}",
+            "{\"latitude\":\"1\",\"longitude\":1}", "{\"latitude\":1,\"longitude\":true}",
+            "{\"latitude\":NaN,\"longitude\":1}", "{\"latitude\":1e999,\"longitude\":1}",
+            "{\"latitude\":0x10,\"longitude\":1}", "{\"latitude\":1,\"latitude\":2,\"longitude\":1}",
+            "{\"latitude\":1,\"longitude\":2,}", "{\"latitude\":1,\"longitude\":2} x",
+            "{\"latitude\":1 \"longitude\":2}", "{latitude:1,\"longitude\":2}", "{\"latitude\":1,\"longitude\":2",
+            "{\"latitude\":[1],\"longitude\":2}", "{\"lat\":1,\"lon\":2}", "{\"latitude\":--1,\"longitude\":2}",
+            "{\"latitude\":1,\"longitude\":2,\"x\":\"a\\",
+        };
+        for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+            if (st_sk_parse_position(bad[i], &la, &lo)) {
+                printf("  accepted: %s\n", bad[i]);
+                CHECK(0);
+            }
+        }
+    }
+    CHECK(la == 7 && lo == 8); /* untouched on failure */
+    /* escaped member names are decoded: they match, and count as duplicates */
+    CHECK(st_sk_parse_position("{\"lat\\u0069tude\":52.5,\"longitude\":4.9}", &la, &lo) && la == 52.5 && lo == 4.9);
+    CHECK(st_sk_parse_position("{\"latitude\":1,\"longitud\\u0065\":2}", &la, &lo) && la == 1 && lo == 2);
+    CHECK(!st_sk_parse_position("{\"latitude\":1,\"lat\\u0069tude\":3,\"longitude\":2}", &la, &lo));
+    CHECK(!st_sk_parse_position("{\"lat\\u00\":1,\"longitude\":2}", &la, &lo));
+    CHECK(!st_sk_parse_position("{\"lat\\q\":1,\"latitude\":1,\"longitude\":2}", &la, &lo));
+    CHECK(st_sk_parse_position("{\"a\\u00e9\\ud83d\\ude00 very long name indeed\":1,\"latitude\":1,\"longitude\":2}", &la, &lo) && la == 1);
+    /* a long but valid number token */
+    CHECK(st_sk_parse_position("{\"latitude\":52.5000000000000000000000000000000000000000,\"longitude\":-4.25000000000000000000000000000000}", &la, &lo) &&
+          la == 52.5 && lo == -4.25);
+    /* escapes in other members (and keys) are stepped over */
+    CHECK(st_sk_parse_position("{\"x\":\"a\\\"b\\\\\",\"la\\u0074\":0,\"latitude\":1,\"longitude\":2}", &la, &lo) &&
+          la == 1 && lo == 2);
+    CHECK(!st_sk_parse_position(NULL, &la, &lo));
+    CHECK(!st_sk_parse_position("{\"latitude\":1,\"longitude\":2}", NULL, &lo));
+    CHECK(!st_sk_parse_position("{\"latitude\":1,\"longitude\":2}", &la, NULL));
+}
+
+static void test_parse_datetime(void)
+{
+    double t = 0;
+    /* 2026-12-02 17:05:15 UTC = 1796231115 */
+    CHECK(st_sk_parse_datetime("\"2026-12-02T17:05:15Z\"", &t) && t == 1796231115.0);
+    CHECK(st_sk_parse_datetime("\"2026-12-02T17:05:15.888Z\"", &t));
+    CHECK_NEAR(t, 1796231115.888, 1e-6);
+    CHECK(st_sk_parse_datetime(" \"2026-12-02T17:05:15+00:00\" ", &t) && t == 1796231115.0);
+    /* an offset is converted: 18:05:15+01:00 is 17:05:15 UTC, 12:05:15-05:00 too */
+    CHECK(st_sk_parse_datetime("\"2026-12-02T18:05:15+01:00\"", &t) && t == 1796231115.0);
+    CHECK(st_sk_parse_datetime("\"2026-12-02T12:05:15-05:00\"", &t) && t == 1796231115.0);
+    CHECK(st_sk_parse_datetime("\"2026-12-02T17:05:15.5+00:00\"", &t));
+    CHECK_NEAR(t, 1796231115.5, 1e-6);
+    CHECK(st_sk_parse_datetime("\"1970-01-01T00:00:00Z\"", &t) && t == 0.0);
+    CHECK(st_sk_parse_datetime("\"2028-02-29T23:59:59Z\"", &t) && t == 1835481599.0);
+    CHECK(st_sk_parse_datetime("\"2099-12-31T23:59:59.999Z\"", &t));
+
+    t = 5;
+    {
+        static const char *const bad[] = {
+            "", "null", "5", "{}", "\"\"", "\"x\"", "2026-12-02T17:05:15Z", "\"2026-12-02T17:05:15Z",
+            "\"2026-12-02T17:05:15\"", "\"2026-12-02 17:05:15Z\"", "\"2026-13-02T17:05:15Z\"",
+            "\"2026-02-29T17:05:15Z\"", "\"2026-04-31T17:05:15Z\"", "\"2026-12-02T24:05:15Z\"",
+            "\"2026-12-02T17:60:15Z\"", "\"2026-12-02T17:05:60Z\"", "\"1969-12-31T23:59:59Z\"",
+            "\"2026-12-02T17:05:15.Z\"", "\"2026-12-02T17:05:15+0100\"", "\"2026-12-02T17:05:15+24:00\"",
+            "\"2026-12-02T17:05:15Z\" x", "\"2026-12-02T17:05:15Z\\u0000\"",
+            "\"2026-12-02T17:05:15.1234567890123456789012345678901234567890Z\"",
+        };
+        for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+            if (st_sk_parse_datetime(bad[i], &t)) {
+                printf("  accepted: %s\n", bad[i]);
+                CHECK(0);
+            }
+        }
+    }
+    CHECK(t == 5.0);
+    CHECK(!st_sk_parse_datetime(NULL, &t));
+    CHECK(!st_sk_parse_datetime("\"2026-12-02T17:05:15Z\"", NULL));
+}
+
+/* Variation and the magnetic fallback (protocol.md 7.2): a 99 that the bridge
+ * sends is never read back as the bus variation, because st_link drops the
+ * echo of our own bytes (see test_st_link). What is left is the pick rule:
+ * the bus value only counts when no Signal K value is known. */
+static void test_variation_loop(void)
+{
+    double v = 0;
+    int64_t ms = 0;
+    CHECK(st_sk_pick_variation(1000, 0.05, 900, 0.5, 950, &v, &ms) && v == 0.05 && ms == 900);
+    CHECK(st_sk_pick_variation(1000, 0.05, ST_SK_NEVER, 0.5, 950, &v, &ms) && v == 0.5 && ms == 950);
+    CHECK(!st_sk_pick_variation(1000, 0.05, ST_SK_NEVER, 0.5, ST_SK_NEVER, &v, &ms));
 }
 
 static void test_own_source(void)
@@ -1635,7 +1761,7 @@ static void test_descriptor_matches_codec(void)
     for (const char *p = s_json; (p = strstr(p, "{\"name\": \"")) != NULL; p++) {
         keys++;
     }
-    CHECK_EQ_INT(keys, 4 + 2 + 27 + 14 + 11);
+    CHECK_EQ_INT(keys, 4 + 2 + 27 + 19 + 11);
     free(s_json);
 }
 
@@ -1643,6 +1769,9 @@ int main(void)
 {
     RUN(test_path_table);
     RUN(test_subs);
+    RUN(test_parse_position);
+    RUN(test_parse_datetime);
+    RUN(test_variation_loop);
     RUN(test_own_source);
     RUN(test_wrap);
     RUN(test_parse_value);

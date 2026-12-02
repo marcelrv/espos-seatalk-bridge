@@ -451,6 +451,11 @@ static bool all_get(st_quantity_t q, double *v, void *arg)
     case ST_Q_COURSE_OVER_GROUND_MAGNETIC: *v = 1.0; return true;
     case ST_Q_HEADING_MAGNETIC: *v = 2.0; return true;
     case ST_Q_RUDDER_ANGLE: *v = 0.1; return true;
+    case ST_Q_LATITUDE: *v = 52.5; return true;
+    case ST_Q_LONGITUDE: *v = 4.9; return true;
+    case ST_Q_TIME:
+    case ST_Q_DATE: *v = 1796231115.0; return true; /* 2026-12-02 17:05:15 UTC, unix seconds */
+    case ST_Q_MAGNETIC_VARIATION: *v = 0.05; return true;
     default: return false;
     }
 }
@@ -909,7 +914,7 @@ static void test_variation(void)
     CHECK(info != NULL);
     if (info) {
         CHECK_EQ_INT(info->len, 3);
-        CHECK(info->can_decode && !info->can_encode);
+        CHECK(info->can_decode && info->can_encode);
         CHECK_EQ_INT(info->default_period_ms, 0);
         CHECK_EQ_INT(info->q[0], ST_Q_MAGNETIC_VARIATION);
         CHECK_EQ_INT(info->q[1], ST_Q_NONE);
@@ -940,7 +945,6 @@ static void test_variation(void)
     CHECK_EQ_INT(dec(b, 2, &d), ST_DEC_BAD_LENGTH);
     CHECK_EQ_INT(dec(b, 4, &d), ST_DEC_BAD_LENGTH);
     CHECK_EQ_INT(dec(b, 1, &d), ST_DEC_BAD_LENGTH);
-    CHECK_EQ_INT(st_codec_encode(0x99, all_get, NULL, b), 0);
 }
 
 /* ---- 7c. navigation to waypoint (85) ----------------------------------- */
@@ -1399,12 +1403,12 @@ static void test_gps_coordinates(void)
             if (!info) continue;
             CHECK_EQ_INT(info->len, rows[r].len);
             CHECK(strcmp(info->name, rows[r].name) == 0);
-            CHECK(info->can_decode && !info->can_encode);
+            CHECK(info->can_decode && info->can_encode == (rows[r].cmd != 0x58)); /* 58 is not sent */
             CHECK_EQ_INT(info->default_period_ms, 0);
             CHECK_EQ_INT(info->q[0], rows[r].q0);
             CHECK_EQ_INT(info->q[1], rows[r].q1);
             CHECK_EQ_INT(info->q[2], ST_Q_NONE);
-            CHECK_EQ_INT(st_codec_encode(rows[r].cmd, all_get, NULL, scratch), 0);
+            CHECK_EQ_INT(st_codec_encode(rows[r].cmd, all_get, NULL, scratch) != 0, rows[r].cmd != 0x58);
         }
     }
 
@@ -1658,7 +1662,7 @@ static void test_gps_time_date(void)
             CHECK_EQ_INT(dt->len, 4);
             CHECK(strcmp(t->name, "gps_time") == 0);
             CHECK(strcmp(dt->name, "gps_date") == 0);
-            CHECK(t->can_decode && !t->can_encode && dt->can_decode && !dt->can_encode);
+            CHECK(t->can_decode && t->can_encode && dt->can_decode && dt->can_encode);
             CHECK_EQ_INT(t->default_period_ms, 0);
             CHECK_EQ_INT(dt->default_period_ms, 0);
             CHECK_EQ_INT(t->q[0], ST_Q_TIME);
@@ -1967,6 +1971,211 @@ static double angdiff(double a, double b)
     return fabs(d);
 }
 
+/* ---- 9. sending position, date, time and variation (50, 51, 54, 56, 99) --- */
+
+/* Unix seconds of a UTC civil date and time, computed independently of the codec. */
+static double unix_of(int y, int mo, int d, int h, int mi, int sec)
+{
+    static const int dim[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    long long days = 0;
+    int i;
+    for (i = 1970; i < y; i++) days += 365 + ((i % 4 == 0 && i % 100 != 0) || i % 400 == 0);
+    for (i = 1; i < mo; i++) days += dim[i - 1] + (i == 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0));
+    days += d - 1;
+    return (double)(((days * 24 + h) * 60 + mi) * 60 + sec);
+}
+
+static bool enc_dec_coord(uint8_t cmd, double deg, double *back)
+{
+    uint8_t o[18];
+    st_decoded_t d;
+    const st_quantity_t q = cmd == 0x50 ? ST_Q_LATITUDE : ST_Q_LONGITUDE;
+    uint8_t n = enc1(cmd, q, deg, o);
+    if (n != 5 || st_codec_decode(o, n, &d) != ST_DEC_OK || d.n != 1 || d.v[0].q != q) return false;
+    *back = d.v[0].value;
+    return true;
+}
+
+static void test_send_gps(void)
+{
+    uint8_t o[18];
+    st_decoded_t d;
+    vals_t s;
+    size_t i;
+    int y, mo, da;
+
+    /* Hand-calculated vectors, the same as the decoder tests above. */
+    CHECK_EQ_INT(enc1(0x50, ST_Q_LATITUDE, 52.0 + 30.5 / 60.0, o), 5);
+    CHECK(memcmp(o, (const uint8_t[]){0x50, 0x02, 0x34, 0xEA, 0x0B}, 5) == 0);
+    CHECK_EQ_INT(enc1(0x50, ST_Q_LATITUDE, -(52.0 + 30.5 / 60.0), o), 5);
+    CHECK(memcmp(o, (const uint8_t[]){0x50, 0x02, 0x34, 0xEA, 0x8B}, 5) == 0);
+    CHECK_EQ_INT(enc1(0x51, ST_Q_LONGITUDE, 4.0 + 53.2 / 60.0, o), 5); /* 4 deg 53.20 min east */
+    CHECK(memcmp(o, (const uint8_t[]){0x51, 0x02, 0x04, 0xC8, 0x94}, 5) == 0);
+    CHECK_EQ_INT(enc1(0x54, ST_Q_TIME, unix_of(2026, 12, 2, 12, 34, 56), o), 4);
+    CHECK(memcmp(o, (const uint8_t[]){0x54, 0x81, 0x8B, 0x0C}, 4) == 0);
+    CHECK_EQ_INT(enc1(0x56, ST_Q_DATE, unix_of(2026, 12, 2, 12, 34, 56), o), 4);
+    CHECK(memcmp(o, (const uint8_t[]){0x56, 0xC1, 0x02, 0x1A}, 4) == 0);
+    CHECK_EQ_INT(enc1(0x99, ST_Q_MAGNETIC_VARIATION, -1 * DEG, o), 3); /* 1 deg west */
+    CHECK(memcmp(o, (const uint8_t[]){0x99, 0x00, 0x01}, 3) == 0);
+
+    /* Latitude and longitude round trip, both hemispheres, 0, the edges and
+     * values that round to 60.00 minutes. */
+    {
+        static const double v[] = {0.0, 0.001, -0.001, 1.0, -1.0, 12.345678, -12.345678, 52.508333, -33.865143,
+                                   89.999, -89.999, 90.0, -90.0, 59.99999, -59.99999, 0.99999, -0.99999,
+                                   10.0 + 59.996 / 60.0, 10.0 + 59.994 / 60.0, 0.0 + 59.9951 / 60.0};
+        for (i = 0; i < ARRAY_LEN(v); i++) {
+            double b;
+            CHECK(enc_dec_coord(0x50, v[i], &b));
+            CHECK(fabs(b - v[i]) <= 1.0 / 12000.0 + 1e-9);
+            if (fabs(v[i]) >= 0.0001) CHECK((b < 0) == (v[i] < 0));
+            CHECK(!(b == 0.0 && signbit(b)));
+            CHECK(enc_dec_coord(0x51, v[i] * 2.0, &b));
+            CHECK(fabs(b - v[i] * 2.0) <= 1.0 / 12000.0 + 1e-9);
+        }
+    }
+    {
+        double b;
+        /* exactly 180 east and west keep their side */
+        CHECK(enc_dec_coord(0x51, 180.0, &b) && b == 180.0);
+        CHECK(enc_dec_coord(0x51, -180.0, &b) && b == -180.0);
+        /* 59.996 minutes carries into the degree: 10 deg 59.996 min = 11 deg 00.00 min */
+        CHECK_EQ_INT(enc1(0x50, ST_Q_LATITUDE, 10.0 + 59.996 / 60.0, o), 5);
+        CHECK_EQ_INT(o[2], 11);
+        CHECK_EQ_INT(o[3] | (o[4] << 8), 0);
+        /* 89 deg 59.999 min rounds to 90 deg 00.00 min, still valid */
+        CHECK_EQ_INT(enc1(0x50, ST_Q_LATITUDE, 89.0 + 59.999 / 60.0, o), 5);
+        CHECK_EQ_INT(o[2], 90);
+        /* zero is north / east; a value that rounds to zero too (no south zero) */
+        CHECK_EQ_INT(enc1(0x50, ST_Q_LATITUDE, -0.00001, o), 5);
+        CHECK(o[2] == 0 && o[3] == 0 && o[4] == 0);
+        CHECK_EQ_INT(enc1(0x51, ST_Q_LONGITUDE, 0.0, o), 5);
+        CHECK(o[2] == 0 && o[3] == 0 && o[4] == 0x80); /* east bit set */
+        CHECK_EQ_INT(enc1(0x51, ST_Q_LONGITUDE, -0.0, o), 5);
+        CHECK(o[4] == 0x80);
+        CHECK(enc_dec_coord(0x51, -0.00001, &b) && b == 0.0 && !signbit(b));
+        /* the attribute nibble and length nibble as in the decoder test */
+        CHECK_EQ_INT(o[1], 0x02);
+    }
+    /* Out of range, not finite or missing: nothing is sent. */
+    CHECK_EQ_INT(enc1(0x50, ST_Q_LATITUDE, 90.0001, o), 0);
+    CHECK_EQ_INT(enc1(0x50, ST_Q_LATITUDE, -90.0001, o), 0);
+    CHECK_EQ_INT(enc1(0x51, ST_Q_LONGITUDE, 180.0001, o), 0);
+    CHECK_EQ_INT(enc1(0x51, ST_Q_LONGITUDE, -180.0001, o), 0);
+    CHECK_EQ_INT(enc1(0x50, ST_Q_LATITUDE, 1e9, o), 0);
+    CHECK_EQ_INT(enc1(0x50, ST_Q_LATITUDE, NAN, o), 0);
+    CHECK_EQ_INT(enc1(0x51, ST_Q_LONGITUDE, INFINITY, o), 0);
+    CHECK_EQ_INT(enc1(0x51, ST_Q_LONGITUDE, -INFINITY, o), 0);
+    CHECK_EQ_INT(enc1(0x50, ST_Q_LONGITUDE, 10.0, o), 0); /* wrong quantity: latitude missing */
+    memset(&s, 0, sizeof s);
+    CHECK_EQ_INT(st_codec_encode(0x50, get_fn, &s, o), 0);
+    CHECK_EQ_INT(st_codec_encode(0x54, get_fn, &s, o), 0);
+    CHECK_EQ_INT(st_codec_encode(0x56, get_fn, &s, o), 0);
+    CHECK_EQ_INT(st_codec_encode(0x99, get_fn, &s, o), 0);
+
+    /* Time of day. */
+    {
+        static const struct { int h, m, s; } t[] = {{0, 0, 0}, {23, 59, 59}, {12, 34, 56}, {0, 0, 59}, {0, 59, 0},
+                                                     {1, 2, 3}, {17, 5, 15}, {23, 0, 31}, {5, 7, 32}};
+        for (i = 0; i < ARRAY_LEN(t); i++) {
+            const double u = unix_of(2030, 6, 15, t[i].h, t[i].m, t[i].s);
+            CHECK_EQ_INT(enc1(0x54, ST_Q_TIME, u, o), 4);
+            CHECK_EQ_INT(st_codec_decode(o, 4, &d), ST_DEC_OK);
+            CHECK_EQ_INT(d.n, 1);
+            CHECK_EQ_INT(d.v[0].q, ST_Q_TIME);
+            CHECK_EQ_INT(d.v[0].kind, ST_V_TIME);
+            CHECK_EQ_INT(d.v[0].time.hour, t[i].h);
+            CHECK_EQ_INT(d.v[0].time.min, t[i].m);
+            CHECK_EQ_INT(d.v[0].time.sec, t[i].s);
+        }
+        /* the fraction is dropped, not rounded up into the next second */
+        CHECK_EQ_INT(enc1(0x54, ST_Q_TIME, unix_of(2030, 6, 15, 23, 59, 59) + 0.999, o), 4);
+        CHECK_EQ_INT(o[3], 23);
+        CHECK_EQ_INT(enc1(0x54, ST_Q_TIME, NAN, o), 0);
+        CHECK_EQ_INT(enc1(0x54, ST_Q_TIME, -1.0, o), 0);
+        CHECK_EQ_INT(enc1(0x54, ST_Q_TIME, 1e15, o), 0);
+        /* every second of a day */
+        for (i = 0; i < 86400; i++) {
+            const double u = 1796169600.0 + (double)i; /* 2026-12-02 00:00:00 */
+            const uint8_t n = enc1(0x54, ST_Q_TIME, u, o);
+            if (n != 4 || st_codec_decode(o, n, &d) != ST_DEC_OK ||
+                d.v[0].time.hour * 3600u + d.v[0].time.min * 60u + d.v[0].time.sec != i) {
+                CHECK(0);
+                break;
+            }
+        }
+    }
+
+    /* Date: every day 2000-01-01 .. 2255-12-31 against the independent calendar. */
+    {
+        static const int dim[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+        int bad = 0;
+        for (y = 2000; y <= 2255; y++) {
+            for (mo = 1; mo <= 12; mo++) {
+                const int nd = dim[mo - 1] + (mo == 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0));
+                for (da = 1; da <= nd; da++) {
+                    const uint8_t n = enc1(0x56, ST_Q_DATE, unix_of(y, mo, da, 23, 59, 59), o);
+                    if (n != 4 || st_codec_decode(o, n, &d) != ST_DEC_OK || d.v[0].kind != ST_V_DATE ||
+                        d.v[0].date.year != y || d.v[0].date.month != mo || d.v[0].date.day != da)
+                        bad++;
+                }
+            }
+        }
+        CHECK_EQ_INT(bad, 0);
+    }
+    CHECK_EQ_INT(enc1(0x56, ST_Q_DATE, unix_of(2028, 2, 29, 0, 0, 0), o), 4); /* leap day */
+    CHECK(memcmp(o, (const uint8_t[]){0x56, 0x21, 29, 28}, 4) == 0);
+    CHECK_EQ_INT(enc1(0x56, ST_Q_DATE, unix_of(2000, 1, 1, 0, 0, 0), o), 4);
+    CHECK(memcmp(o, (const uint8_t[]){0x56, 0x11, 1, 0}, 4) == 0);
+    CHECK_EQ_INT(enc1(0x56, ST_Q_DATE, unix_of(2099, 12, 31, 23, 59, 59), o), 4);
+    CHECK(memcmp(o, (const uint8_t[]){0x56, 0xC1, 31, 99}, 4) == 0);
+    CHECK_EQ_INT(enc1(0x56, ST_Q_DATE, unix_of(1999, 12, 31, 23, 59, 59), o), 0);
+    CHECK_EQ_INT(enc1(0x56, ST_Q_DATE, unix_of(1970, 1, 1, 0, 0, 0), o), 0);
+    CHECK_EQ_INT(enc1(0x56, ST_Q_DATE, unix_of(2256, 1, 1, 0, 0, 0), o), 0);
+    CHECK_EQ_INT(enc1(0x56, ST_Q_DATE, -86400.0, o), 0);
+    CHECK_EQ_INT(enc1(0x56, ST_Q_DATE, NAN, o), 0);
+    CHECK_EQ_INT(enc1(0x56, ST_Q_DATE, INFINITY, o), 0);
+    /* date and time come from the same unix value, so they agree */
+    memset(&s, 0, sizeof s);
+    set(&s, ST_Q_TIME, unix_of(2026, 12, 2, 23, 59, 59));
+    set(&s, ST_Q_DATE, unix_of(2026, 12, 2, 23, 59, 59));
+    CHECK_EQ_INT(st_codec_encode(0x54, get_fn, &s, o), 4);
+    CHECK_EQ_INT(o[3], 23);
+    CHECK_EQ_INT(st_codec_encode(0x56, get_fn, &s, o), 4);
+    CHECK_EQ_INT(o[2], 2);
+
+    /* Variation: east positive in, west positive on the bus. */
+    {
+        static const struct { double deg; int bus; } v[] = {{3.0, -3}, {-3.0, 3}, {0.0, 0}, {10.4, -10},
+                                                           {-10.6, 11}, {0.4, 0}, {-0.4, 0}, {126.9, -127},
+                                                           {200.0, -127}, {-200.0, 127}, {-127.0, 127}, {1e300, -127}, {-1e300, 127}};
+        for (i = 0; i < ARRAY_LEN(v); i++) {
+            CHECK_EQ_INT(enc1(0x99, ST_Q_MAGNETIC_VARIATION, v[i].deg * DEG, o), 3);
+            CHECK_EQ_INT(o[0], 0x99);
+            CHECK_EQ_INT(o[1], 0x00);
+            CHECK_EQ_INT((int8_t)o[2], v[i].bus);
+            CHECK_EQ_INT(st_codec_decode(o, 3, &d), ST_DEC_OK);
+            CHECK(!(d.v[0].value == 0.0 && signbit(d.v[0].value)));
+            if (fabs(v[i].deg) <= 127.0) CHECK_NEAR(d.v[0].value, v[i].deg * DEG, 0.5 * DEG + 1e-12);
+        }
+        CHECK_EQ_INT(enc1(0x99, ST_Q_MAGNETIC_VARIATION, NAN, o), 0);
+        CHECK_EQ_INT(enc1(0x99, ST_Q_MAGNETIC_VARIATION, INFINITY, o), 0);
+        CHECK_EQ_INT(enc1(0x99, ST_Q_MAGNETIC_VARIATION, -0.0, o), 3);
+        CHECK_EQ_INT(o[2], 0);
+    }
+
+    /* Opt-in: none of the five is sent by default. */
+    {
+        static const uint8_t cmds[] = {0x50, 0x51, 0x54, 0x56, 0x99};
+        for (i = 0; i < ARRAY_LEN(cmds); i++) {
+            const st_dgram_info_t *info = st_codec_info(cmds[i]);
+            CHECK(info && info->can_encode && info->default_period_ms == 0);
+        }
+        /* not yet: 57, 58 and A5 */
+        CHECK(!st_codec_info(0x57)->can_encode && !st_codec_info(0x58)->can_encode && !st_codec_info(0xA5)->can_encode);
+    }
+}
+
 static void test_roundtrip_sweep(void)
 {
     static const sweep_t cases[] = {
@@ -1986,6 +2195,9 @@ static void test_roundtrip_sweep(void)
         {0x89, ST_Q_HEADING_MAGNETIC, 0, 2 * ST_PI, 0.5 * DEG, true},
         {0x9C, ST_Q_HEADING_MAGNETIC, 0, 2 * ST_PI, 0.5 * DEG, true},
         {0x9C, ST_Q_RUDDER_ANGLE, -120 * DEG, 120 * DEG, 0.5 * DEG, false},
+        {0x50, ST_Q_LATITUDE, -90, 90, 1.0 / 12000.0, false},
+        {0x51, ST_Q_LONGITUDE, -180, 180, 1.0 / 12000.0, false},
+        {0x99, ST_Q_MAGNETIC_VARIATION, -100 * DEG, 100 * DEG, 0.5 * DEG, false},
     };
     size_t c;
     int k;
@@ -2043,6 +2255,7 @@ int main(void)
     RUN(test_gps_coordinates);
     RUN(test_gps_time_date);
     RUN(test_gps_fix);
+    RUN(test_send_gps);
     RUN(test_roundtrip_sweep);
     return test_report();
 }
