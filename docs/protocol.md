@@ -270,6 +270,8 @@ Each datagram type (00, 10, 11, 20, ...) has its own entry in the config. The sa
 | `stale_ms` | Stop sending once the source value is older than this | 5000 |
 | `source` | Optional: only take this Signal K `$source` (e.g. the NMEA 2000 wind sensor) | any, except our own |
 
+Types the bridge can only decode offer just `off`, `to_sk` and `auto` (30 keeps all five so saved settings stay valid). espOS replaces a stored value that is not in the list with the default `auto`.
+
 - **`auto`:**
   - the type is always forwarded bus → Signal K;
   - Signal K → bus only while no other bus device sends that type (§5.2 rule 8);

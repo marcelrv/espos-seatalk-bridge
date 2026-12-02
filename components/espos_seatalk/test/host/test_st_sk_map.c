@@ -1051,7 +1051,14 @@ static void test_descriptor_matches_codec(void)
         const char *m = find_key_line(key);
         CHECK(m != NULL);
         if (m) {
-            CHECK(line_has(m, "\"enum\": [\"off\", \"to_sk\", \"to_bus\", \"both\", \"auto\"]"));
+            /* Types the bridge cannot send offer receive-only modes. 0x30 was
+             * released before this rule and keeps all five so saved settings
+             * stay valid. */
+            if (tab[i].can_encode || tab[i].cmd == 0x30) {
+                CHECK(line_has(m, "\"enum\": [\"off\", \"to_sk\", \"to_bus\", \"both\", \"auto\"]"));
+            } else {
+                CHECK(line_has(m, "\"enum\": [\"off\", \"to_sk\", \"auto\"]"));
+            }
             CHECK(line_has(m, "\"default\": \"auto\""));
             CHECK(line_has(m, grp));
         }
