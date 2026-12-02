@@ -122,9 +122,9 @@ typedef struct {
  *  - A source is also compared with *newest_off (the best off accepted from
  *    any source on any path, ST_SK_NEVER at first) until its off has been
  *    stable for limit_ms (within the tolerance below): before that its off
- *    must be at most limit_ms below it. So an
- *    old value that comes first is accepted once, and a live one that comes
- *    after it is accepted at once.
+ *    must be at most limit_ms below it. So an old value that comes first is
+ *    accepted (for at most limit_ms) only until a newer timestamp shows up,
+ *    and a live one that comes after it is accepted at once.
  *  - Otherwise no, until its off has stayed within ST_SK_AGE_STABLE_MS (or
  *    half the limit if less) of where it was for limit_ms or more: then it is accepted again, its off is
  *    its new best and it counts as kept pace. So a source that went back in
