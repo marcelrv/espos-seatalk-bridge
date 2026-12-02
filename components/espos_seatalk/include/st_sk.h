@@ -15,8 +15,8 @@
  *   ("<hostname>" or "<hostname>.<anything>") are ignored, so a value that
  *   came from SeaTalk never goes back to SeaTalk. An optional per-quantity
  *   source filter takes only one $source (e.g. the NMEA 2000 wind sensor).
- *   Values whose timestamp does not advance (a plugin recomputing from an old
- *   reading) are ignored after the stale timeout.
+ *   Values whose timestamp does not keep pace with the device clock (a plugin
+ *   recomputing from an old reading) are ignored after the stale timeout.
  *   Magnetic fallback: when no fresh headingMagnetic / courseOverGroundMagnetic
  *   arrives, the magnetic value is computed from the true one minus
  *   navigation.magneticVariation (many servers only have the true paths).

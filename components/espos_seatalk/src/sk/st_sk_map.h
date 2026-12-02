@@ -93,50 +93,50 @@ bool st_sk_parse_time(const char *iso, int64_t *ms);
  *
  * Arrival proves nothing: a plugin can keep publishing a value computed from
  * a reading of yesterday, with yesterday's timestamp. The device may not know
- * the time, so a timestamp is never compared with a clock here: what counts
- * is that a source's timestamp keeps advancing. The value plays no part, as
- * a recomputed one changes while its timestamp does not. */
+ * the time, so a timestamp is never compared with a clock: what counts is
+ * that it keeps pace with the device's own clock (a monotonic one). Per
+ * source, off = timestamp - local time stays nearly constant while the source
+ * is live; a frozen or recomputed old value loses 1 s per s. The value plays
+ * no part. */
 #define ST_SK_AGE_SOURCES 4
+#define ST_SK_AGE_STABLE_MS 1000 /* how much off may wander while it is judged stable */
 typedef struct {
     struct {
         bool used;
-        bool advanced;    /* its timestamp has advanced since it was new or jumped */
-        bool jumped;      /* its timestamp jumped, and has not advanced steadily since */
+        bool has_max;     /* max_off is set; false: refused for now */
+        bool proven;      /* kept pace for the limit: the newest off no longer matters */
         uint32_t src;     /* hash of the source label */
-        int64_t ts_ms;    /* its newest timestamp, Unix ms */
-        int64_t since_ms; /* local time ts_ms was first seen */
-        int64_t jump_ms;  /* local time of its last jump */
+        int64_t max_off;  /* best off accepted from it, ms */
+        int64_t first_ms; /* local time of its first accepted update (or rebase) */
+        int64_t stab_off; /* off when the current run of stable off began */
+        int64_t stab_ms;  /* local time that run began */
+        int64_t seen_ms;  /* local time of its last update */
     } e[ST_SK_AGE_SOURCES];
-    int64_t evicted_ms; /* newest timestamp of any entry that was evicted */
-    bool evicted;       /* evicted_ms is set */
 } st_sk_age_t; /* zeroed = empty */
 
-/* Is this update fresh?
- *  - No readable timestamp: yes.
- *  - A timestamp that has not moved for more than limit_ms: no, even if the
- *    source keeps sending it.
- *  - An advance is a rise by no more than the time since its timestamp was
- *    first seen plus limit_ms. A slightly older one (up to limit_ms) is out of
- *    order and changes nothing.
- *  - A bigger rise on a source that has not advanced or jumped yet (its first
- *    value may have come from a cache) is no jump: it is judged as a new
- *    source.
- *  - Any other change is a jump: back by more than limit_ms, or forward faster
- *    than time (a replay, or a clock that was set). The timestamp then counts
- *    as new, and the source is refused until an update advances it more than
- *    limit_ms after the jump (repeats of one timestamp do not).
- *  - A source without an advance yet (a new one, or after a jump): no if its
- *    timestamp is more than limit_ms older than *newest_ms, or not newer than
- *    that of an evicted entry. A clock that is merely behind passes once its
- *    timestamp advances.
- *  - A new source when ST_SK_AGE_SOURCES are in use: it takes the entry whose
- *    timestamp has stood still for longest, if past limit_ms, else no. One
- *    that would be refused as too old anyway takes no entry; so with every
- *    entry in use, a source whose clock is behind stays refused.
- * *newest_ms is the newest timestamp accepted on any path (ST_SK_NEVER at
- * first); a source with a clock in the future can so hold up another source
- * until its timestamp advances, never longer. */
-bool st_sk_age_fresh(st_sk_age_t *a, int64_t *newest_ms, const char *source, const char *timestamp, int64_t now_ms,
+/* Is this update fresh? A value counts as fresh while its timestamp keeps
+ * pace with the device's own clock.
+ *  - No readable timestamp: yes, and nothing is remembered.
+ *  - Its off is at most limit_ms below the best off accepted from the source
+ *    (limit_ms itself still counts): yes. A frozen or recomputed old value
+ *    stops after limit_ms.
+ *  - A source is also compared with *newest_off (the best off accepted from
+ *    any source on any path, ST_SK_NEVER at first) until it has kept pace for
+ *    limit_ms: before that its off must be at most limit_ms below it. So an
+ *    old value that comes first is accepted once, and a live one that comes
+ *    after it is accepted at once.
+ *  - Otherwise no, until its off has stayed within ST_SK_AGE_STABLE_MS of
+ *    where it was for limit_ms or more: then it is accepted again, its off is
+ *    its new best and it counts as kept pace. So a source that went back in
+ *    time, or was refused because another source's clock is ahead, returns
+ *    once its timestamps have kept pace for limit_ms. A frozen timestamp
+ *    never gets there.
+ *  - At most ST_SK_AGE_SOURCES sources per path: a new one takes the entry of
+ *    the one not heard for longest, if that is more than limit_ms ago, else
+ *    it is refused and nothing changes.
+ * Limit: a replay faster than real time looks like a clock set forward, and is
+ * accepted. */
+bool st_sk_age_fresh(st_sk_age_t *a, int64_t *newest_off, const char *source, const char *timestamp, int64_t now_ms,
                      uint32_t limit_ms);
 
 /* Magnetic fallback decision. Times are ms on one clock; ST_SK_NEVER = no

@@ -274,7 +274,7 @@ bool st_sk_parse_time(const char *iso, int64_t *ms)
         return false;
     }
     static const uint8_t mdays[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    if (y < 1970 || mo < 1 || mo > 12 || h > 23 || mi > 59 || sec > 60) {
+    if (y < 1970 || mo < 1 || mo > 12 || h > 23 || mi > 59 || sec > 59) {
         return false;
     }
     const bool leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
@@ -329,13 +329,14 @@ static uint32_t hash_source(const char *s) /* FNV-1a */
     return h;
 }
 
-bool st_sk_age_fresh(st_sk_age_t *a, int64_t *newest_ms, const char *source, const char *timestamp, int64_t now_ms,
+bool st_sk_age_fresh(st_sk_age_t *a, int64_t *newest_off, const char *source, const char *timestamp, int64_t now_ms,
                      uint32_t limit_ms)
 {
     int64_t ts;
     if (!st_sk_parse_time(timestamp, &ts)) {
         return true;
     }
+    const int64_t off = ts - now_ms;
     const int64_t limit = (int64_t)limit_ms;
     const uint32_t src = hash_source(source);
     size_t slot = ST_SK_AGE_SOURCES;
@@ -345,72 +346,65 @@ bool st_sk_age_fresh(st_sk_age_t *a, int64_t *newest_ms, const char *source, con
         }
     }
     if (slot == ST_SK_AGE_SOURCES) {
-        /* A free entry, or that of the source whose timestamp has been the
-         * same for longest, once past the limit (even if it keeps sending). */
+        /* A free entry, or that of the source not heard for longest, once
+         * that is past the limit. */
         for (size_t i = 0; i < ST_SK_AGE_SOURCES; i++) {
             if (!a->e[i].used) {
                 slot = i;
                 break;
             }
-            if (now_ms - a->e[i].since_ms > limit &&
-                (slot == ST_SK_AGE_SOURCES || a->e[i].since_ms < a->e[slot].since_ms)) {
+            if (now_ms - a->e[i].seen_ms > limit &&
+                (slot == ST_SK_AGE_SOURCES || a->e[i].seen_ms < a->e[slot].seen_ms)) {
                 slot = i;
             }
         }
         if (slot == ST_SK_AGE_SOURCES) {
             return false;
         }
-        if (a->e[slot].used && *newest_ms != ST_SK_NEVER && ts < *newest_ms - limit) {
-            return false; /* refused anyway: keep the entry */
-        }
-        if (a->e[slot].used && (!a->evicted || a->e[slot].ts_ms > a->evicted_ms)) {
-            a->evicted = true;
-            a->evicted_ms = a->e[slot].ts_ms;
-        }
         memset(&a->e[slot], 0, sizeof a->e[slot]);
         a->e[slot].used = true;
         a->e[slot].src = src;
-        a->e[slot].ts_ms = ts;
-        a->e[slot].since_ms = now_ms;
-    } else {
-        const int64_t d = ts - a->e[slot].ts_ms;
-        const int64_t gap = now_ms - a->e[slot].since_ms;
-        if (d > 0 && d <= gap + limit) {
-            a->e[slot].ts_ms = ts;
-            a->e[slot].since_ms = now_ms;
-            a->e[slot].advanced = true;
-            if (a->e[slot].jumped && now_ms - a->e[slot].jump_ms > limit) {
-                a->e[slot].jumped = false; /* steady progress since the jump */
-            }
-        } else if (d > 0 && !a->e[slot].advanced && !a->e[slot].jumped) {
-            /* The first value may have been an old one from the server's
-             * cache: forward from it is no jump. Judged as a new source. */
-            a->e[slot].ts_ms = ts;
-            a->e[slot].since_ms = now_ms;
-        } else if (d > 0 || d < -limit) {
-            /* Back in time, or on faster than time: a replay or a clock that
-             * was set. Counts as new, and must then advance steadily. */
-            a->e[slot].ts_ms = ts;
-            a->e[slot].since_ms = now_ms;
-            a->e[slot].advanced = false;
-            a->e[slot].jumped = true;
-            a->e[slot].jump_ms = now_ms;
+        a->e[slot].stab_off = off;
+        a->e[slot].stab_ms = now_ms;
+    }
+    a->e[slot].seen_ms = now_ms;
+    /* Until it has kept pace for the limit a source is also compared with the
+     * newest off seen on any path; after that only with its own best. */
+    const bool newest_ok = *newest_off == ST_SK_NEVER || off >= *newest_off - limit;
+    const bool max_ok = a->e[slot].has_max && off >= a->e[slot].max_off - limit;
+    if (a->e[slot].proven ? max_ok : newest_ok && (!a->e[slot].has_max || max_ok)) {
+        if (!a->e[slot].has_max) {
+            a->e[slot].has_max = true;
+            a->e[slot].max_off = off;
+            a->e[slot].first_ms = now_ms;
+        } else if (off > a->e[slot].max_off) {
+            a->e[slot].max_off = off;
         }
+        if (now_ms - a->e[slot].first_ms >= limit) {
+            a->e[slot].proven = true;
+        }
+        a->e[slot].stab_off = off;
+        a->e[slot].stab_ms = now_ms;
+    } else {
+        const int64_t drift = off > a->e[slot].stab_off ? off - a->e[slot].stab_off : a->e[slot].stab_off - off;
+        if (drift > ST_SK_AGE_STABLE_MS) {
+            a->e[slot].stab_off = off;
+            a->e[slot].stab_ms = now_ms;
+            return false;
+        }
+        if (now_ms - a->e[slot].stab_ms < limit) {
+            return false;
+        }
+        /* Kept pace with the device clock for the limit: accepted again. */
+        a->e[slot].has_max = true;
+        a->e[slot].proven = true;
+        a->e[slot].max_off = off;
+        a->e[slot].first_ms = now_ms;
+        a->e[slot].stab_off = off;
+        a->e[slot].stab_ms = now_ms;
     }
-    if (now_ms - a->e[slot].since_ms > limit) {
-        return false;
-    }
-    if (a->e[slot].jumped) {
-        return false;
-    }
-    if (!a->e[slot].advanced && *newest_ms != ST_SK_NEVER && ts < *newest_ms - limit) {
-        return false;
-    }
-    if (!a->e[slot].advanced && a->evicted && ts <= a->evicted_ms) {
-        return false;
-    }
-    if (*newest_ms == ST_SK_NEVER || ts > *newest_ms) {
-        *newest_ms = ts;
+    if (*newest_off == ST_SK_NEVER || off > *newest_off) {
+        *newest_off = off;
     }
     return true;
 }
