@@ -195,6 +195,13 @@ static void test_parse_position(void)
         }
     }
     CHECK(la == 7 && lo == 8); /* untouched on failure */
+    /* escaped member names are decoded: they match, and count as duplicates */
+    CHECK(st_sk_parse_position("{\"lat\\u0069tude\":52.5,\"longitude\":4.9}", &la, &lo) && la == 52.5 && lo == 4.9);
+    CHECK(st_sk_parse_position("{\"latitude\":1,\"longitud\\u0065\":2}", &la, &lo) && la == 1 && lo == 2);
+    CHECK(!st_sk_parse_position("{\"latitude\":1,\"lat\\u0069tude\":3,\"longitude\":2}", &la, &lo));
+    CHECK(!st_sk_parse_position("{\"lat\\u00\":1,\"longitude\":2}", &la, &lo));
+    CHECK(!st_sk_parse_position("{\"lat\\q\":1,\"latitude\":1,\"longitude\":2}", &la, &lo));
+    CHECK(st_sk_parse_position("{\"a\\u00e9\\ud83d\\ude00 very long name indeed\":1,\"latitude\":1,\"longitude\":2}", &la, &lo) && la == 1);
     /* a long but valid number token */
     CHECK(st_sk_parse_position("{\"latitude\":52.5000000000000000000000000000000000000000,\"longitude\":-4.25000000000000000000000000000000}", &la, &lo) &&
           la == 52.5 && lo == -4.25);

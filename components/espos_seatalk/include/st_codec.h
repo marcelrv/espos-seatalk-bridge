@@ -150,8 +150,8 @@ typedef bool (*st_value_get_fn)(st_quantity_t q, double *value, void *arg);
  * when cmd can't be encoded or a required value is missing or not finite
  * (the slot then stays silent; never 0 on the display). Optional inputs: 9C rudder (0 when missing). 25 needs both
  * total and trip. Out-of-range values are clamped to what the field holds, except latitude and longitude
- * (50, 51: beyond 90 / 180 degrees) and date and time (54, 56: not a unix time, or a year outside 2000..2255),
- * which are refused. */
+ * (50, 51: beyond 90 / 180 degrees), time (54: a negative unix time, or one past 1e11 s) and date (56: the same,
+ * or a year outside 2000..2255), which are refused. */
 uint8_t st_codec_encode(uint8_t cmd, st_value_get_fn get, void *arg, uint8_t *out);
 
 /* Most datagram types st_codec_table() may hold; every one gets a scheduler
