@@ -2148,7 +2148,7 @@ static void test_send_gps(void)
     {
         static const struct { double deg; int bus; } v[] = {{3.0, -3}, {-3.0, 3}, {0.0, 0}, {10.4, -10},
                                                            {-10.6, 11}, {0.4, 0}, {-0.4, 0}, {126.9, -127},
-                                                           {200.0, -127}, {-200.0, 127}, {-127.0, 127}};
+                                                           {200.0, -127}, {-200.0, 127}, {-127.0, 127}, {1e300, -127}, {-1e300, 127}};
         for (i = 0; i < ARRAY_LEN(v); i++) {
             CHECK_EQ_INT(enc1(0x99, ST_Q_MAGNETIC_VARIATION, v[i].deg * DEG, o), 3);
             CHECK_EQ_INT(o[0], 0x99);

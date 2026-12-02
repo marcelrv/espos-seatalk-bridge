@@ -783,10 +783,14 @@ uint8_t st_codec_encode(uint8_t cmd, st_value_get_fn get, void *arg, uint8_t *ou
     case 0x99: {
         /* West positive on the bus. Negated as an integer: no -0. */
         long long r;
+        double deg;
         NEED(ST_Q_MAGNETIC_VARIATION, a);
-        r = rnd(rad_to_deg(a));
-        if (r > 127) r = 127;
-        if (r < -127) r = -127; /* -128 is not a variation: keep it symmetric */
+        deg = rad_to_deg(a);
+        /* Clamped before rounding, so a huge value never overflows the integer.
+         * -128 is not a variation: keep it symmetric. */
+        if (deg > 127.0) deg = 127.0;
+        if (deg < -127.0) deg = -127.0;
+        r = rnd(deg);
         out[1] = 0x00;
         out[2] = (uint8_t)(int8_t)(-(int)r);
         break;
