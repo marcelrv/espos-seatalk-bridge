@@ -48,11 +48,18 @@ static void send_rgb(uint8_t r, uint8_t g, uint8_t b)
     if (s_sent_valid && s_sent[0] == r && s_sent[1] == g && s_sent[2] == b) {
         return;
     }
+    esp_err_t err;
     if (r == 0 && g == 0 && b == 0) {
-        (void)led_strip_clear(s_strip);
+        err = led_strip_clear(s_strip);
     } else {
-        (void)led_strip_set_pixel(s_strip, 0, r, g, b);
-        (void)led_strip_refresh(s_strip);
+        err = led_strip_set_pixel(s_strip, 0, r, g, b);
+        if (err == ESP_OK) {
+            err = led_strip_refresh(s_strip);
+        }
+    }
+    if (err != ESP_OK) {
+        s_sent_valid = false; /* retry on the next tick */
+        return;
     }
     s_sent[0] = r;
     s_sent[1] = g;
@@ -88,9 +95,8 @@ void st_status_led_init(int pin)
         s_strip = NULL;
         return;
     }
-    (void)led_strip_clear(s_strip);
-    s_sent_valid = true; /* off */
-    s_sent[0] = s_sent[1] = s_sent[2] = 0;
+    s_sent_valid = false;
+    send_rgb(0, 0, 0); /* off; on failure the first tick retries */
     ESP_LOGI(TAG, "RGB LED on GPIO%d, %s order", pin, grb ? "GRB" : "RGB");
 }
 
