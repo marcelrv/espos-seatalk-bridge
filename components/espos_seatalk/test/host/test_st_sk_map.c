@@ -54,8 +54,8 @@ static void test_path_table(void)
             const char *path;
         } wp[] = {
             {ST_Q_CROSS_TRACK_ERROR, "navigation.courseRhumbline.crossTrackError"},
-            {ST_Q_WAYPOINT_BEARING_TRUE, "navigation.courseRhumbline.bearingToDestinationTrue"},
-            {ST_Q_WAYPOINT_BEARING_MAGNETIC, "navigation.courseRhumbline.bearingToDestinationMagnetic"},
+            {ST_Q_WAYPOINT_BEARING_TRUE, "navigation.courseRhumbline.nextPoint.bearingTrue"},
+            {ST_Q_WAYPOINT_BEARING_MAGNETIC, "navigation.courseRhumbline.nextPoint.bearingMagnetic"},
             {ST_Q_WAYPOINT_DISTANCE, "navigation.courseRhumbline.nextPoint.distance"},
             {ST_Q_WAYPOINT_NAME, "navigation.courseRhumbline.nextPoint.ID"},
         };

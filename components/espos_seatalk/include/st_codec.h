@@ -44,8 +44,8 @@ typedef enum {
     ST_Q_AUTOPILOT_STATE = 14,       /* code   steering.autopilot.state (ST_V_CODE, st_autopilot_state_t) */
     ST_Q_MAGNETIC_VARIATION = 15,    /* rad    navigation.magneticVariation (+ = east, -pi..pi) */
     ST_Q_CROSS_TRACK_ERROR = 16,     /* m      navigation.courseRhumbline.crossTrackError (+ = boat is right of track, steer left) */
-    ST_Q_WAYPOINT_BEARING_TRUE = 17, /* rad    navigation.courseRhumbline.bearingToDestinationTrue (0..2pi) */
-    ST_Q_WAYPOINT_BEARING_MAGNETIC = 18, /* rad navigation.courseRhumbline.bearingToDestinationMagnetic (0..2pi) */
+    ST_Q_WAYPOINT_BEARING_TRUE = 17, /* rad    navigation.courseRhumbline.nextPoint.bearingTrue (0..2pi) */
+    ST_Q_WAYPOINT_BEARING_MAGNETIC = 18, /* rad navigation.courseRhumbline.nextPoint.bearingMagnetic (0..2pi) */
     ST_Q_WAYPOINT_DISTANCE = 19,     /* m      navigation.courseRhumbline.nextPoint.distance */
     ST_Q_WAYPOINT_NAME = 20,         /* text   navigation.courseRhumbline.nextPoint.ID (ST_V_TEXT) */
     ST_Q_COUNT

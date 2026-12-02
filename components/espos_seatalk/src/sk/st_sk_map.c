@@ -26,8 +26,8 @@ static const st_sk_qpath_t k_qpaths[] = {
     {ST_Q_AUTOPILOT_STATE, "steering.autopilot.state", NULL},
     {ST_Q_MAGNETIC_VARIATION, "navigation.magneticVariation", NULL},
     {ST_Q_CROSS_TRACK_ERROR, "navigation.courseRhumbline.crossTrackError", NULL},
-    {ST_Q_WAYPOINT_BEARING_TRUE, "navigation.courseRhumbline.bearingToDestinationTrue", NULL},
-    {ST_Q_WAYPOINT_BEARING_MAGNETIC, "navigation.courseRhumbline.bearingToDestinationMagnetic", NULL},
+    {ST_Q_WAYPOINT_BEARING_TRUE, "navigation.courseRhumbline.nextPoint.bearingTrue", NULL},
+    {ST_Q_WAYPOINT_BEARING_MAGNETIC, "navigation.courseRhumbline.nextPoint.bearingMagnetic", NULL},
     {ST_Q_WAYPOINT_DISTANCE, "navigation.courseRhumbline.nextPoint.distance", NULL},
     {ST_Q_WAYPOINT_NAME, "navigation.courseRhumbline.nextPoint.ID", NULL},
 };
