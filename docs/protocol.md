@@ -309,7 +309,8 @@ Types the bridge can only decode offer just `off`, `to_sk` and `auto` (30 keeps 
       - A date later than the current one, seen when the last time was in the afternoon or evening (12:00 or later), is the next day sent early. It is held, and the current date is still used. In the morning it replaces the current date at once.
       - Midnight passed when the time goes back by more than 12 hours. A held date then becomes the current date. Without one, nothing is published until a later date arrives. A late frame of the old day is ignored.
         - A held date that was last received more than 60 s before midnight is not used: it is dropped, and nothing is published until a fresh later date arrives.
-      - A held date also takes over when the current date has not arrived for 60 s, except in the last hour of the day. There it waits for midnight, so a stale current date publishes nothing meanwhile. Likewise, a date that is not later is accepted after 60 s without the current date (for example a simulator reset).
+      - A held date also takes over when the current date has not arrived for 60 s, except in the last hour of the day. There it waits for midnight, so a stale current date publishes nothing meanwhile. Likewise, a date that is not later takes over (for example after a simulator reset), but only when that same date keeps arriving for 60 s while the current date does not.
+        - A single late frame of the old day never brings it back. If the date stops arriving for more than 60 s, it starts over.
     - Only datagrams whose mode forwards to Signal K count.
   - The source label is espOS's own (`espos.<hostname>`), which is how loop prevention recognises our values.
   - Throttle at most per path, with espOS batching (`sk.batch_ms`).

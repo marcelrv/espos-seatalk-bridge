@@ -1440,20 +1440,84 @@ static void test_datetime_pairing(void)
     CHECK_EQ_INT(st_sk_datetime_time(&d, 8, 0, 1, 2000, b, sizeof b), 22);
     CHECK(strcmp(b, "\"2026-12-03T08:00:01Z\"") == 0);
 
-    /* a date before the current one is a late frame: ignored. After the current date has not
-     * arrived for more than 60 s, it is accepted (a genuine step back, e.g. a simulator reset) */
+    /* a date before the current one is a late frame: ignored. It replaces the current date only
+     * when it keeps arriving for 60 s while the current date does not (a genuine step back, e.g. a
+     * simulator reset). A single late frame is not enough, so Dec 1 is fed every second here. */
     memset(&d, 0, sizeof d);
     st_sk_datetime_date(&d, 2026, 12, 2, 0);
     CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 0, 1000, b, sizeof b), 22);
-    st_sk_datetime_date(&d, 2026, 12, 1, 2000);
+    for (int64_t t = 2000; t < 62000; t += 1000) st_sk_datetime_date(&d, 2026, 12, 1, t);
     CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 1, 3000, b, sizeof b), 22);
     CHECK(strcmp(b, "\"2026-12-02T10:00:01Z\"") == 0);
-    st_sk_datetime_date(&d, 2026, 12, 1, 60000); /* Dec 2 is 60 s old: not yet */
-    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 2, 60000, b, sizeof b), 22);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 2, 60000, b, sizeof b), 22); /* Dec 2 is 60 s old */
     CHECK(strcmp(b, "\"2026-12-02T10:00:02Z\"") == 0);
-    st_sk_datetime_date(&d, 2026, 12, 1, 60001);
-    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 3, 60001, b, sizeof b), 22);
-    CHECK(strcmp(b, "\"2026-12-01T10:00:03Z\"") == 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 3, 61000, b, sizeof b), 0); /* Dec 1 arrived for 59 s: not yet */
+    st_sk_datetime_date(&d, 2026, 12, 1, 62000); /* 60 s since the first one */
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 4, 62001, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-01T10:00:04Z\"") == 0);
+
+    /* a single late old-day date after cur went stale (not midnight) is not taken either */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 0, 1000, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 1, 90000);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 1, 90500, b, sizeof b), 0);
+
+    /* after midnight a single late frame of the old day, even after cur is more than 60 s old,
+     * does not bring it back */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 59, 0, 1000, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 3, 2000); /* held as next */
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 0, 62001, b, sizeof b), 0); /* held date expired: dropped */
+    st_sk_datetime_date(&d, 2026, 12, 2, 62500);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 1, 63000, b, sizeof b), 0);
+    /* Dec 2 keeps arriving every second: it is taken once it has arrived for 60 s (first at 62500) */
+    for (int64_t t = 63500; t < 122500; t += 1000) {
+        st_sk_datetime_date(&d, 2026, 12, 2, t);
+        CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 2, t + 100, b, sizeof b), 0);
+    }
+    st_sk_datetime_date(&d, 2026, 12, 2, 121500); /* 59 s since the first */
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 3, 121600, b, sizeof b), 0);
+    st_sk_datetime_date(&d, 2026, 12, 2, 122500); /* 60 s */
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 4, 122600, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-02T00:00:04Z\"") == 0);
+
+    /* a gap in the candidate: it starts over */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 59, 0, 1000, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 3, 2000);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 0, 62001, b, sizeof b), 0);
+    st_sk_datetime_date(&d, 2026, 12, 2, 62500);
+    st_sk_datetime_date(&d, 2026, 12, 2, 123500); /* 61 s of silence: a new candidate, not the old one */
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 1, 123600, b, sizeof b), 0);
+    st_sk_datetime_date(&d, 2026, 12, 2, 150000); /* only 26.5 s since it started over */
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 2, 150100, b, sizeof b), 0);
+
+    /* a refresh of cur drops the candidate: it has to start over */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 0, 1000, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 1, 2000); /* candidate starts */
+    st_sk_datetime_date(&d, 2026, 12, 2, 3000); /* cur refreshed */
+    st_sk_datetime_date(&d, 2026, 12, 1, 4000); /* candidate restarts here */
+    for (int64_t t = 5000; t <= 60000; t += 1000) st_sk_datetime_date(&d, 2026, 12, 2, t);
+    st_sk_datetime_date(&d, 2026, 12, 1, 63000);
+    st_sk_datetime_date(&d, 2026, 12, 1, 64000);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 1, 64100, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-02T10:00:01Z\"") == 0);
+
+    /* a new current date drops the candidate: Dec 1 arrived 2..40 s, then Dec 3 became cur (morning),
+     * so Dec 1 has to start over when it comes back, and 41 s of it is not enough */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 0, 1000, b, sizeof b), 22);
+    for (int64_t t = 2000; t <= 40000; t += 1000) st_sk_datetime_date(&d, 2026, 12, 1, t);
+    st_sk_datetime_date(&d, 2026, 12, 3, 41000);
+    st_sk_datetime_date(&d, 2026, 12, 1, 61000);
+    st_sk_datetime_date(&d, 2026, 12, 1, 102000);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 1, 102100, b, sizeof b), 0);
 
     /* no time seen yet: the first date is taken, a later time publishes */
     memset(&d, 0, sizeof d);

@@ -234,6 +234,11 @@ typedef struct {
     int64_t cur_ms;   /* local time cur was last received */
     int64_t next_ms;  /* local time next was last received */
     int32_t last_tod; /* last time of day, seconds since midnight */
+    /* a date not later than cur that may replace it once it has kept arriving */
+    bool has_cand;
+    unsigned cand_year, cand_month, cand_day;
+    int64_t cand_first_ms; /* local time the candidate was first received */
+    int64_t cand_last_ms;  /* local time the candidate was last received */
 } st_sk_dt_t;
 
 /* A date arrived (the decoder has checked it). Publishes nothing by itself.
@@ -242,8 +247,10 @@ typedef struct {
  * - Later than cur: in the afternoon or evening half of the day (last time at or
  *   after 12:00) it is the next day sent early, and is held as next. In the
  *   morning half, or when cur is already over, it replaces cur at once.
- * - Not later than cur (a late frame of an old day): ignored, unless cur was
- *   not refreshed for ST_SK_DATE_MAX_AGE_MS. Then it replaces cur. */
+ * - Not later than cur (a late frame of an old day): ignored. It replaces cur
+ *   only when that same date has kept arriving for ST_SK_DATE_MAX_AGE_MS (no gap
+ *   longer than that) while cur was not refreshed for as long. A single late
+ *   frame never does. */
 void st_sk_datetime_date(st_sk_dt_t *d, unsigned year, unsigned month, unsigned day, int64_t now_ms);
 
 /* A time arrived. Returns the length of the JSON string written to buf (see

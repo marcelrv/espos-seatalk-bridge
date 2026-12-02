@@ -572,6 +572,7 @@ static void dt_set_cur(st_sk_dt_t *d, unsigned y, unsigned m, unsigned day, int6
     d->has_cur = true;
     d->cur_valid = true;
     d->has_next = false;
+    d->has_cand = false;
 }
 
 static void dt_promote_next(st_sk_dt_t *d)
@@ -589,6 +590,7 @@ void st_sk_datetime_date(st_sk_dt_t *d, unsigned year, unsigned month, unsigned 
     }
     if (d->cur_valid && year == d->year && month == d->month && day == d->day) {
         d->cur_ms = now_ms;
+        d->has_cand = false;
         return;
     }
     after = date_after(year, month, day, d->year, d->month, d->day);
@@ -607,8 +609,22 @@ void st_sk_datetime_date(st_sk_dt_t *d, unsigned year, unsigned month, unsigned 
         return;
     }
     /* before the current date, or the same date while it is invalid: a late frame of an old day.
-     * Unless the current date has not been refreshed for a long time: then this one is the truth. */
-    if (now_ms - d->cur_ms > ST_SK_DATE_MAX_AGE_MS) dt_set_cur(d, year, month, day, now_ms);
+     * It may replace cur only when this same date has kept arriving for ST_SK_DATE_MAX_AGE_MS while
+     * cur was not refreshed (a genuine step back, e.g. a simulator reset). One late frame never does. */
+    if (d->has_cand && year == d->cand_year && month == d->cand_month && day == d->cand_day &&
+        now_ms - d->cand_last_ms <= ST_SK_DATE_MAX_AGE_MS) {
+        d->cand_last_ms = now_ms;
+        if (now_ms - d->cand_first_ms >= ST_SK_DATE_MAX_AGE_MS && now_ms - d->cur_ms > ST_SK_DATE_MAX_AGE_MS) {
+            dt_set_cur(d, year, month, day, now_ms);
+        }
+        return;
+    }
+    d->cand_year = year;
+    d->cand_month = month;
+    d->cand_day = day;
+    d->cand_first_ms = now_ms;
+    d->cand_last_ms = now_ms;
+    d->has_cand = true;
 }
 
 size_t st_sk_datetime_time(st_sk_dt_t *d, unsigned hour, unsigned min, unsigned sec, int64_t now_ms, char *buf,
