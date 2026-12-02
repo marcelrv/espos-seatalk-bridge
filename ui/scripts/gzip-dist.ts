@@ -7,10 +7,13 @@
 // output depends on the input only and CI can compare it with the committed one.
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
-const src = new URL("../dist/", import.meta.url).pathname;
-const dst = new URL("../dist-gz/", import.meta.url).pathname;
+// fileURLToPath, not .pathname: a checkout path with a space or other
+// escaped character would otherwise name a directory that does not exist.
+const src = fileURLToPath(new URL("../dist/", import.meta.url));
+const dst = fileURLToPath(new URL("../dist-gz/", import.meta.url));
 
 async function walk(dir: string): Promise<string[]> {
   const out: string[] = [];

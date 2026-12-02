@@ -127,7 +127,9 @@ static int dgram_json(char *buf, size_t n, const st_dgram_info_t *info, bool run
     }
 
     /* The same rules as st_sched: AUTO holds back while another device sent
-     * this type within ST_SCHED_NATIVE_HOLD_MS; only these modes send. */
+     * this type within ST_SCHED_NATIVE_HOLD_MS; only these modes send; and a
+     * due slot whose values are missing or stale stays silent (stale_skips).
+     * "sending" is all of these right now: the scheduler sends it when due. */
     const bool seen = sl.native_seen_ms != INT64_MIN;
     const int64_t age = seen ? now_ms - sl.native_seen_ms : -1;
     const bool native = seen && (age < 0 || age < (int64_t)ST_SCHED_NATIVE_HOLD_MS);
@@ -135,6 +137,7 @@ static int dgram_json(char *buf, size_t n, const st_dgram_info_t *info, bool run
     const bool to_sk = m == ST_MODE_TO_SK || m == ST_MODE_BOTH || m == ST_MODE_AUTO;
     const bool may_send = info->can_encode && sl.cfg.period_ms > 0 &&
                           (m == ST_MODE_TO_BUS || m == ST_MODE_BOTH || (m == ST_MODE_AUTO && !native));
+    const bool ready = info->can_encode && st_core_slot_ready(info->cmd);
     char age_txt[24];
     if (seen) {
         snprintf(age_txt, sizeof age_txt, "%" PRId64, age < 0 ? (int64_t)0 : age);
@@ -145,13 +148,14 @@ static int dgram_json(char *buf, size_t n, const st_dgram_info_t *info, bool run
                     "%s{\"cmd\":\"%02X\",\"name\":\"%s\",\"can_decode\":%s,\"can_encode\":%s,"
                     "\"default_period_ms\":%" PRIu32 ",\"src\":[%s],\"live\":true,"
                     "\"mode\":\"%s\",\"period_ms\":%" PRIu32 ",\"stale_ms\":%" PRIu32 ",\"prio\":\"%s\","
-                    "\"to_sk\":%s,\"sending\":%s,\"native\":%s,\"rx_age_ms\":%s,"
+                    "\"to_sk\":%s,\"ready\":%s,\"sending\":%s,\"native\":%s,\"rx_age_ms\":%s,"
                     "\"rx\":%" PRIu32 ",\"tx\":%" PRIu32 ",\"retried_ok\":%" PRIu32 ",\"collisions\":%" PRIu32 ","
                     "\"dropped\":%" PRIu32 ",\"stale_skips\":%" PRIu32 ",\"native_pauses\":%" PRIu32 "}",
                     first ? "" : ",", info->cmd, info->name, info->can_decode ? "true" : "false",
                     info->can_encode ? "true" : "false", info->default_period_ms, src, st_mode_name(m),
                     sl.cfg.period_ms, sl.cfg.stale_ms, prio_name(sl.prio), to_sk ? "true" : "false",
-                    may_send ? "true" : "false", native ? "true" : "false", age_txt, sl.st.rx_foreign, sl.st.sent,
+                    ready ? "true" : "false", may_send && ready ? "true" : "false", native ? "true" : "false",
+                    age_txt, sl.st.rx_foreign, sl.st.sent,
                     sl.st.retried_ok, sl.st.collisions, sl.st.dropped, sl.st.stale_skips, sl.st.native_pauses);
 }
 

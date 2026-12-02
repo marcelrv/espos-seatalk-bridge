@@ -86,10 +86,12 @@ jobs:
         working-directory: ui
       - run: npm run build
         working-directory: ui
+      # Staged whole, so a stale file the build no longer makes (asset names
+      # carry content hashes) counts as a difference as well as a new one.
       - name: The committed bundle matches the sources
         run: |
-          git add -N ui/dist-gz
-          if ! git diff --exit-code --stat -- ui/dist-gz; then
+          git add -A ui/dist-gz
+          if ! git diff --cached --exit-code --stat HEAD -- ui/dist-gz; then
             echo "::error::ui/dist-gz is out of date: run 'cd ui && npm ci && npm run build' and commit it"
             exit 1
           fi

@@ -82,14 +82,17 @@ whether the bridge is sending it. The live part comes from
   {"cmd": "52", "name": "sog", "can_decode": true, "can_encode": true,
    "default_period_ms": 1000, "src": ["sog"], "live": true,
    "mode": "auto", "period_ms": 1000, "stale_ms": 5000, "prio": "normal",
-   "to_sk": true, "sending": true, "native": false, "rx_age_ms": null,
+   "to_sk": true, "ready": true, "sending": true, "native": false, "rx_age_ms": null,
    "rx": 0, "tx": 812, "retried_ok": 1, "collisions": 1, "dropped": 0,
    "stale_skips": 3, "native_pauses": 0}]}
 ```
 
 `native` is true while another device has sent the type within
 `native_hold_ms` (in `auto` mode the bridge then holds its own back);
-`rx_age_ms` is the time since then (`null`: never); `src` names the source
+`rx_age_ms` is the time since then (`null`: never); `ready` says the values
+the datagram needs are present and younger than `stale_ms` (the scheduler's
+own check), and `sending` that the scheduler sends it when due: a mode that
+sends, a period above 0, no other sender in `auto`, and `ready`; `src` names the source
 filter settings (`src_<name>`). With the bus stopped, `running` and `live`
 are false and only the static fields are given.
 

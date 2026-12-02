@@ -11,3 +11,4 @@ tr.st-row-changed td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
 .st-types td { white-space: nowrap; }
 .st-types td:first-child { white-space: normal; min-width: 9rem; }
 .st-bus { margin: 0 0 1rem; }
+.st-stale { opacity: .6; }

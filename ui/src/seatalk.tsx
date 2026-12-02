@@ -36,7 +36,10 @@ interface DgramLive {
   /** false while the bus is not running: the static table only */
   live: boolean;
   mode?: string; period_ms?: number; stale_ms?: number; prio?: string;
-  to_sk?: boolean; sending?: boolean; native?: boolean; rx_age_ms?: number | null;
+  /** the values it needs are present and fresh (what the scheduler checks) */
+  to_sk?: boolean; ready?: boolean;
+  /** the scheduler sends it when due: mode, period, no other sender in auto, and ready */
+  sending?: boolean; native?: boolean; rx_age_ms?: number | null;
   rx?: number; tx?: number; retried_ok?: number; collisions?: number; dropped?: number;
   stale_skips?: number; native_pauses?: number;
 }
@@ -82,7 +85,7 @@ export function SeatalkPage() {
       <h1>SeaTalk</h1>
       {schema.error && <Msg text={`Config schema: ${schema.error}`} />}
       <Msg text={cfgErr ? `Settings: ${cfgErr}` : ""} />
-      <BusSummary bus={live.bus} running={live.dgrams?.running} error={live.busError} />
+      <BusSummary bus={live.bus} error={live.busError} />
       {schema.data && !nsSchema && (
         <Msg kind="warn" text={`This firmware's settings have no "${NS}" namespace, so there is no datagram table to show.`} />
       )}
@@ -216,11 +219,16 @@ function ConfigLink({ ns, title, cls, children }: { ns: string; title: string; c
 
 /* ---- bus summary */
 
-function BusSummary({ bus, running, error }: { bus: BusStatus | undefined; running: boolean | undefined; error: string }) {
+/** From the latest /seatalk answer only. When a refresh fails the error is
+ *  shown, and what is left of the last good answer is marked as old. */
+function BusSummary({ bus, error }: { bus: BusStatus | undefined; error: string }) {
   if (!bus) return error ? <Msg kind="warn" text={`Bus status: ${error}`} /> : null;
-  const on = bus.running || !!running;
+  const on = bus.running;
   return (
-    <div class="row st-bus">
+    <>
+    {error && <Msg kind="warn" text={`Bus status: ${error} (showing the last known status)`} />}
+    <div class={`row st-bus${error ? " st-stale" : ""}`} title={error ? "last known status, not current" : undefined}>
+      {error && <Badge kind="muted">stale</Badge>}
       {on ? <Badge kind="ok">bus running</Badge> : <Badge kind="bad">bus stopped</Badge>}
       {on && (bus.sk_running ? <Badge kind="ok">Signal K adapter on</Badge> : <Badge kind="muted">Signal K adapter off</Badge>)}
       {bus.bus_held_low && <Badge kind="bad">bus held low</Badge>}
@@ -233,6 +241,7 @@ function BusSummary({ bus, running, error }: { bus: BusStatus | undefined; runni
       </span>
       {!on && <span class="muted small">Check the pins under SeaTalk hardware and the log, then restart.</span>}
     </div>
+    </>
   );
 }
 
@@ -412,6 +421,8 @@ function ToBus({ d }: { d: DgramLive | undefined }) {
   if (d.sending) state = <Badge kind="ok">sending every {d.period_ms} ms</Badge>;
   else if (m === "auto" && d.native && (d.period_ms ?? 0) > 0) state = <Badge kind="warn">held: other device sending</Badge>;
   else if (!d.period_ms) state = <span class="muted">period 0: not sent</span>;
+  else if ((m === "to_bus" || m === "both" || m === "auto") && d.ready === false)
+    state = <Badge kind="warn">no fresh value from Signal K</Badge>;
   else state = <span class="muted">not sent ({m})</span>;
   const problems = (d.dropped ?? 0) + (d.collisions ?? 0);
   const tip = `sent ${d.tx ?? 0} (retried ${d.retried_ok ?? 0}) · collisions ${d.collisions ?? 0} · dropped ${d.dropped ?? 0}` +
