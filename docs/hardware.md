@@ -134,3 +134,30 @@ With only a current-limited 12 V supply on J1 (pin 1 +12V, pin 3 GND, pin 2 DATA
 - **Thomas Knauf, "SeaTalk Technical Reference"** (thomasknauf.de/seatalk.htm): the standard description of SeaTalk 1 datagrams, collision handling and timing.
 - For an autopilot remote, the relevant message is the **keystroke datagram `0x86`** (format `86 X1 YY yy`, where `yy` is the bitwise inverse of `YY`). Standard key codes include Auto, Standby, −1, +1, −10 and +10. Take the exact codes and the `X` value from Knauf's reference, not from memory.
 - `ST50_Multi/` in this workspace is a redrawn Raymarine ST50 schematic. It shows how Raymarine's own instruments connect to the bus, in case an electrical question comes up.
+
+---
+
+## Status LEDs (ESP32-S3 SuperMini)
+
+The SuperMini has three LEDs:
+
+- **Red:** power. Not driven by the firmware.
+- **Blue, next to the USB connector:** the TP4054 charge indicator. Not driven by the firmware; it blinks about once a second when no battery is connected.
+- **RGB on GPIO 48:** the status LED, driven by the firmware. It takes the colour bytes in RGB order (not the usual WS2812 GRB). The SeaTalk ESP32 Remote board has none, so the pin defaults to `-1` there and nothing is driven.
+
+Colours, highest priority first:
+
+| State | RGB LED |
+|---|---|
+| Setup portal / access point up | blue, blinking |
+| No Wi-Fi (no network route) | red |
+| Wi-Fi, no Signal K connection | orange |
+| Signal K connected, SeaTalk bus held or not started | red, blinking |
+| Signal K connected, no SeaTalk bus data in the last 5 s | yellow |
+| Signal K connected, bus data flowing | green |
+
+Settings (`seatalk_hw`, SeaTalk hardware page):
+
+- `rgb_led_pin`: GPIO of the LED, `-1` = none. Restart required. Pins used for SeaTalk RX/TX or the lights enable are refused.
+- `rgb_led_bright`: brightness 0-100 %, `0` = off. Default 5 (these LEDs are very bright). Applies at once.
+- `rgb_led_order`: `rgb` (default) or `grb` for a standard WS2812. Restart required. If red and green look swapped, change it.

@@ -53,3 +53,14 @@ st_add_host_test(test_st_sk_map test_st_sk_map.c)
 target_link_libraries(test_st_sk_map PRIVATE st_sk_map)
 target_compile_definitions(test_st_sk_map PRIVATE
   ST_SK_DESCRIPTOR="${ST_COMP}/config/seatalk.json")
+
+# The bridge application's own pure logic (RGB status LED colours, brightness
+# mapping) is tested here too when this component sits inside the bridge
+# repository; a copy of the component on its own skips it.
+set(ST_APP_MAIN ${ST_COMP}/../../main)
+if(EXISTS ${ST_APP_MAIN}/st_status_led_logic.c)
+  add_library(st_status_led_logic STATIC ${ST_APP_MAIN}/st_status_led_logic.c)
+  target_include_directories(st_status_led_logic PUBLIC ${ST_APP_MAIN})
+  st_add_host_test(test_st_status_led ${ST_APP_MAIN}/test/test_st_status_led.c)
+  target_link_libraries(test_st_status_led PRIVATE st_status_led_logic)
+endif()

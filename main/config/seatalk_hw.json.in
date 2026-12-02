@@ -2,7 +2,7 @@
   "namespace": "seatalk_hw",
   "version": 1,
   "title": "SeaTalk hardware",
-  "description": "This @ST_HW_TARGET@ build uses RX GPIO @ST_HW_RX@, TX GPIO @ST_HW_TX@, lights enable @ST_HW_LED_TXT@. Change these only if your board is wired differently. Warning: a wrong TX pin leaves the real TX line undriven, which can hold the SeaTalk bus and blank every instrument on it. After a change, restart and check the log or GET /api/v1/seatalk. Invalid pins, flash and PSRAM pins, and (other than this build's defaults) strapping and USB pins are refused and stop the bus.",
+  "description": "This @ST_HW_TARGET@ build uses RX GPIO @ST_HW_RX@, TX GPIO @ST_HW_TX@, lights enable @ST_HW_LED_TXT@, RGB status LED @ST_HW_RGB_TXT@. Change these only if your board is wired differently. Warning: a wrong TX pin leaves the real TX line undriven, which can hold the SeaTalk bus and blank every instrument on it. After a change, restart and check the log or GET /api/v1/seatalk. Invalid pins, flash and PSRAM pins, and (other than this build's defaults) strapping and USB pins are refused and stop the bus.",
   "keys": [
     {"name": "rx_pin", "type": "int", "default": @ST_HW_RX@, "min": 0, "max": 48, "restart_required": true,
      "title": "SeaTalk RX pin",
@@ -21,6 +21,15 @@
      "description": "When on, driving the enable pin HIGH turns the RX/TX lights on."},
     {"name": "leds", "type": "bool", "default": true,
      "title": "RX/TX lights",
-     "description": "Bus activity lights on or off; applies at once. Needs a lights enable pin."}
+     "description": "Bus activity lights on or off; applies at once. Needs a lights enable pin."},
+    {"name": "rgb_led_pin", "type": "int", "default": @ST_HW_RGB@, "min": -1, "max": 48, "restart_required": true,
+     "title": "RGB status LED pin",
+     "description": "GPIO of an addressable RGB LED (WS2812 type) that shows the connection status; -1 = none. Build default: @ST_HW_RGB_TXT@. Pins used for SeaTalk RX/TX or the lights enable are refused."},
+    {"name": "rgb_led_bright", "type": "int", "default": 5, "min": 0, "max": 100,
+     "title": "RGB status LED brightness (%)",
+     "description": "0 = LED off. These LEDs are very bright; 5 is plenty indoors. Applies at once."},
+    {"name": "rgb_led_order", "type": "string", "default": "rgb", "enum": ["rgb", "grb"], "restart_required": true,
+     "title": "RGB LED colour order",
+     "description": "Order of the colour bytes the LED expects: rgb for the ESP32-S3 SuperMini, grb for a standard WS2812. If red and green are swapped, change it."}
   ]
 }

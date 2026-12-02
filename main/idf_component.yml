@@ -4,3 +4,4 @@
 ## espos/components to EXTRA_COMPONENT_DIRS); nothing is fetched for them.
 dependencies:
   idf: ">=6.1.0,<6.2.0"
+  espressif/led_strip: "^3"
