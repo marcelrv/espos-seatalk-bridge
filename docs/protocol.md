@@ -213,7 +213,9 @@ Pure functions, SI units in and out (Signal K conventions: m, m/s, rad, K; latit
 | 27 | `27 01 XX XX` | Water temp, (XXXX−100)/10 °C | `environment.water.temperature` | ↔ | ✓ |
 | 52 | `52 01 XX XX` | SOG, XXXX/10 kn | `navigation.speedOverGround` | ↔ | ✓ |
 | 53 | `53 U0 VW` | COG, magnetic | `navigation.courseOverGroundMagnetic` | ↔ | ✓ |
+| 82 | `82 05 XX xx YY yy ZZ zz` | Waypoint name: four 6-bit characters, each complement byte follows its byte | `navigation.courseRhumbline.nextPoint.ID` | → SK (decode only) | – |
 | 84 | `84 U6 VW XY 0Z 0M RR SS TT` | Autopilot status: heading, target heading, rudder, mode | `navigation.headingMagnetic`, `steering.autopilot.target.headingMagnetic`, `steering.rudderAngle`, `steering.autopilot.state` | → SK (decode only) | – |
+| 85 | `85 X6 XX VU ZW ZZ YF 00 yf` | Navigation to waypoint: cross-track error, bearing and distance, each present only when its bit in `F` is set; `yf` = `FF − YF` | `navigation.courseRhumbline.crossTrackError`, `.nextPoint.bearingTrue` or `.nextPoint.bearingMagnetic`, `.nextPoint.distance` | → SK (decode only) | – |
 | 89 | `89 U2 VW XY 2Z` | Compass heading, magnetic | `navigation.headingMagnetic` | ↔ | ✓ |
 | 95 | `95 U6 VW XY 0Z 00 RR 00 0T` | Autopilot status while a value is being set (replaces 84): same fields as 84 | as 84 | → SK (decode only) | – |
 | 99 | `99 00 XX` | Compass variation: XX signed degrees, positive = west, so published as −XX (east positive) | `navigation.magneticVariation` | → SK (decode only) | – |
@@ -234,6 +236,18 @@ Heading encoding (53/89/9C): base `deg = (U & 3)*90 + (VW & 0x3F)*2 + corr`. Per
 
 **99** (3 bytes, decode only, period 0, no `p_` key): `XX` is a signed byte in degrees, positive = **west**; Signal K is east positive, so the published value is −XX in radians (`01` = −1°, `FF` = +1°, `00` = +0). The attribute nibble of byte 1 is ignored. It is sent about every 10 s and only when variation is set on the instrument; no `99` means unknown. Besides being published, a forwarded 99 is also handed to the magnetic fallback (§7.2). The layout comes from Knauf rev. 3.23 and SignalK's parser and is **not verified against a bus capture**.
 
+**85** (9 bytes, decode only, period 0, no `p_` key). `X` = high nibble of byte 1, `XX` = byte 2, `V`/`U` = high/low nibble of byte 3, `Z`/`W` = high/low nibble of byte 4, `ZZ` = byte 5, `Y`/`F` = high/low nibble of byte 6; byte 7 is ignored. The decoded values, in this order:
+- `yf` (byte 8) must equal `FF − YF` (byte 6). SignalK does not check it; we do. On a mismatch nothing is decoded: status ok, no values, flag `ST_DF_INVALID`.
+- Cross-track error (only when `F & 1`): `((XX << 4) | X) / 100` nm in metres, negative when `Y & 4` (steer right). Positive means the boat is right of the track, steer left. Zero is `+0`, never `-0`. Example: 2.61 nm is `X6 XX` = `56 10`.
+- Bearing (only when `F & 2`): `(U & 3) * 90 + ((W << 4) | V) / 2` degrees, in radians; `U & 8` = true (`...nextPoint.bearingTrue`), else magnetic (`...nextPoint.bearingMagnetic`). 360 or more is not a bearing and is left out.
+- Distance (only when `F & 4`): `(ZZ << 4) | Z`, divided by 100 when `Y & 1` (nm) else by 10 (nm), in metres. `0x201` is 5.13 nm with `Y & 1` and 51.3 nm without.
+- A field whose bit is clear is not published (no zeros). `F & 8` (cross-track error is 0.3 nm or more) is ignored.
+- Per Knauf, on a waypoint change the 85 comes before the 82. The decoder keeps no state, so this does not matter to it, but Signal K keeps the last value of each path: if that 85 has the distance bit clear, a client sees the previous waypoint's distance next to the new `nextPoint.ID` until an 85 with a distance arrives. The bridge does not clear the distance when the ID changes, because the 85 that carries the new waypoint's distance arrives before the 82 and would be wiped. Whether an instrument sends an 85 without a distance on a waypoint change is not verified against a bus capture.
+
+**82** (8 bytes, decode only, period 0, no `p_` key): `82 05 XX xx YY yy ZZ zz`, where `xx`, `yy` and `zz` are the complements (`FF − byte`) of the byte before. Only the low nibble of byte 1 is the length; the high nibble is ignored (the man overboard waypoint is `82 A5 40 BF 92 6D 24 DB`). The four characters are `c1 = (XX & 0x3F) + 0x30`, `c2 = (YY & 0x0F) * 4 + (XX & 0xC0) / 64 + 0x30`, `c3 = (ZZ & 0x03) * 16 + (YY & 0xF0) / 16 + 0x30`, `c4 = (ZZ & 0xFC) / 4 + 0x30`, so they are in `0x30..0x6F`. All three complements must match, else status ok, no values and `ST_DF_INVALID`. Leading `0` characters are removed but at least one character stays (`0999` is published as `999`, `0000` as `0`, `WP10` unchanged). SignalK's parser also strips trailing zeros; we do not, since that would shorten names such as `WP10`. A character such as `\` is escaped in the JSON string.
+
+Both 85 and 82 follow Knauf rev. 3.23 and SignalK's parser and are **not verified against a bus capture**. The bearing paths are the ones in the Signal K specification (`nextPoint.bearingTrue` / `nextPoint.bearingMagnetic`); SignalK's own parser uses `bearingToDestinationTrue` / `...Magnetic`, which the specification does not define. The specification has no path for the waypoint name; `nextPoint.ID` is the one SignalK's parser uses.
+
 **Decoder rules:**
 - Respect the unit/flag bits that Signal K's own parser ignores: metric flag in 00 (Y & 4), m/s flag in 11 (0x80), validity/MPH flags in 26.
 - Unknown datagram types → raw callback only (for `$STALK` later), never dropped silently in the stats.
@@ -241,7 +255,6 @@ Heading encoding (53/89/9C): base `deg = (U & 3)*90 + (VW & 0x3F)*2 + corr`. Per
 ### 6.2 Later
 - 86 (keystrokes) for the wireless remote and autopilot control. Key codes come from Knauf, not from memory (brief §8).
 - 50/51/54/56/57 position, time and GPS data, if a GPS-less ST system needs them.
-- 85 cross-track/bearing, 82 waypoint name.
 
 ---
 
@@ -256,6 +269,8 @@ Each datagram type (00, 10, 11, 20, ...) has its own entry in the config. The sa
 | `rate_ms` | Transmit period on the bus (only for `to_bus`, `both`, `auto`) | per §5.2 rule 6 |
 | `stale_ms` | Stop sending once the source value is older than this | 5000 |
 | `source` | Optional: only take this Signal K `$source` (e.g. the NMEA 2000 wind sensor) | any, except our own |
+
+Types the bridge can only decode offer just `off`, `to_sk` and `auto` (30 keeps all five so saved settings stay valid). espOS replaces a stored value that is not in the list with the default `auto`.
 
 - **`auto`:**
   - the type is always forwarded bus → Signal K;

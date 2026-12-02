@@ -34,8 +34,11 @@ static const st_dgram_info_t k_table[] = {
     {0x30, 3, "lamp", true, false, {ST_Q_LAMP_LEVEL, ST_Q_NONE}, 0},
     {0x52, 4, "sog", true, true, {ST_Q_SPEED_OVER_GROUND, ST_Q_NONE}, 1000},
     {0x53, 3, "cog", true, true, {ST_Q_COURSE_OVER_GROUND_MAGNETIC, ST_Q_NONE}, 1000},
+    {0x82, 8, "waypoint_name", true, false, {ST_Q_WAYPOINT_NAME, ST_Q_NONE}, 0},
     {0x84, 9, "autopilot_status", true, false,
      {ST_Q_HEADING_MAGNETIC, ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC, ST_Q_RUDDER_ANGLE, ST_Q_AUTOPILOT_STATE}, 0},
+    {0x85, 9, "waypoint_nav", true, false,
+     {ST_Q_CROSS_TRACK_ERROR, ST_Q_WAYPOINT_BEARING_TRUE, ST_Q_WAYPOINT_BEARING_MAGNETIC, ST_Q_WAYPOINT_DISTANCE}, 0},
     {0x89, 5, "compass", true, true, {ST_Q_HEADING_MAGNETIC, ST_Q_NONE}, 1000}, /* ST50 reads heading from 89 (measured) */
     {0x95, 9, "autopilot_setting", true, false,
      {ST_Q_HEADING_MAGNETIC, ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC, ST_Q_RUDDER_ANGLE, ST_Q_AUTOPILOT_STATE}, 0},
@@ -79,6 +82,11 @@ const char *st_quantity_name(st_quantity_t q)
         "autopilot_target_heading_magnetic",
         "autopilot_state",
         "magnetic_variation",
+        "cross_track_error",
+        "waypoint_bearing_true",
+        "waypoint_bearing_magnetic",
+        "waypoint_distance",
+        "waypoint_name",
     };
     if ((int)q < 0 || (int)q >= (int)ST_Q_COUNT) return "?";
     return names[q];
@@ -101,6 +109,18 @@ static void add_code(st_decoded_t *o, st_quantity_t q, int32_t code)
     o->v[o->n].q = q;
     o->v[o->n].kind = ST_V_CODE;
     o->v[o->n].code = code;
+    o->n++;
+}
+
+/* Text of n characters (at most ST_TEXT_MAX), always NUL-terminated. */
+static void add_text(st_decoded_t *o, st_quantity_t q, const char *s, size_t n)
+{
+    if (o->n >= ST_DEC_MAX_VALUES) return;
+    if (n > ST_TEXT_MAX) n = ST_TEXT_MAX;
+    o->v[o->n].q = q;
+    o->v[o->n].kind = ST_V_TEXT;
+    memcpy(o->v[o->n].text, s, n);
+    o->v[o->n].text[n] = '\0';
     o->n++;
 }
 
@@ -150,6 +170,59 @@ static void decode_autopilot(const uint8_t *b, st_decoded_t *out)
     if (target < 360.0) add(out, ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC, deg_to_rad(target)); /* else not a heading */
     add(out, ST_Q_RUDDER_ANGLE, deg_to_rad((double)(int8_t)b[6]));
     add_code(out, ST_Q_AUTOPILOT_STATE, state);
+}
+
+/* 85 (Knauf, SignalK): 85 X6 XX VU ZW ZZ YF 00 yf. F says which of cross-track
+ * error (F&1), bearing (F&2) and distance (F&4) are present; yf must be the
+ * complement of YF. Not verified against a bus capture. */
+static void decode_waypoint_nav(const uint8_t *b, st_decoded_t *out)
+{
+    const unsigned x = b[1] >> 4, xx = b[2];
+    const unsigned v = b[3] >> 4, u = b[3] & 0x0F;
+    const unsigned z = b[4] >> 4, w = b[4] & 0x0F, zz = b[5];
+    const unsigned y = b[6] >> 4, f = b[6] & 0x0F;
+
+    if (b[8] != (uint8_t)(0xFF - b[6])) {
+        out->flags |= ST_DF_INVALID;
+        return;
+    }
+    if (f & 1) {
+        const unsigned raw = (xx << 4) | x;
+        /* +0.0 for zero, never -0.0 */
+        const double xte = (double)raw / 100.0 * ST_NM_M;
+        add(out, ST_Q_CROSS_TRACK_ERROR, ((y & 4) && raw) ? -xte : xte);
+    }
+    if (f & 2) {
+        const double deg = (double)((u & 3) * 90) + (double)((w << 4) | v) / 2.0;
+        if (deg < 360.0) add(out, (u & 8) ? ST_Q_WAYPOINT_BEARING_TRUE : ST_Q_WAYPOINT_BEARING_MAGNETIC, deg_to_rad(deg));
+    }
+    if (f & 4) {
+        const double d = (double)((zz << 4) | z);
+        add(out, ST_Q_WAYPOINT_DISTANCE, ((y & 1) ? d / 100.0 : d / 10.0) * ST_NM_M);
+    }
+}
+
+/* 82 (Knauf, SignalK): 82 05 XX xx YY yy ZZ zz, four 6-bit characters
+ * (0x30..0x6F) with each complement byte after its byte. Only the low nibble
+ * of byte 1 is the length. Leading '0's are removed (at least one character
+ * stays). SignalK also strips trailing '0's; we do not, since that would
+ * shorten names such as WP10. Not verified against a bus capture. */
+static void decode_waypoint_name(const uint8_t *b, st_decoded_t *out)
+{
+    const unsigned xx = b[2], yy = b[4], zz = b[6];
+    char c[4];
+    size_t skip = 0;
+
+    if (b[3] != (uint8_t)(0xFF - b[2]) || b[5] != (uint8_t)(0xFF - b[4]) || b[7] != (uint8_t)(0xFF - b[6])) {
+        out->flags |= ST_DF_INVALID;
+        return;
+    }
+    c[0] = (char)((xx & 0x3F) + 0x30);
+    c[1] = (char)((yy & 0x0F) * 4 + (xx & 0xC0) / 64 + 0x30);
+    c[2] = (char)((zz & 0x03) * 16 + (yy & 0xF0) / 16 + 0x30);
+    c[3] = (char)((zz & 0xFC) / 4 + 0x30);
+    while (skip < 3 && c[skip] == '0') skip++;
+    add_text(out, ST_Q_WAYPOINT_NAME, c + skip, 4 - skip);
 }
 
 st_dec_status_t st_codec_decode(const uint8_t *b, uint8_t len, st_decoded_t *out)
@@ -242,6 +315,9 @@ st_dec_status_t st_codec_decode(const uint8_t *b, uint8_t len, st_decoded_t *out
     case 0x53:
         add(out, ST_Q_COURSE_OVER_GROUND_MAGNETIC, heading_rad(heading_deg_53(b)));
         break;
+    case 0x82:
+        decode_waypoint_name(b, out);
+        break;
     case 0x84:
         if (b[5] & 4) out->flags |= ST_DF_OFF_COURSE;
         if (b[5] & 8) out->flags |= ST_DF_WIND_SHIFT;
@@ -249,6 +325,9 @@ st_dec_status_t st_codec_decode(const uint8_t *b, uint8_t len, st_decoded_t *out
         break;
     case 0x95:
         decode_autopilot(b, out);
+        break;
+    case 0x85:
+        decode_waypoint_nav(b, out);
         break;
     case 0x89:
         add(out, ST_Q_HEADING_MAGNETIC, heading_rad(heading_deg_53(b)));

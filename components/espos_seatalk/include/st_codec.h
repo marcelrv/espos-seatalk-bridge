@@ -43,6 +43,11 @@ typedef enum {
     ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC = 13, /* rad steering.autopilot.target.headingMagnetic (0..2pi) */
     ST_Q_AUTOPILOT_STATE = 14,       /* code   steering.autopilot.state (ST_V_CODE, st_autopilot_state_t) */
     ST_Q_MAGNETIC_VARIATION = 15,    /* rad    navigation.magneticVariation (+ = east, -pi..pi) */
+    ST_Q_CROSS_TRACK_ERROR = 16,     /* m      navigation.courseRhumbline.crossTrackError (+ = boat is right of track, steer left) */
+    ST_Q_WAYPOINT_BEARING_TRUE = 17, /* rad    navigation.courseRhumbline.nextPoint.bearingTrue (0..2pi) */
+    ST_Q_WAYPOINT_BEARING_MAGNETIC = 18, /* rad navigation.courseRhumbline.nextPoint.bearingMagnetic (0..2pi) */
+    ST_Q_WAYPOINT_DISTANCE = 19,     /* m      navigation.courseRhumbline.nextPoint.distance */
+    ST_Q_WAYPOINT_NAME = 20,         /* text   navigation.courseRhumbline.nextPoint.ID (ST_V_TEXT) */
     ST_Q_COUNT
 } st_quantity_t;
 
@@ -95,7 +100,8 @@ enum {
     ST_DF_DISPLAY_METRIC = 0x0010,   /* 00 Y&4: display units only, value is still feet */
     ST_DF_UNIT_MS = 0x0020,          /* 11 XX&0x80: number is m/s, not knots */
     ST_DF_UNIT_MPH = 0x0040,         /* 26 E&2: number is mph, not knots */
-    ST_DF_INVALID = 0x0080,          /* 26 D&4 == 0: current speed not valid */
+    ST_DF_INVALID = 0x0080,          /* 26 D&4 == 0: current speed not valid; 85, 82: a check byte
+                                      does not match its complement (then n = 0) */
     ST_DF_TURNING_RIGHT = 0x0100,    /* 9C, 84, 95 U&8 */
     ST_DF_OFF_COURSE = 0x0200,       /* 84 M&4 (decoded, not published) */
     ST_DF_WIND_SHIFT = 0x0400,       /* 84 M&8 (decoded, not published) */

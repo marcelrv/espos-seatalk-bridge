@@ -48,13 +48,30 @@ static void test_path_table(void)
     CHECK(strcmp(st_sk_path_of(ST_Q_MAGNETIC_VARIATION), "navigation.magneticVariation") == 0);
     CHECK(st_sk_src_name_of(ST_Q_MAGNETIC_VARIATION) == NULL);
     CHECK_EQ_INT(st_sk_src_index(ST_Q_MAGNETIC_VARIATION), -1);
+    {
+        static const struct {
+            st_quantity_t q;
+            const char *path;
+        } wp[] = {
+            {ST_Q_CROSS_TRACK_ERROR, "navigation.courseRhumbline.crossTrackError"},
+            {ST_Q_WAYPOINT_BEARING_TRUE, "navigation.courseRhumbline.nextPoint.bearingTrue"},
+            {ST_Q_WAYPOINT_BEARING_MAGNETIC, "navigation.courseRhumbline.nextPoint.bearingMagnetic"},
+            {ST_Q_WAYPOINT_DISTANCE, "navigation.courseRhumbline.nextPoint.distance"},
+            {ST_Q_WAYPOINT_NAME, "navigation.courseRhumbline.nextPoint.ID"},
+        };
+        for (size_t i = 0; i < sizeof wp / sizeof wp[0]; i++) {
+            CHECK(strcmp(st_sk_path_of(wp[i].q), wp[i].path) == 0);
+            CHECK(st_sk_src_name_of(wp[i].q) == NULL); /* decode-only */
+            CHECK_EQ_INT(st_sk_src_index(wp[i].q), -1);
+        }
+    }
     CHECK(st_sk_path_of(ST_Q_LAMP_LEVEL) == NULL);
     CHECK(st_sk_path_of(ST_Q_NONE) == NULL);
 
     /* At most one row per quantity; every row with a src has its own filter. */
     size_t n = 0;
     const st_sk_qpath_t *t = st_sk_qpaths(&n);
-    CHECK_EQ_INT(n, 14);
+    CHECK_EQ_INT(n, 19);
     int with_src = 0;
     for (size_t i = 0; i < n; i++) {
         CHECK(t[i].q > ST_Q_NONE && t[i].q < ST_Q_COUNT);
@@ -877,6 +894,27 @@ static void test_format_json(void)
     CHECK_EQ_INT(st_sk_format_json(&v, b, sizeof b), 8);
     CHECK(strcmp(b, "\"A\\\\\\\"B\"") == 0);
 
+    /* Waypoint names as 82 gives them (characters 0x30..0x6F), through the
+     * codec, with a backslash that needs escaping. */
+    {
+        /* "A\\B1": values 17, 0x2C, 18, 1 packed by hand:
+         * XX = 17 | ((0x2C & 3) << 6) = 0x11, YY = (0x2C >> 2) | ((18 & 0xF) << 4) = 0x0B | 0x20 = 0x2B,
+         * ZZ = (18 >> 4) | (1 << 2) = 0x05 */
+        static const uint8_t bs[] = {0x82, 0x05, 0x11, 0xEE, 0x2B, 0xD4, 0x05, 0xFA};
+        /* "000\\": values 0, 0, 0, 0x2C: XX = 0, YY = 0, ZZ = 0x2C << 2 = 0xB0 */
+        static const uint8_t b2[] = {0x82, 0x05, 0x00, 0xFF, 0x00, 0xFF, 0xB0, 0x4F};
+        st_decoded_t d;
+        CHECK_EQ_INT(st_codec_decode(bs, sizeof bs, &d), ST_DEC_OK);
+        CHECK_EQ_INT(d.n, 1);
+        CHECK(strcmp(d.v[0].text, "A\\B1") == 0);
+        CHECK_EQ_INT(st_sk_format_json(&d.v[0], b, sizeof b), 7);
+        CHECK(strcmp(b, "\"A\\\\B1\"") == 0);
+        CHECK_EQ_INT(st_codec_decode(b2, sizeof b2, &d), ST_DEC_OK);
+        CHECK(strcmp(d.v[0].text, "\\") == 0);
+        CHECK_EQ_INT(st_sk_format_json(&d.v[0], b, sizeof b), 4);
+        CHECK(strcmp(b, "\"\\\\\"") == 0);
+    }
+
     /* Buffer sizes: exactly enough, one short, tiny. */
     v = text_value("WP01", 4);
     CHECK_EQ_INT(st_sk_format_json(&v, b, 7), 6);
@@ -1005,7 +1043,7 @@ static void test_descriptor_matches_codec(void)
     }
     uint8_t n = 0;
     const st_dgram_info_t *tab = st_codec_table(&n);
-    CHECK_EQ_INT(n, 18);
+    CHECK_EQ_INT(n, 20);
     for (uint8_t i = 0; i < n; i++) {
         char key[16], grp[48];
         snprintf(grp, sizeof grp, "\"group\": \"%02X %s\"", tab[i].cmd, tab[i].name);
@@ -1013,7 +1051,14 @@ static void test_descriptor_matches_codec(void)
         const char *m = find_key_line(key);
         CHECK(m != NULL);
         if (m) {
-            CHECK(line_has(m, "\"enum\": [\"off\", \"to_sk\", \"to_bus\", \"both\", \"auto\"]"));
+            /* Types the bridge cannot send offer receive-only modes. 0x30 was
+             * released before this rule and keeps all five so saved settings
+             * stay valid. */
+            if (tab[i].can_encode || tab[i].cmd == 0x30) {
+                CHECK(line_has(m, "\"enum\": [\"off\", \"to_sk\", \"to_bus\", \"both\", \"auto\"]"));
+            } else {
+                CHECK(line_has(m, "\"enum\": [\"off\", \"to_sk\", \"auto\"]"));
+            }
             CHECK(line_has(m, "\"default\": \"auto\""));
             CHECK(line_has(m, grp));
         }
@@ -1066,12 +1111,12 @@ static void test_descriptor_matches_codec(void)
               line_has(k, "\"enum\": [\"off\", \"fallback\", \"replace\"]"));
     }
 
-    /* Key count: 4 general + 2 substitutes + 18 modes + 14 periods + 11 sources. */
+    /* Key count: 4 general + 2 substitutes + 20 modes + 14 periods + 11 sources. */
     int keys = 0;
     for (const char *p = s_json; (p = strstr(p, "{\"name\": \"")) != NULL; p++) {
         keys++;
     }
-    CHECK_EQ_INT(keys, 4 + 2 + 18 + 14 + 11);
+    CHECK_EQ_INT(keys, 4 + 2 + 20 + 14 + 11);
     free(s_json);
 }
 
