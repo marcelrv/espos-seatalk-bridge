@@ -197,6 +197,10 @@ static void on_sk(const espos_sk_update_t *u, void *arg)
         s_st.bad_value++;
         return;
     }
+    if (kind == ST_SK_VAL_NULL && sub->role == ST_SK_ROLE_VARIATION) {
+        s_var_ms = ST_SK_NEVER; /* clearing is always safe: not held to the age check */
+        return;
+    }
     const int64_t now_ms = esp_timer_get_time() / 1000;
     const uint32_t limit_ms = sub->role == ST_SK_ROLE_VARIATION ? ST_SK_VARIATION_MAX_AGE_MS : s_stale_ms;
     if (!st_sk_age_fresh(&s_age[sub - st_sk_subs(NULL)], &s_newest_off, u->source, u->timestamp, now_ms, limit_ms)) {
