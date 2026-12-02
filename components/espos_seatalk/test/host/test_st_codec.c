@@ -463,11 +463,12 @@ static void test_table(void)
     st_decoded_t d;
     uint8_t b[8] = {0x87, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
 
-    CHECK_EQ_INT(n, 20);
+    CHECK_EQ_INT(n, 27);
     for (i = 0; i < n; i++) {
         uint8_t o[18];
         uint8_t len;
         CHECK(st_codec_info(t[i].cmd) == &t[i]);
+        if (t[i].len == 0) CHECK(!t[i].can_encode); /* a variable length is decode only */
         CHECK(t[i].name != NULL && t[i].name[0] != 0);
         CHECK(t[i].can_decode);
         len = st_codec_encode(t[i].cmd, all_get, NULL, o);
@@ -523,7 +524,16 @@ static void test_table(void)
     CHECK_EQ_INT(ST_Q_WAYPOINT_BEARING_MAGNETIC, 18);
     CHECK_EQ_INT(ST_Q_WAYPOINT_DISTANCE, 19);
     CHECK_EQ_INT(ST_Q_WAYPOINT_NAME, 20);
-    CHECK_EQ_INT(ST_Q_COUNT, 21);
+    CHECK_EQ_INT(ST_Q_LATITUDE, 21);
+    CHECK_EQ_INT(ST_Q_LONGITUDE, 22);
+    CHECK_EQ_INT(ST_Q_LATITUDE_RAW, 23);
+    CHECK_EQ_INT(ST_Q_LONGITUDE_RAW, 24);
+    CHECK_EQ_INT(ST_Q_TIME, 25);
+    CHECK_EQ_INT(ST_Q_DATE, 26);
+    CHECK_EQ_INT(ST_Q_SATELLITES, 27);
+    CHECK_EQ_INT(ST_Q_HDOP_RAW, 28);
+    CHECK_EQ_INT(ST_Q_GNSS_QUALITY, 29);
+    CHECK_EQ_INT(ST_Q_COUNT, 30);
     CHECK_EQ_INT(ST_AP_STANDBY, 0);
     CHECK_EQ_INT(ST_AP_AUTO, 1);
     CHECK_EQ_INT(ST_AP_WIND, 2);
@@ -540,6 +550,15 @@ static void test_table(void)
     CHECK(strcmp(st_quantity_name(ST_Q_WAYPOINT_BEARING_MAGNETIC), "waypoint_bearing_magnetic") == 0);
     CHECK(strcmp(st_quantity_name(ST_Q_WAYPOINT_DISTANCE), "waypoint_distance") == 0);
     CHECK(strcmp(st_quantity_name(ST_Q_WAYPOINT_NAME), "waypoint_name") == 0);
+    CHECK(strcmp(st_quantity_name(ST_Q_LATITUDE), "latitude") == 0);
+    CHECK(strcmp(st_quantity_name(ST_Q_LONGITUDE), "longitude") == 0);
+    CHECK(strcmp(st_quantity_name(ST_Q_LATITUDE_RAW), "latitude_raw") == 0);
+    CHECK(strcmp(st_quantity_name(ST_Q_LONGITUDE_RAW), "longitude_raw") == 0);
+    CHECK(strcmp(st_quantity_name(ST_Q_TIME), "time") == 0);
+    CHECK(strcmp(st_quantity_name(ST_Q_DATE), "date") == 0);
+    CHECK(strcmp(st_quantity_name(ST_Q_SATELLITES), "satellites") == 0);
+    CHECK(strcmp(st_quantity_name(ST_Q_HDOP_RAW), "hdop_raw") == 0);
+    CHECK(strcmp(st_quantity_name(ST_Q_GNSS_QUALITY), "gnss_quality") == 0);
     CHECK(strcmp(st_quantity_name(ST_Q_COUNT), "?") == 0);
     CHECK(strcmp(st_quantity_name((st_quantity_t)99), "?") == 0);
 }
@@ -551,6 +570,14 @@ static uint8_t sample_dgram(uint8_t cmd, uint8_t *o)
     static const uint8_t var[] = {0x99, 0x00, 0x01};
     static const uint8_t wpn[] = {0x85, 0x56, 0x10, 0x8A, 0x01, 0x20, 0x77, 0x00, 0x88}; /* F = 7 */
     static const uint8_t wpname[] = {0x82, 0xA5, 0x40, 0xBF, 0x92, 0x6D, 0x24, 0xDB};
+    /* 52.508333 N, 4.886667 E; 12:34:56; 2 Dec 2026; 7 satellites; A5 57 with all three parts */
+    static const uint8_t lat[] = {0x50, 0x02, 0x34, 0xEA, 0x0B};
+    static const uint8_t lon[] = {0x51, 0x02, 0x04, 0xC8, 0x94};
+    static const uint8_t tim[] = {0x54, 0x81, 0x8B, 0x0C};
+    static const uint8_t dat[] = {0x56, 0xC1, 0x02, 0x1A};
+    static const uint8_t gps[] = {0x57, 0x70, 0x94};
+    static const uint8_t raw[] = {0x58, 0x25, 0x34, 0x77, 0x24, 0x04, 0xCF, 0xD0};
+    static const uint8_t fix[] = {0xA5, 0x57, 0x72, 0x97, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
     static const uint8_t ap[] = {0x00, 0x36, 0x10, 0x20, 0x02, 0x00, 0x03, 0x00, 0x00};
     if (cmd == 0x30) {
         memcpy(o, lamp, sizeof lamp);
@@ -559,6 +586,34 @@ static uint8_t sample_dgram(uint8_t cmd, uint8_t *o)
     if (cmd == 0x99) {
         memcpy(o, var, sizeof var);
         return sizeof var;
+    }
+    if (cmd == 0x50) {
+        memcpy(o, lat, sizeof lat);
+        return sizeof lat;
+    }
+    if (cmd == 0x51) {
+        memcpy(o, lon, sizeof lon);
+        return sizeof lon;
+    }
+    if (cmd == 0x54) {
+        memcpy(o, tim, sizeof tim);
+        return sizeof tim;
+    }
+    if (cmd == 0x56) {
+        memcpy(o, dat, sizeof dat);
+        return sizeof dat;
+    }
+    if (cmd == 0x57) {
+        memcpy(o, gps, sizeof gps);
+        return sizeof gps;
+    }
+    if (cmd == 0x58) {
+        memcpy(o, raw, sizeof raw);
+        return sizeof raw;
+    }
+    if (cmd == 0xA5) {
+        memcpy(o, fix, sizeof fix);
+        return sizeof fix;
     }
     if (cmd == 0x85) {
         memcpy(o, wpn, sizeof wpn);
@@ -597,7 +652,9 @@ static void test_result_shape(void)
         for (k = 0; k < d.n; k++) {
             bool listed = false;
             CHECK_EQ_INT(d.v[k].kind, d.v[k].q == ST_Q_AUTOPILOT_STATE ? ST_V_CODE
-                                                                  : d.v[k].q == ST_Q_WAYPOINT_NAME ? ST_V_TEXT : ST_V_NUMBER);
+                                      : d.v[k].q == ST_Q_WAYPOINT_NAME ? ST_V_TEXT
+                                      : d.v[k].q == ST_Q_TIME          ? ST_V_TIME
+                                      : d.v[k].q == ST_Q_DATE          ? ST_V_DATE : ST_V_NUMBER);
             for (m = 0; m < ST_DGRAM_MAX_Q; m++) listed = listed || t[i].q[m] == d.v[k].q;
             CHECK(listed);
         }
@@ -607,6 +664,9 @@ static void test_result_shape(void)
         }
         if (t[i].cmd == 0x85) CHECK_EQ_INT(d.n, 3);
         if (t[i].cmd == 0x82) CHECK_EQ_INT(d.n, 1);
+        if (t[i].cmd == 0x58 || t[i].cmd == 0x57) CHECK_EQ_INT(d.n, 2);
+        if (t[i].cmd == 0xA5) CHECK_EQ_INT(d.n, 3);
+        if (t[i].cmd == 0x50 || t[i].cmd == 0x51 || t[i].cmd == 0x54 || t[i].cmd == 0x56) CHECK_EQ_INT(d.n, 1);
         for (; k < ST_DEC_MAX_VALUES; k++) {
             CHECK_EQ_INT(d.v[k].q, ST_Q_NONE);
             CHECK_EQ_INT(d.v[k].kind, ST_V_NUMBER);
@@ -1285,6 +1345,610 @@ static void test_waypoint_name(void)
     CHECK(d.v[0].text[0] == '1' && d.v[0].text[1] == '\0');
 }
 
+/* ---- 7e. GPS: position (50, 51, 58), time (54), date (56), fix (57, A5) --- */
+
+/* One number of quantity q, nothing else, no flags; the sign of zero counts. */
+static void expect_num(const uint8_t *b, size_t len, st_quantity_t q, double want, int line)
+{
+    st_decoded_t d;
+    st_dec_status_t r = dec(b, len, &d);
+    if (r != ST_DEC_OK || d.n != 1 || d.flags != 0 || d.v[0].q != q || d.v[0].kind != ST_V_NUMBER ||
+        !(fabs(d.v[0].value - want) <= 1e-9) || signbit(d.v[0].value) != signbit(want)) {
+        printf("%s:%d: number check failed for %02X, wanted %.9f (got n=%u flags=0x%X value %.9f)\n", __FILE__, line,
+               b[0], want, (unsigned)d.n, (unsigned)d.flags, d.n ? d.v[0].value : 0.0);
+        g_failures++;
+    }
+}
+
+/* Status ok, no values, only ST_DF_INVALID. */
+static void expect_invalid(const uint8_t *b, size_t len, int line)
+{
+    st_decoded_t d;
+    memset(&d, 0xFF, sizeof d);
+    if (dec(b, len, &d) != ST_DEC_OK || d.n != 0 || d.flags != ST_DF_INVALID) {
+        printf("%s:%d: %02X was not rejected (n=%u flags=0x%X)\n", __FILE__, line, b[0], (unsigned)d.n,
+               (unsigned)d.flags);
+        g_failures++;
+    }
+}
+
+#define EXPECT_NUM(b, q, want) expect_num((b), sizeof(b), (q), (want), __LINE__)
+#define EXPECT_INVALID(b) expect_invalid((b), sizeof(b), __LINE__)
+
+static void test_gps_coordinates(void)
+{
+    st_decoded_t d;
+    uint8_t scratch[18];
+    unsigned cmd, deg, bit, mi, z;
+
+    /* Table rows */
+    {
+        static const struct {
+            uint8_t cmd, len;
+            const char *name;
+            st_quantity_t q0, q1;
+        } rows[] = {
+            {0x50, 5, "latitude", ST_Q_LATITUDE, ST_Q_NONE},
+            {0x51, 5, "longitude", ST_Q_LONGITUDE, ST_Q_NONE},
+            {0x58, 8, "position_raw", ST_Q_LATITUDE_RAW, ST_Q_LONGITUDE_RAW},
+        };
+        size_t r;
+        for (r = 0; r < ARRAY_LEN(rows); r++) {
+            const st_dgram_info_t *info = st_codec_info(rows[r].cmd);
+            CHECK(info != NULL);
+            if (!info) continue;
+            CHECK_EQ_INT(info->len, rows[r].len);
+            CHECK(strcmp(info->name, rows[r].name) == 0);
+            CHECK(info->can_decode && !info->can_encode);
+            CHECK_EQ_INT(info->default_period_ms, 0);
+            CHECK_EQ_INT(info->q[0], rows[r].q0);
+            CHECK_EQ_INT(info->q[1], rows[r].q1);
+            CHECK_EQ_INT(info->q[2], ST_Q_NONE);
+            CHECK_EQ_INT(st_codec_encode(rows[r].cmd, all_get, NULL, scratch), 0);
+        }
+    }
+
+    /* 50: 52 deg 30.50 min = 52 + 30.5/60 = 52.508333; 3050 = 0x0BEA, little-endian EA 0B;
+     * the South bit makes it 0x8BEA = EA 8B. */
+    {
+        static const uint8_t n1[] = {0x50, 0x02, 0x34, 0xEA, 0x0B};
+        static const uint8_t s1[] = {0x50, 0x02, 0x34, 0xEA, 0x8B};
+        static const uint8_t hi[] = {0x50, 0xF2, 0x34, 0xEA, 0x0B}; /* attribute nibble ignored */
+        static const uint8_t lo[] = {0x50, 0x00, 0x34, 0xEA, 0x0B}; /* length nibble ignored */
+        EXPECT_NUM(n1, ST_Q_LATITUDE, 52.0 + 30.5 / 60.0);
+        EXPECT_NUM(s1, ST_Q_LATITUDE, -(52.0 + 30.5 / 60.0));
+        EXPECT_NUM(hi, ST_Q_LATITUDE, 52.0 + 30.5 / 60.0);
+        EXPECT_NUM(lo, ST_Q_LATITUDE, 52.0 + 30.5 / 60.0);
+    }
+    /* 51: 4 deg 53.20 min = 4.886667; 5320 = 0x14C8 = C8 14; East = bit 15 = C8 94 */
+    {
+        static const uint8_t e1[] = {0x51, 0x02, 0x04, 0xC8, 0x94};
+        static const uint8_t w1[] = {0x51, 0x02, 0x04, 0xC8, 0x14};
+        EXPECT_NUM(e1, ST_Q_LONGITUDE, 4.0 + 53.2 / 60.0);
+        EXPECT_NUM(w1, ST_Q_LONGITUDE, -(4.0 + 53.2 / 60.0));
+    }
+    /* Zero is +0 with either sign bit; 59.99 minutes is the largest valid minute value */
+    {
+        static const uint8_t z0n[] = {0x50, 0x02, 0x00, 0x00, 0x00};
+        static const uint8_t z0s[] = {0x50, 0x02, 0x00, 0x00, 0x80};
+        static const uint8_t z0e[] = {0x51, 0x02, 0x00, 0x00, 0x80};
+        static const uint8_t z0w[] = {0x51, 0x02, 0x00, 0x00, 0x00};
+        static const uint8_t m5999[] = {0x50, 0x02, 0x59, 0x6F, 0x17}; /* 89 deg (0x59) 59.99 min: 5999 = 0x176F */
+        static const uint8_t m6000[] = {0x50, 0x02, 0x10, 0x70, 0x17}; /* 60.00 minutes: 6000 = 0x1770 */
+        static const uint8_t mmax[] = {0x51, 0x02, 0x10, 0xFF, 0xFF};  /* 327.67 minutes, East */
+        EXPECT_NUM(z0n, ST_Q_LATITUDE, 0.0);
+        EXPECT_NUM(z0s, ST_Q_LATITUDE, 0.0);
+        EXPECT_NUM(z0e, ST_Q_LONGITUDE, 0.0);
+        EXPECT_NUM(z0w, ST_Q_LONGITUDE, 0.0);
+        EXPECT_NUM(m5999, ST_Q_LATITUDE, 89.0 + 59.99 / 60.0);
+        EXPECT_INVALID(m6000);
+        EXPECT_INVALID(mmax);
+    }
+    /* 90 and 180 exactly are valid, a hundredth of a minute more is not;
+     * 0x5A = 90, 0xB4 = 180, 0xB3 = 179 */
+    {
+        static const uint8_t n90[] = {0x50, 0x02, 0x5A, 0x00, 0x00};
+        static const uint8_t s90[] = {0x50, 0x02, 0x5A, 0x00, 0x80};
+        static const uint8_t n90b[] = {0x50, 0x02, 0x5A, 0x01, 0x00};
+        static const uint8_t s90b[] = {0x50, 0x02, 0x5A, 0x01, 0x80};
+        static const uint8_t n91[] = {0x50, 0x02, 0x5B, 0x00, 0x00};
+        static const uint8_t e180[] = {0x51, 0x02, 0xB4, 0x00, 0x80};
+        static const uint8_t w180[] = {0x51, 0x02, 0xB4, 0x00, 0x00};
+        static const uint8_t e180b[] = {0x51, 0x02, 0xB4, 0x01, 0x80};
+        static const uint8_t w180b[] = {0x51, 0x02, 0xB4, 0x01, 0x00};
+        static const uint8_t e179[] = {0x51, 0x02, 0xB3, 0x6F, 0x97}; /* 179 deg 59.99 East: 0x176F | 0x8000 */
+        static const uint8_t e255[] = {0x51, 0x02, 0xFF, 0x00, 0x80};
+        EXPECT_NUM(n90, ST_Q_LATITUDE, 90.0);
+        EXPECT_NUM(s90, ST_Q_LATITUDE, -90.0);
+        EXPECT_INVALID(n90b);
+        EXPECT_INVALID(s90b);
+        EXPECT_INVALID(n91);
+        EXPECT_NUM(e180, ST_Q_LONGITUDE, 180.0);
+        EXPECT_NUM(w180, ST_Q_LONGITUDE, -180.0);
+        EXPECT_INVALID(e180b);
+        EXPECT_INVALID(w180b);
+        EXPECT_NUM(e179, ST_Q_LONGITUDE, 179.0 + 59.99 / 60.0);
+        EXPECT_INVALID(e255);
+    }
+    /* Wrong lengths */
+    {
+        static const uint8_t b[] = {0x50, 0x02, 0x34, 0xEA, 0x0B, 0x00};
+        CHECK_EQ_INT(dec(b, 4, &d), ST_DEC_BAD_LENGTH);
+        CHECK_EQ_INT(dec(b, 6, &d), ST_DEC_BAD_LENGTH);
+        CHECK_EQ_INT(dec(b, 1, &d), ST_DEC_BAD_LENGTH);
+        CHECK_EQ_INT(dec(b, 3, &d), ST_DEC_BAD_LENGTH);
+    }
+    /* Every degree value with the boundary minutes and both sign bits against
+     * the rule written out separately. */
+    for (cmd = 0x50; cmd <= 0x51; cmd++) {
+        static const unsigned mins[] = {0, 1, 5999, 6000, 6001, 0x7FFF};
+        const unsigned max_deg = cmd == 0x50 ? 90 : 180;
+        for (deg = 0; deg < 256; deg++) {
+            for (mi = 0; mi < ARRAY_LEN(mins); mi++) {
+                for (bit = 0; bit < 2; bit++) {
+                    uint8_t b[5];
+                    const unsigned y = mins[mi] | (bit ? 0x8000u : 0);
+                    const bool ok = mins[mi] < 6000 && (deg < max_deg || (deg == max_deg && mins[mi] == 0));
+                    const double mag = (double)deg + (double)mins[mi] / 100.0 / 60.0;
+                    /* 50: bit = South (negative); 51: bit = East (positive) */
+                    const bool neg = cmd == 0x50 ? bit != 0 : bit == 0;
+                    b[0] = (uint8_t)cmd;
+                    b[1] = 0x02;
+                    b[2] = (uint8_t)deg;
+                    b[3] = (uint8_t)(y & 0xFF);
+                    b[4] = (uint8_t)(y >> 8);
+                    if (ok) {
+                        expect_num(b, 5, cmd == 0x50 ? ST_Q_LATITUDE : ST_Q_LONGITUDE,
+                                   (neg && mag != 0.0) ? -mag : mag, __LINE__);
+                    } else {
+                        expect_invalid(b, 5, __LINE__);
+                    }
+                }
+            }
+        }
+    }
+
+    /* 58: 52 deg 30.500 min and 4 deg 53.200 min.
+     * 30500 = 0x7724 (XX YY = 77 24); 53200 = 0xCFD0 (QQ RR = CF D0). Z & 1 = South, Z & 2 = East. */
+    {
+        static const uint8_t base[] = {0x58, 0x05, 0x34, 0x77, 0x24, 0x04, 0xCF, 0xD0};
+        const double la = 52.0 + 30.5 / 60.0, lo = 4.0 + 53.2 / 60.0;
+        const double want[4][2] = {{la, -lo}, {-la, -lo}, {la, lo}, {-la, lo}};
+        uint8_t b[8];
+        memcpy(b, base, sizeof b);
+        for (z = 0; z < 4; z++) {
+            b[1] = (uint8_t)((z << 4) | 0x05);
+            CHECK_EQ_INT(dec(b, 8, &d), ST_DEC_OK);
+            CHECK_EQ_INT(d.n, 2);
+            CHECK_EQ_INT(d.flags, 0);
+            CHECK_EQ_INT(d.v[0].q, ST_Q_LATITUDE_RAW);
+            CHECK_EQ_INT(d.v[1].q, ST_Q_LONGITUDE_RAW);
+            CHECK_EQ_INT(d.v[0].kind, ST_V_NUMBER);
+            CHECK_EQ_INT(d.v[1].kind, ST_V_NUMBER);
+            CHECK_NEAR(d.v[0].value, want[z][0], 1e-9);
+            CHECK_NEAR(d.v[1].value, want[z][1], 1e-9);
+        }
+        /* the length nibble does not matter, nor do the Z bits above 2: Z = 0xC is North, West */
+        b[1] = 0xC0;
+        CHECK_EQ_INT(dec(b, 8, &d), ST_DEC_OK);
+        CHECK_NEAR(d.v[0].value, la, 1e-9);
+        CHECK_NEAR(d.v[1].value, -lo, 1e-9);
+        b[1] = 0xEA; /* Z = 0xE: East, North */
+        CHECK_EQ_INT(dec(b, 8, &d), ST_DEC_OK);
+        CHECK_NEAR(d.v[0].value, la, 1e-9);
+        CHECK_NEAR(d.v[1].value, lo, 1e-9);
+        /* wrong lengths */
+        CHECK_EQ_INT(dec(b, 7, &d), ST_DEC_BAD_LENGTH);
+        CHECK_EQ_INT(dec(b, 9, &d), ST_DEC_BAD_LENGTH);
+        CHECK_EQ_INT(dec(b, 5, &d), ST_DEC_BAD_LENGTH);
+        CHECK_EQ_INT(dec(b, 1, &d), ST_DEC_BAD_LENGTH);
+    }
+    /* 58 boundaries: 59.999 minutes (59999 = 0xEA5F) is valid, 60.000 (0xEA60) is not;
+     * 90 and 180 exactly are valid (0x5A, 0xB4), one thousandth of a minute more is not;
+     * zero is +0 whatever the sign */
+    {
+        static const uint8_t ok59[] = {0x58, 0x25, 0x00, 0xEA, 0x5F, 0x00, 0xEA, 0x5F};
+        static const uint8_t bad60a[] = {0x58, 0x25, 0x00, 0xEA, 0x60, 0x00, 0x00, 0x00};
+        static const uint8_t bad60o[] = {0x58, 0x25, 0x00, 0x00, 0x00, 0x00, 0xEA, 0x60};
+        static const uint8_t max90[] = {0x58, 0x15, 0x5A, 0x00, 0x00, 0xB4, 0x00, 0x00};  /* S, W */
+        static const uint8_t max90e[] = {0x58, 0x35, 0x5A, 0x00, 0x00, 0xB4, 0x00, 0x00}; /* S, E */
+        static const uint8_t bad90[] = {0x58, 0x05, 0x5A, 0x00, 0x01, 0x00, 0x00, 0x00};
+        static const uint8_t bad180[] = {0x58, 0x25, 0x00, 0x00, 0x00, 0xB4, 0x00, 0x01};
+        static const uint8_t bad91[] = {0x58, 0x05, 0x5B, 0x00, 0x00, 0x00, 0x00, 0x00};
+        static const uint8_t bad181[] = {0x58, 0x25, 0x00, 0x00, 0x00, 0xB5, 0x00, 0x00};
+        static const uint8_t huge[] = {0x58, 0x25, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00};
+        static const uint8_t zero[] = {0x58, 0x15, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}; /* S, W: both -0 candidates */
+        CHECK_EQ_INT(dec(ok59, 8, &d), ST_DEC_OK);
+        CHECK_EQ_INT(d.n, 2);
+        CHECK_NEAR(d.v[0].value, 59.999 / 60.0, 1e-12);
+        CHECK_NEAR(d.v[1].value, 59.999 / 60.0, 1e-12);
+        EXPECT_INVALID(bad60a);
+        EXPECT_INVALID(bad60o);
+        EXPECT_INVALID(bad90);
+        EXPECT_INVALID(bad180);
+        EXPECT_INVALID(bad91);
+        EXPECT_INVALID(bad181);
+        EXPECT_INVALID(huge);
+        CHECK_EQ_INT(dec(max90, 8, &d), ST_DEC_OK);
+        CHECK_NEAR(d.v[0].value, -90.0, 0);
+        CHECK_NEAR(d.v[1].value, -180.0, 0);
+        CHECK_EQ_INT(dec(max90e, 8, &d), ST_DEC_OK);
+        CHECK_NEAR(d.v[0].value, -90.0, 0);
+        CHECK_NEAR(d.v[1].value, 180.0, 0);
+        CHECK_EQ_INT(dec(zero, 8, &d), ST_DEC_OK);
+        CHECK_EQ_INT(d.n, 2);
+        CHECK(d.v[0].value == 0.0 && !signbit(d.v[0].value));
+        CHECK(d.v[1].value == 0.0 && !signbit(d.v[1].value));
+    }
+    /* 58 sweep: one invalid half rejects both; degrees and minutes against the rule */
+    for (z = 0; z < 4; z++) {
+        static const unsigned mins[] = {0, 1, 59999, 60000, 65535};
+        unsigned half;
+        for (half = 0; half < 2; half++) {
+            const unsigned max_deg = half ? 180 : 90;
+            for (deg = 0; deg < 256; deg++) {
+                for (mi = 0; mi < ARRAY_LEN(mins); mi++) {
+                    uint8_t b[8] = {0x58, 0x05, 0x34, 0x77, 0x24, 0x04, 0xCF, 0xD0}; /* valid: 52 30.5, 4 53.2 */
+                    const bool ok = mins[mi] < 60000 && (deg < max_deg || (deg == max_deg && mins[mi] == 0));
+                    const double mag = (double)deg + (double)mins[mi] / 1000.0 / 60.0;
+                    const unsigned o = half ? 5 : 2;
+                    b[1] = (uint8_t)((z << 4) | 0x05);
+                    b[o] = (uint8_t)deg;
+                    b[o + 1] = (uint8_t)(mins[mi] >> 8);
+                    b[o + 2] = (uint8_t)(mins[mi] & 0xFF);
+                    memset(&d, 0xFF, sizeof d);
+                    if (!ok) {
+                        expect_invalid(b, 8, __LINE__);
+                        continue;
+                    }
+                    CHECK_EQ_INT(dec(b, 8, &d), ST_DEC_OK);
+                    CHECK_EQ_INT(d.n, 2);
+                    CHECK_EQ_INT(d.flags, 0);
+                    if (d.n == 2) {
+                        const bool neg = half ? (z & 2) == 0 : (z & 1) != 0;
+                        CHECK_NEAR(d.v[half].value, (neg && mag != 0.0) ? -mag : mag, 1e-9);
+                        CHECK(!(d.v[half].value == 0.0 && signbit(d.v[half].value)));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* 54 T1 RS HH built from the fields: second = ((S << 4) | T) & 0x3F, so T is
+ * the low 4 bits of the second and S & 3 its high 2 bits; minute = RS >> 2. */
+static void mk54(unsigned h, unsigned m, unsigned s, uint8_t *b)
+{
+    b[0] = 0x54;
+    b[1] = (uint8_t)(((s & 0xF) << 4) | 0x1);
+    b[2] = (uint8_t)(((m & 0x3F) << 2) | ((s >> 4) & 3));
+    b[3] = (uint8_t)h;
+}
+
+static void check_time(const uint8_t *b, unsigned h, unsigned m, unsigned s, int line)
+{
+    st_decoded_t d;
+    if (dec(b, 4, &d) != ST_DEC_OK || d.n != 1 || d.flags != 0 || d.v[0].q != ST_Q_TIME ||
+        d.v[0].kind != ST_V_TIME || d.v[0].time.hour != h || d.v[0].time.min != m || d.v[0].time.sec != s) {
+        printf("%s:%d: time check failed, wanted %02u:%02u:%02u\n", __FILE__, line, h, m, s);
+        g_failures++;
+    }
+}
+
+static void check_date(const uint8_t *b, unsigned y, unsigned mo, unsigned da, int line)
+{
+    st_decoded_t d;
+    if (dec(b, 4, &d) != ST_DEC_OK || d.n != 1 || d.flags != 0 || d.v[0].q != ST_Q_DATE ||
+        d.v[0].kind != ST_V_DATE || d.v[0].date.year != y || d.v[0].date.month != mo || d.v[0].date.day != da) {
+        printf("%s:%d: date check failed, wanted %04u-%02u-%02u\n", __FILE__, line, y, mo, da);
+        g_failures++;
+    }
+}
+
+static void test_gps_time_date(void)
+{
+    st_decoded_t d;
+    unsigned h, m, s, mo, da, c;
+
+    {
+        const st_dgram_info_t *t = st_codec_info(0x54), *dt = st_codec_info(0x56);
+        CHECK(t != NULL && dt != NULL);
+        if (t && dt) {
+            CHECK_EQ_INT(t->len, 4);
+            CHECK_EQ_INT(dt->len, 4);
+            CHECK(strcmp(t->name, "gps_time") == 0);
+            CHECK(strcmp(dt->name, "gps_date") == 0);
+            CHECK(t->can_decode && !t->can_encode && dt->can_decode && !dt->can_encode);
+            CHECK_EQ_INT(t->default_period_ms, 0);
+            CHECK_EQ_INT(dt->default_period_ms, 0);
+            CHECK_EQ_INT(t->q[0], ST_Q_TIME);
+            CHECK_EQ_INT(t->q[1], ST_Q_NONE);
+            CHECK_EQ_INT(dt->q[0], ST_Q_DATE);
+            CHECK_EQ_INT(dt->q[1], ST_Q_NONE);
+        }
+    }
+
+    /* 12:34:56 -> hour HH = 0x0C; minute 34 << 2 = 0x88; second 56 = 0x38: its low 4 bits 8
+     * are T (high nibble of byte 1: 0x81) and its high 2 bits 3 are the low 2 bits of RS: 0x8B. */
+    {
+        static const uint8_t t1[] = {0x54, 0x81, 0x8B, 0x0C};
+        static const uint8_t t0[] = {0x54, 0x01, 0x00, 0x00}; /* 00:00:00 */
+        /* 23:59:59: HH = 0x17; minute 59 << 2 = 0xEC; second 59 = 0x3B: T = 0xB, 2 bits = 3 -> RS = 0xEF */
+        static const uint8_t tmax[] = {0x54, 0xB1, 0xEF, 0x17};
+        static const uint8_t tlen[] = {0x54, 0x8F, 0x8B, 0x0C}; /* low nibble of byte 1 ignored */
+        check_time(t1, 12, 34, 56, __LINE__);
+        check_time(t0, 0, 0, 0, __LINE__);
+        check_time(tmax, 23, 59, 59, __LINE__);
+        check_time(tlen, 12, 34, 56, __LINE__);
+    }
+    /* Out of range: hour 24, minute 60 (0xF0 = 60 << 2), minute 63, second 60 (0x3C: T = 0xC, high 2 bits 3),
+     * second 63, hour 0xFF; and 23:34:59 (second 0x3B) is still valid */
+    {
+        static const uint8_t h24[] = {0x54, 0x01, 0x00, 0x18};
+        static const uint8_t m60[] = {0x54, 0x01, 0xF0, 0x0C};
+        static const uint8_t m63[] = {0x54, 0x01, 0xFC, 0x0C};
+        static const uint8_t s60[] = {0x54, 0xC1, 0x8B, 0x0C};
+        static const uint8_t s63[] = {0x54, 0xF1, 0x8B, 0x0C};
+        static const uint8_t hff[] = {0x54, 0x01, 0x00, 0xFF};
+        static const uint8_t h23s59[] = {0x54, 0xB1, 0x8B, 0x17};
+        EXPECT_INVALID(h24);
+        EXPECT_INVALID(m60);
+        EXPECT_INVALID(m63);
+        EXPECT_INVALID(s60);
+        EXPECT_INVALID(s63);
+        EXPECT_INVALID(hff);
+        check_time(h23s59, 23, 34, 59, __LINE__);
+    }
+    /* All hours, minutes and seconds the layout can hold */
+    for (h = 0; h < 256; h++) {
+        for (m = 0; m < 64; m++) {
+            for (s = 0; s < 64; s++) {
+                uint8_t b[4];
+                mk54(h, m, s, b);
+                if (h <= 23 && m <= 59 && s <= 59) {
+                    check_time(b, h, m, s, __LINE__);
+                } else {
+                    expect_invalid(b, 4, __LINE__);
+                }
+            }
+        }
+    }
+    {
+        static const uint8_t b[] = {0x54, 0x81, 0x8B, 0x0C, 0x00};
+        CHECK_EQ_INT(dec(b, 3, &d), ST_DEC_BAD_LENGTH);
+        CHECK_EQ_INT(dec(b, 5, &d), ST_DEC_BAD_LENGTH);
+        CHECK_EQ_INT(dec(b, 1, &d), ST_DEC_BAD_LENGTH);
+    }
+
+    /* 56: 2 December 2026 -> M = 12 = 0xC (byte 1 = 0xC1), day 2, year 26 = 0x1A */
+    {
+        static const uint8_t d1[] = {0x56, 0xCF, 0x02, 0x1A}; /* low nibble of byte 1 ignored */
+        static const uint8_t d2[] = {0x56, 0x11, 0x1F, 0x63}; /* 31 January 2099 (YY = 99 = 0x63) */
+        static const uint8_t leap[] = {0x56, 0x21, 0x1D, 0x18};   /* 29 February 2024 */
+        static const uint8_t noleap[] = {0x56, 0x21, 0x1D, 0x17}; /* 29 February 2023 */
+        static const uint8_t y2000[] = {0x56, 0x21, 0x1D, 0x00};  /* 29 February 2000: leap */
+        static const uint8_t y2100[] = {0x56, 0x21, 0x1D, 0x64};  /* 29 February 2100: not leap */
+        static const uint8_t y2200[] = {0x56, 0x21, 0x1D, 0xC8};  /* 29 February 2200: not leap */
+        static const uint8_t feb28[] = {0x56, 0x21, 0x1C, 0x17};
+        static const uint8_t feb30[] = {0x56, 0x21, 0x1E, 0x18};
+        check_date(d1, 2026, 12, 2, __LINE__);
+        check_date(d2, 2099, 1, 31, __LINE__);
+        check_date(leap, 2024, 2, 29, __LINE__);
+        EXPECT_INVALID(noleap);
+        check_date(y2000, 2000, 2, 29, __LINE__);
+        EXPECT_INVALID(y2100);
+        EXPECT_INVALID(y2200);
+        check_date(feb28, 2023, 2, 28, __LINE__);
+        EXPECT_INVALID(feb30);
+    }
+    /* Every month 0..15 and every day 0..255 in a leap year, a common year, a
+     * century that is not a leap year, one that is, and 2200, against a
+     * separate calendar. */
+    for (c = 0; c < 5; c++) {
+        static const unsigned yy[] = {24, 23, 100, 0, 200};
+        static const unsigned dim[13] = {0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+        const unsigned year = 2000 + yy[c];
+        const bool leap = (year % 400 == 0) || (year % 4 == 0 && year % 100 != 0);
+        for (mo = 0; mo < 16; mo++) {
+            for (da = 0; da < 256; da++) {
+                uint8_t b[4];
+                const unsigned max = (mo >= 1 && mo <= 12) ? dim[mo] + ((mo == 2 && leap) ? 1u : 0u) : 0u;
+                b[0] = 0x56;
+                b[1] = (uint8_t)((mo << 4) | 0x01);
+                b[2] = (uint8_t)da;
+                b[3] = (uint8_t)yy[c];
+                if (da >= 1 && da <= max) {
+                    check_date(b, year, mo, da, __LINE__);
+                } else {
+                    expect_invalid(b, 4, __LINE__);
+                }
+            }
+        }
+    }
+    {
+        static const uint8_t b[] = {0x56, 0xC1, 0x02, 0x1A, 0x00};
+        CHECK_EQ_INT(dec(b, 3, &d), ST_DEC_BAD_LENGTH);
+        CHECK_EQ_INT(dec(b, 5, &d), ST_DEC_BAD_LENGTH);
+        CHECK_EQ_INT(dec(b, 1, &d), ST_DEC_BAD_LENGTH);
+    }
+}
+
+static void test_gps_fix(void)
+{
+    st_decoded_t d;
+    unsigned qq, hh;
+
+    {
+        const st_dgram_info_t *i57 = st_codec_info(0x57), *ia5 = st_codec_info(0xA5);
+        CHECK(i57 != NULL && ia5 != NULL);
+        if (i57 && ia5) {
+            CHECK_EQ_INT(i57->len, 3);
+            CHECK_EQ_INT(ia5->len, 0); /* the decoder checks it */
+            CHECK(strcmp(i57->name, "gps_info") == 0);
+            CHECK(strcmp(ia5->name, "gps_fix") == 0);
+            CHECK(i57->can_decode && !i57->can_encode && ia5->can_decode && !ia5->can_encode);
+            CHECK_EQ_INT(i57->default_period_ms, 0);
+            CHECK_EQ_INT(ia5->default_period_ms, 0);
+            CHECK_EQ_INT(i57->q[0], ST_Q_SATELLITES);
+            CHECK_EQ_INT(i57->q[1], ST_Q_HDOP_RAW);
+            CHECK_EQ_INT(i57->q[2], ST_Q_NONE);
+            CHECK_EQ_INT(ia5->q[0], ST_Q_SATELLITES);
+            CHECK_EQ_INT(ia5->q[1], ST_Q_GNSS_QUALITY);
+            CHECK_EQ_INT(ia5->q[2], ST_Q_HDOP_RAW);
+            CHECK_EQ_INT(ia5->q[3], ST_Q_NONE);
+        }
+    }
+
+    /* 57 S0 DD: 7 satellites, DD = 0x94 = 148 raw */
+    {
+        static const uint8_t g[] = {0x57, 0x70, 0x94};
+        static const uint8_t g0[] = {0x57, 0x00, 0x00};
+        static const uint8_t g15[] = {0x57, 0xFF, 0xFF}; /* the low nibble is ignored */
+        static const uint8_t g1[] = {0x57, 0x10, 0x94};
+        CHECK_EQ_INT(dec(g, 3, &d), ST_DEC_OK);
+        CHECK_EQ_INT(d.n, 2);
+        CHECK_EQ_INT(d.flags, 0);
+        CHECK_EQ_INT(d.v[0].q, ST_Q_SATELLITES);
+        CHECK_EQ_INT(d.v[1].q, ST_Q_HDOP_RAW);
+        CHECK_EQ_INT(d.v[0].kind, ST_V_NUMBER);
+        CHECK_EQ_INT(d.v[1].kind, ST_V_NUMBER);
+        CHECK_NEAR(d.v[0].value, 7.0, 0);
+        CHECK_NEAR(d.v[1].value, 148.0, 0);
+        CHECK_EQ_INT(dec(g0, 3, &d), ST_DEC_OK);
+        CHECK_EQ_INT(d.n, 2);
+        CHECK_NEAR(d.v[0].value, 0.0, 0);
+        CHECK_NEAR(d.v[1].value, 0.0, 0);
+        CHECK_EQ_INT(dec(g15, 3, &d), ST_DEC_OK);
+        CHECK_NEAR(d.v[0].value, 15.0, 0);
+        CHECK_NEAR(d.v[1].value, 255.0, 0);
+        CHECK_EQ_INT(dec(g1, 3, &d), ST_DEC_OK);
+        CHECK_NEAR(d.v[0].value, 1.0, 0);
+        CHECK_NEAR(d.v[1].value, 148.0, 0);
+        CHECK_EQ_INT(dec(g, 2, &d), ST_DEC_BAD_LENGTH);
+        CHECK_EQ_INT(dec(g, 4, &d), ST_DEC_BAD_LENGTH);
+        CHECK_EQ_INT(dec(g, 1, &d), ST_DEC_BAD_LENGTH);
+    }
+
+    /* A5 57 QQ HH ?? AA GG ZZ YY DD. QQ = 0x72: satellites bits 0x60 / 16 = 6, quality valid (0x10), quality 2;
+     * HH = 0x97: HDOP valid (0x80), HDOP bits 0x14 = 20, satellites valid (0x02), satellites + (HH & 1) = 7. */
+    {
+        static const uint8_t f[] = {0xA5, 0x57, 0x72, 0x97, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66};
+        CHECK_EQ_INT(dec(f, 10, &d), ST_DEC_OK);
+        CHECK_EQ_INT(d.n, 3);
+        CHECK_EQ_INT(d.flags, 0);
+        CHECK_EQ_INT(d.v[0].q, ST_Q_SATELLITES);
+        CHECK_EQ_INT(d.v[1].q, ST_Q_GNSS_QUALITY);
+        CHECK_EQ_INT(d.v[2].q, ST_Q_HDOP_RAW);
+        CHECK_EQ_INT(d.v[0].kind, ST_V_NUMBER);
+        CHECK_NEAR(d.v[0].value, 7.0, 0);
+        CHECK_NEAR(d.v[1].value, 2.0, 0);
+        CHECK_NEAR(d.v[2].value, 20.0, 0);
+    }
+    /* Each part only with its valid bit, with extremes */
+    {
+        static const uint8_t none[] = {0xA5, 0x57, 0xEF, 0x7D, 0, 0, 0, 0, 0, 0};  /* no valid bit */
+        static const uint8_t sat[] = {0xA5, 0x57, 0xE0, 0x03, 0, 0, 0, 0, 0, 0};   /* 0xE0 / 16 = 14, + 1 = 15 */
+        static const uint8_t sat2[] = {0xA5, 0x57, 0x20, 0x02, 0, 0, 0, 0, 0, 0};  /* 2 + 0 */
+        static const uint8_t sat0[] = {0xA5, 0x57, 0x0F, 0x02, 0, 0, 0, 0, 0, 0};  /* 0 */
+        static const uint8_t qual[] = {0xA5, 0x57, 0x1F, 0x00, 0, 0, 0, 0, 0, 0};  /* 0x0F = 15 */
+        static const uint8_t qual0[] = {0xA5, 0x57, 0x10, 0x00, 0, 0, 0, 0, 0, 0}; /* 0 */
+        static const uint8_t hdop[] = {0xA5, 0x57, 0x00, 0xFC, 0, 0, 0, 0, 0, 0};  /* 0x7C = 124 */
+        static const uint8_t hdop0[] = {0xA5, 0x57, 0x00, 0x83, 0, 0, 0, 0, 0, 0}; /* HDOP 0; satellites 0 + 1 */
+        CHECK_EQ_INT(dec(none, 10, &d), ST_DEC_OK);
+        CHECK_EQ_INT(d.n, 0);
+        CHECK_EQ_INT(d.flags, 0);
+        CHECK_EQ_INT(dec(sat, 10, &d), ST_DEC_OK);
+        CHECK_EQ_INT(d.n, 1);
+        CHECK_EQ_INT(d.v[0].q, ST_Q_SATELLITES);
+        CHECK_NEAR(d.v[0].value, 15.0, 0);
+        CHECK_EQ_INT(dec(sat2, 10, &d), ST_DEC_OK);
+        CHECK_EQ_INT(d.n, 1);
+        CHECK_NEAR(d.v[0].value, 2.0, 0);
+        CHECK_EQ_INT(dec(sat0, 10, &d), ST_DEC_OK);
+        CHECK_EQ_INT(d.n, 1);
+        CHECK_NEAR(d.v[0].value, 0.0, 0);
+        CHECK_EQ_INT(dec(qual, 10, &d), ST_DEC_OK);
+        CHECK_EQ_INT(d.n, 1);
+        CHECK_EQ_INT(d.v[0].q, ST_Q_GNSS_QUALITY);
+        CHECK_NEAR(d.v[0].value, 15.0, 0);
+        CHECK_EQ_INT(dec(qual0, 10, &d), ST_DEC_OK);
+        CHECK_EQ_INT(d.n, 1);
+        CHECK_NEAR(d.v[0].value, 0.0, 0);
+        CHECK_EQ_INT(dec(hdop, 10, &d), ST_DEC_OK);
+        CHECK_EQ_INT(d.n, 1);
+        CHECK_EQ_INT(d.v[0].q, ST_Q_HDOP_RAW);
+        CHECK_NEAR(d.v[0].value, 124.0, 0);
+        CHECK_EQ_INT(dec(hdop0, 10, &d), ST_DEC_OK);
+        CHECK_EQ_INT(d.n, 2);
+        CHECK_EQ_INT(d.v[0].q, ST_Q_SATELLITES);
+        CHECK_NEAR(d.v[0].value, 1.0, 0); /* (QQ & 0xE0) / 16 + (HH & 1) */
+        CHECK_EQ_INT(d.v[1].q, ST_Q_HDOP_RAW);
+        CHECK_NEAR(d.v[1].value, 0.0, 0);
+    }
+    /* All QQ and HH against the rule written out separately */
+    for (qq = 0; qq < 256; qq++) {
+        for (hh = 0; hh < 256; hh++) {
+            uint8_t f[10] = {0xA5, 0x57, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+            unsigned n, k = 0;
+            f[2] = (uint8_t)qq;
+            f[3] = (uint8_t)hh;
+            n = ((hh & 2) ? 1u : 0u) + ((qq & 0x10) ? 1u : 0u) + ((hh & 0x80) ? 1u : 0u);
+            CHECK_EQ_INT(dec(f, 10, &d), ST_DEC_OK);
+            CHECK_EQ_INT(d.flags, 0);
+            CHECK_EQ_INT(d.n, n);
+            if (d.n != n) continue;
+            if (hh & 2) {
+                CHECK_EQ_INT(d.v[k].q, ST_Q_SATELLITES);
+                CHECK_NEAR(d.v[k].value, (double)(((qq >> 5) << 1) + (hh & 1)), 0);
+                k++;
+            }
+            if (qq & 0x10) {
+                CHECK_EQ_INT(d.v[k].q, ST_Q_GNSS_QUALITY);
+                CHECK_NEAR(d.v[k].value, (double)(qq % 16), 0);
+                k++;
+            }
+            if (hh & 0x80) {
+                CHECK_EQ_INT(d.v[k].q, ST_Q_HDOP_RAW);
+                CHECK_NEAR(d.v[k].value, (double)(hh & 0x7C), 0);
+                k++;
+            }
+        }
+    }
+    /* Any other form or length is ok with nothing in it: not a bad length. Only
+     * the exact form (byte 1 = 0x57 and 10 bytes) is decoded. */
+    {
+        uint8_t f[16];
+        unsigned len, b1;
+        memset(f, 0xFF, sizeof f);
+        f[0] = 0xA5;
+        for (len = 1; len <= 16; len++) {
+            for (b1 = 0; b1 < 256; b1++) {
+                const bool form = len == 10 && b1 == 0x57;
+                f[1] = (uint8_t)b1;
+                memset(&d, 0x55, sizeof d);
+                CHECK_EQ_INT(dec(f, len, &d), ST_DEC_OK);
+                CHECK_EQ_INT(d.flags, 0);
+                CHECK_EQ_INT(d.n, form ? 3 : 0);
+            }
+        }
+        /* A one byte datagram is exactly that big: nothing past it is read (checked by the sanitizer) */
+        {
+            const uint8_t one[1] = {0xA5};
+            CHECK_EQ_INT(dec(one, 1, &d), ST_DEC_OK);
+            CHECK_EQ_INT(d.n, 0);
+        }
+        {
+            const uint8_t sat[] = {0xA5, 0x57, 0x72, 0x97, 0, 0, 0, 0, 0, 0, 0}; /* 11 bytes */
+            CHECK_EQ_INT(dec(sat, 11, &d), ST_DEC_OK);
+            CHECK_EQ_INT(d.n, 0);
+            CHECK_EQ_INT(dec(sat, 9, &d), ST_DEC_OK);
+            CHECK_EQ_INT(d.n, 0);
+        }
+        CHECK_EQ_INT(st_codec_encode(0xA5, all_get, NULL, f), 0);
+        CHECK_EQ_INT(dec(f, 0, &d), ST_DEC_UNKNOWN);
+    }
+}
+
 /* ---- 8. round trip sweeps --------------------------------------------- */
 
 typedef struct {
@@ -1376,6 +2040,9 @@ int main(void)
     RUN(test_variation);
     RUN(test_waypoint_nav);
     RUN(test_waypoint_name);
+    RUN(test_gps_coordinates);
+    RUN(test_gps_time_date);
+    RUN(test_gps_fix);
     RUN(test_roundtrip_sweep);
     return test_report();
 }

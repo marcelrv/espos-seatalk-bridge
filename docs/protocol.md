@@ -213,6 +213,12 @@ Pure functions, SI units in and out (Signal K conventions: m, m/s, rad, K; latit
 | 27 | `27 01 XX XX` | Water temp, (XXXX−100)/10 °C | `environment.water.temperature` | ↔ | ✓ |
 | 52 | `52 01 XX XX` | SOG, XXXX/10 kn | `navigation.speedOverGround` | ↔ | ✓ |
 | 53 | `53 U0 VW` | COG, magnetic | `navigation.courseOverGroundMagnetic` | ↔ | ✓ |
+| 50 | `50 Z2 XX YY YY` | Latitude: `XX` degrees + `(YYYY & 0x7FFF)/100` minutes, `YYYY` little-endian; bit 15 = South | `navigation.position` (paired with 51) | → SK (decode only) | – |
+| 51 | `51 Z2 XX YY YY` | Longitude, same format; bit 15 = **East** | `navigation.position` (paired with 50) | → SK (decode only) | – |
+| 54 | `54 T1 RS HH` | UTC time: hour `HH`, minute `(RS & 0xFC)/4`, second `((S << 4) \| T) & 0x3F` | `navigation.datetime` (paired with 56) | → SK (decode only) | – |
+| 56 | `56 M1 DD YY` | UTC date: month `M`, day `DD`, year 2000 + `YY` | `navigation.datetime` (paired with 54) | → SK (decode only) | – |
+| 57 | `57 S0 DD` | `S` satellites; `DD` horizontal dilution, scale unknown | `navigation.gnss.satellites` (`DD` not published) | → SK (decode only) | – |
+| 58 | `58 Z5 LA XX YY LO QQ RR` | Raw (unfiltered) position, both halves in one datagram | `navigation.position` | → SK (decode only) | – |
 | 82 | `82 05 XX xx YY yy ZZ zz` | Waypoint name: four 6-bit characters, each complement byte follows its byte | `navigation.courseRhumbline.nextPoint.ID` | → SK (decode only) | – |
 | 84 | `84 U6 VW XY 0Z 0M RR SS TT` | Autopilot status: heading, target heading, rudder, mode | `navigation.headingMagnetic`, `steering.autopilot.target.headingMagnetic`, `steering.rudderAngle`, `steering.autopilot.state` | → SK (decode only) | – |
 | 85 | `85 X6 XX VU ZW ZZ YF 00 yf` | Navigation to waypoint: cross-track error, bearing and distance, each present only when its bit in `F` is set; `yf` = `FF − YF` | `navigation.courseRhumbline.crossTrackError`, `.nextPoint.bearingTrue` or `.nextPoint.bearingMagnetic`, `.nextPoint.distance` | → SK (decode only) | – |
@@ -220,6 +226,7 @@ Pure functions, SI units in and out (Signal K conventions: m, m/s, rad, K; latit
 | 95 | `95 U6 VW XY 0Z 00 RR 00 0T` | Autopilot status while a value is being set (replaces 84): same fields as 84 | as 84 | → SK (decode only) | – |
 | 99 | `99 00 XX` | Compass variation: XX signed degrees, positive = west, so published as −XX (east positive) | `navigation.magneticVariation` | → SK (decode only) | – |
 | 9C | `9C U1 VW RR` | Heading + rudder | `navigation.headingMagnetic`, `steering.rudderAngle` | ↔ | ✓ |
+| A5 | `A5 57 QQ HH ?? AA GG ZZ YY DD` (other forms and lengths exist) | GPS fix info: satellites, signal quality, HDOP | `navigation.gnss.satellites` (quality and HDOP not published) | → SK (decode only) | – |
 | 30 | `30 X0 0Y` | Lamp level (ST50 sends `30 70 0X`) | – (internal / optional) | ← ST | **measured** RX |
 
 Heading encoding (53/89/9C): base `deg = (U & 3)*90 + (VW & 0x3F)*2 + corr`. Per Knauf rev. 3.23, the fine correction is command-specific: for `53` and `89`, `corr = (U & 0xC) / 8` (e.g., `89 82 00 00 20` → 1°); for `9C`, `corr` is the number of set bits in `U & 0xC` (`0` for `0x0`, `1` for `0x4`/`0x8`, `2` for `0xC`, e.g., `9C 81 00 00` → 1°).
@@ -248,13 +255,22 @@ Heading encoding (53/89/9C): base `deg = (U & 3)*90 + (VW & 0x3F)*2 + corr`. Per
 
 Both 85 and 82 follow Knauf rev. 3.23 and SignalK's parser and are **not verified against a bus capture**. The bearing paths are the ones in the Signal K specification (`nextPoint.bearingTrue` / `nextPoint.bearingMagnetic`); SignalK's own parser uses `bearingToDestinationTrue` / `...Magnetic`, which the specification does not define. The specification has no path for the waypoint name; `nextPoint.ID` is the one SignalK's parser uses.
 
+**50, 51, 58** (decode only, period 0, no `p_` key): degrees come out as a signed number (north and east positive, as in Signal K), not radians. `50` is the latitude (bit 15 of `YYYY` set = South, so negative) and `51` the longitude (bit 15 set = **East**, a clear bit is West, so negative); both are 5 bytes. `58` is 8 bytes, with both halves big-endian: latitude `LA + (XX * 256 + YY) / 1000` minutes, longitude `LO + (QQ * 256 + RR) / 1000` minutes, `Z & 1` = South, `Z & 2` = East. Minutes of 60 or more, a latitude beyond 90 (exactly 90 is valid) or a longitude beyond 180 are rejected: status ok, no values, flag `ST_DF_INVALID` (for `58` neither half is decoded). Zero is `+0`, never `-0`. The quantities are `ST_Q_LATITUDE`, `ST_Q_LONGITUDE` (50, 51) and `ST_Q_LATITUDE_RAW`, `ST_Q_LONGITUDE_RAW` (58); none has a path of its own, the adapter pairs them (§7).
+
+**54, 56** (4 bytes, decode only, no `p_` key): `54` is the UTC time of day (`ST_V_TIME`): hour `HH`, minute `(RS & 0xFC) / 4`, second `((S << 4) | T) & 0x3F` with `S` the low nibble of `RS` and `T` the high nibble of byte 1; hour above 23, minute or second above 59 is rejected as above. `56` is the UTC date (`ST_V_DATE`): month `M` (high nibble of byte 1), day `DD`, year 2000 + `YY`; month 0 or above 12, or a day that does not exist in that month (leap years included, so 29 February only in a leap year) is rejected as above. Date and time are combined by the adapter (§7).
+
+**57** (3 bytes, decode only, no `p_` key): `S` (high nibble of byte 1) is the number of satellites, published on `navigation.gnss.satellites`. `DD` is decoded as the raw number (`ST_Q_HDOP_RAW`) but **not published**: Knauf gives no scale, only that it is `0x94` when `S` is 1.
+
+**A5** (decode only, no `p_` key): several forms and lengths share this command, so its table length is 0 and the decoder checks it. Only form `A5 57` (byte 1 = `57`, 10 bytes) is decoded, each value only when its valid bit is set: satellites `(QQ & 0xE0) / 16 + (HH & 1)` when `HH & 2` (published, as for 57), signal quality `QQ & 0x0F` when `QQ & 0x10` (`ST_Q_GNSS_QUALITY`, not published) and HDOP bits `HH & 0x7C` raw when `HH & 0x80` (`ST_Q_HDOP_RAW`, not published, scale unknown). Any other `A5` form or length is status ok with no values: it is not a length error and not counted as one. The other fields (antenna height, geoid separation, differential age and station) are not decoded.
+
+All of 50, 51, 54, 56, 57, 58 and A5 follow Knauf rev. 3.23 and SignalK's parser (58 and A5 Knauf only) and are **not verified against a bus capture**.
+
 **Decoder rules:**
 - Respect the unit/flag bits that Signal K's own parser ignores: metric flag in 00 (Y & 4), m/s flag in 11 (0x80), validity/MPH flags in 26.
 - Unknown datagram types → raw callback only (for `$STALK` later), never dropped silently in the stats.
 
 ### 6.2 Later
 - 86 (keystrokes) for the wireless remote and autopilot control. Key codes come from Knauf, not from memory (brief §8).
-- 50/51/54/56/57 position, time and GPS data, if a GPS-less ST system needs them.
 
 ---
 
@@ -287,6 +303,10 @@ Types the bridge can only decode offer just `off`, `to_sk` and `auto` (30 keeps 
 
 - **Bus → Signal K:** every valid foreign datagram → codec → `espos_sk_publish_number(path, value)`.
   - Texts and codes go out as JSON strings with `espos_sk_publish_json()`, escaped because the bytes come from the bus.
+  - **Position, date and time (50, 51, 58, 54, 56):** these only make a Signal K value as a pair, built on the bus task from the local arrival times (no lock, no clock needed). Unlike SignalK's parser there is an age limit, so an old half is never combined with a new one.
+    - `navigation.position` is the JSON object `{"longitude":..,"latitude":..}` (degrees, 7 decimals). It is published when a filtered latitude (50) or longitude (51) arrives and the other half is at most 2000 ms old. The filtered position wins: a raw `58` (a complete position itself) is published only when no filtered pair was published in the last 5000 ms, so the two never alternate.
+    - `navigation.datetime` is the JSON string `"YYYY-MM-DDTHH:MM:SSZ"`. It is published when a time (54) arrives and the last date (56) is at most 60 s old. A date alone publishes nothing. When the time goes back by more than 12 hours since the previous one (midnight passed), the stored date is stale and is forgotten: nothing is published until a new date arrives.
+    - Only datagrams whose mode forwards to Signal K count.
   - The source label is espOS's own (`espos.<hostname>`), which is how loop prevention recognises our values.
   - Throttle at most per path, with espOS batching (`sk.batch_ms`).
 - **Signal K → bus:**

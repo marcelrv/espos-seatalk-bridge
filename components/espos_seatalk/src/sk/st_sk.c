@@ -9,7 +9,9 @@
  * Threading:
  *  - on_rx() runs on st_task (the bus task): it only calls the non-blocking
  *    espos_sk_publish_*(), and hands a variation from the bus (99) to the
- *    stream task under the s_mux spinlock (s_bus_var*).
+ *    stream task under the s_mux spinlock (s_bus_var*). The position and
+ *    date/time pairing state (s_pair, s_dt) is touched only there, so it
+ *    needs no lock.
  *  - on_sk() runs on espOS's Signal K stream task: it copies nothing it does
  *    not need, takes only st_core_set_value()'s short mutex and a short
  *    spinlock for the source filter, and never calls an espos_sk_* that
@@ -92,6 +94,10 @@ static volatile st_sk_subst_t s_hdg_subst = ST_SK_SUBST_OFF;
 static int64_t s_stw_native_ms = ST_SK_NEVER; /* STW last set from its own path */
 static int64_t s_hdg_native_ms = ST_SK_NEVER; /* heading last set (direct or derived) */
 
+/* Position and date/time pairing. st_task only (on_rx), so no lock. */
+static st_sk_pair_t s_pair;
+static st_sk_dt_t s_dt;
+
 /* ------------------------------------------------------------ bus -> SK */
 
 static esp_err_t publish_value(const char *path, const st_value_t *v)
@@ -109,6 +115,47 @@ static esp_err_t publish_value(const char *path, const st_value_t *v)
         break;
     }
     return ESP_ERR_NOT_SUPPORTED;
+}
+
+static void publish_json_counted(const char *path, const char *json)
+{
+    if (espos_sk_publish_json(path, json) == ESP_OK) {
+        s_st.published++;
+    }
+}
+
+/* Latitude/longitude (50, 51), raw position (58), time (54) and date (56):
+ * they only make a Signal K value when paired, see st_sk_map.h. */
+static void on_gnss(const st_decoded_t *dec)
+{
+    const int64_t now_ms = esp_timer_get_time() / 1000;
+    const st_value_t *raw_lat = NULL, *raw_lon = NULL;
+    char json[ST_SK_JSON_POSITION_MAX];
+    for (uint8_t i = 0; i < dec->n && i < ST_DEC_MAX_VALUES; i++) {
+        const st_value_t *v = &dec->v[i];
+        double lat, lon;
+        if ((v->q == ST_Q_LATITUDE || v->q == ST_Q_LONGITUDE) && v->kind == ST_V_NUMBER) {
+            if (st_sk_pair_filtered(&s_pair, v->q == ST_Q_LONGITUDE, v->value, now_ms, &lat, &lon) &&
+                st_sk_format_position(lat, lon, json, sizeof json)) {
+                publish_json_counted(ST_SK_PATH_POSITION, json);
+            }
+        } else if (v->q == ST_Q_LATITUDE_RAW && v->kind == ST_V_NUMBER) {
+            raw_lat = v;
+        } else if (v->q == ST_Q_LONGITUDE_RAW && v->kind == ST_V_NUMBER) {
+            raw_lon = v;
+        } else if (v->q == ST_Q_DATE && v->kind == ST_V_DATE) {
+            st_sk_datetime_date(&s_dt, v->date.year, v->date.month, v->date.day, now_ms);
+        } else if (v->q == ST_Q_TIME && v->kind == ST_V_TIME) {
+            char dt[ST_SK_JSON_DATETIME_MAX];
+            if (st_sk_datetime_time(&s_dt, v->time.hour, v->time.min, v->time.sec, now_ms, dt, sizeof dt) > 0) {
+                publish_json_counted(ST_SK_PATH_DATETIME, dt);
+            }
+        }
+    }
+    if (raw_lat && raw_lon && st_sk_pair_raw_due(&s_pair, now_ms) &&
+        st_sk_format_position(raw_lat->value, raw_lon->value, json, sizeof json)) {
+        publish_json_counted(ST_SK_PATH_POSITION, json);
+    }
 }
 
 static void on_rx(st_link_event_t ev, const st_datagram_t *dg, st_dec_status_t ds, const st_decoded_t *dec,
@@ -132,6 +179,7 @@ static void on_rx(st_link_event_t ev, const st_datagram_t *dg, st_dec_status_t d
             s_st.published++;
         }
     }
+    on_gnss(dec);
     if (dec->flags & ST_DF_SENSOR_DEFECTIVE) {
         const char *path = st_sk_defective_path(dg->b[0]);
         if (path && espos_sk_publish_json(path, "null") == ESP_OK) {

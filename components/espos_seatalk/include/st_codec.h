@@ -48,6 +48,15 @@ typedef enum {
     ST_Q_WAYPOINT_BEARING_MAGNETIC = 18, /* rad navigation.courseRhumbline.nextPoint.bearingMagnetic (0..2pi) */
     ST_Q_WAYPOINT_DISTANCE = 19,     /* m      navigation.courseRhumbline.nextPoint.distance */
     ST_Q_WAYPOINT_NAME = 20,         /* text   navigation.courseRhumbline.nextPoint.ID (ST_V_TEXT) */
+    ST_Q_LATITUDE = 21,              /* deg    latitude of navigation.position, filtered (50), + = north, no path: the adapter pairs it */
+    ST_Q_LONGITUDE = 22,             /* deg    longitude of navigation.position, filtered (51), + = east, no path: the adapter pairs it */
+    ST_Q_LATITUDE_RAW = 23,          /* deg    latitude, unfiltered (58), no path */
+    ST_Q_LONGITUDE_RAW = 24,         /* deg    longitude, unfiltered (58), no path */
+    ST_Q_TIME = 25,                  /* time   UTC time of day (54, ST_V_TIME), no path: the adapter pairs it with the date */
+    ST_Q_DATE = 26,                  /* date   UTC date (56, ST_V_DATE), no path */
+    ST_Q_SATELLITES = 27,            /* count  navigation.gnss.satellites */
+    ST_Q_HDOP_RAW = 28,              /* raw    horizontal dilution as sent (57: byte, A5 57: HH & 0x7C), scale unknown, no path */
+    ST_Q_GNSS_QUALITY = 29,          /* code   GPS signal quality (A5 57: QQ & 0x0F) as a number, no path */
     ST_Q_COUNT
 } st_quantity_t;
 
@@ -101,7 +110,8 @@ enum {
     ST_DF_UNIT_MS = 0x0020,          /* 11 XX&0x80: number is m/s, not knots */
     ST_DF_UNIT_MPH = 0x0040,         /* 26 E&2: number is mph, not knots */
     ST_DF_INVALID = 0x0080,          /* 26 D&4 == 0: current speed not valid; 85, 82: a check byte
-                                      does not match its complement (then n = 0) */
+                                      does not match its complement (then n = 0); 50, 51, 58, 54, 56:
+                                      a value out of range (then n = 0) */
     ST_DF_TURNING_RIGHT = 0x0100,    /* 9C, 84, 95 U&8 */
     ST_DF_OFF_COURSE = 0x0200,       /* 84 M&4 (decoded, not published) */
     ST_DF_WIND_SHIFT = 0x0400,       /* 84 M&8 (decoded, not published) */
@@ -142,7 +152,9 @@ uint8_t st_codec_encode(uint8_t cmd, st_value_get_fn get, void *arg, uint8_t *ou
 /* Static description of a v1 datagram type. */
 typedef struct {
     uint8_t cmd;
-    uint8_t len;               /* total length in bytes */
+    uint8_t len;               /* total length in bytes; 0 = it varies and st_codec_decode() checks it
+                                * itself (A5; never with can_encode). Anything that sizes a datagram
+                                * from this must handle 0. */
     const char *name;          /* "depth", "wind_angle", ... (config key) */
     bool can_decode;
     bool can_encode;

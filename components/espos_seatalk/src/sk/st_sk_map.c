@@ -6,6 +6,7 @@
 
 #include <ctype.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -30,6 +31,7 @@ static const st_sk_qpath_t k_qpaths[] = {
     {ST_Q_WAYPOINT_BEARING_MAGNETIC, "navigation.courseRhumbline.nextPoint.bearingMagnetic", NULL},
     {ST_Q_WAYPOINT_DISTANCE, "navigation.courseRhumbline.nextPoint.distance", NULL},
     {ST_Q_WAYPOINT_NAME, "navigation.courseRhumbline.nextPoint.ID", NULL},
+    {ST_Q_SATELLITES, "navigation.gnss.satellites", NULL},
 };
 #define N_QPATHS (sizeof k_qpaths / sizeof k_qpaths[0])
 
@@ -489,4 +491,86 @@ bool st_sk_use_subst(st_sk_subst_t mode, int64_t now_ms, int64_t native_ms, uint
     case ST_SK_SUBST_FALLBACK: return native_ms == ST_SK_NEVER || now_ms - native_ms > (int64_t)stale_ms;
     default: return false;
     }
+}
+
+/* ---------------------------------------------------- position, date, time */
+
+size_t st_sk_format_position(double lat, double lon, char *buf, size_t size)
+{
+    int n;
+    if (!buf || size == 0) return 0;
+    buf[0] = '\0';
+    if (!isfinite(lat) || !isfinite(lon) || fabs(lat) > 90.0 || fabs(lon) > 180.0) return 0;
+    n = snprintf(buf, size, "{\"longitude\":%.7f,\"latitude\":%.7f}", lon, lat);
+    if (n < 0 || (size_t)n >= size) {
+        buf[0] = '\0';
+        return 0;
+    }
+    return (size_t)n;
+}
+
+size_t st_sk_format_datetime(unsigned year, unsigned month, unsigned day, unsigned hour, unsigned min, unsigned sec,
+                             char *buf, size_t size)
+{
+    int n;
+    if (!buf || size == 0) return 0;
+    buf[0] = '\0';
+    if (year > 9999 || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || min > 59 || sec > 59) return 0;
+    n = snprintf(buf, size, "\"%04u-%02u-%02uT%02u:%02u:%02uZ\"", year, month, day, hour, min, sec);
+    if (n < 0 || (size_t)n >= size) {
+        buf[0] = '\0';
+        return 0;
+    }
+    return (size_t)n;
+}
+
+bool st_sk_pair_filtered(st_sk_pair_t *p, bool is_lon, double deg, int64_t now_ms, double *lat, double *lon)
+{
+    if (!p || !lat || !lon || !isfinite(deg)) return false;
+    if (is_lon) {
+        p->lon = deg;
+        p->lon_ms = now_ms;
+        p->have_lon = true;
+        if (!p->have_lat || now_ms - p->lat_ms > ST_SK_PAIR_MS) return false;
+    } else {
+        p->lat = deg;
+        p->lat_ms = now_ms;
+        p->have_lat = true;
+        if (!p->have_lon || now_ms - p->lon_ms > ST_SK_PAIR_MS) return false;
+    }
+    *lat = p->lat;
+    *lon = p->lon;
+    p->have_pub = true;
+    p->pub_ms = now_ms;
+    return true;
+}
+
+bool st_sk_pair_raw_due(const st_sk_pair_t *p, int64_t now_ms)
+{
+    if (!p) return false;
+    return !p->have_pub || now_ms - p->pub_ms >= ST_SK_RAW_HOLD_MS;
+}
+
+void st_sk_datetime_date(st_sk_dt_t *d, unsigned year, unsigned month, unsigned day, int64_t now_ms)
+{
+    if (!d) return;
+    d->year = year;
+    d->month = month;
+    d->day = day;
+    d->date_ms = now_ms;
+    d->have_date = true;
+}
+
+size_t st_sk_datetime_time(st_sk_dt_t *d, unsigned hour, unsigned min, unsigned sec, int64_t now_ms, char *buf,
+                           size_t size)
+{
+    const int32_t tod = (int32_t)(hour * 3600u + min * 60u + sec);
+    bool back;
+    if (buf && size > 0) buf[0] = '\0';
+    if (!d) return 0;
+    back = d->last_tod - tod > ST_SK_MIDNIGHT_BACK_S; /* zeroed: no time yet, never back */
+    d->last_tod = tod;
+    if (back) d->have_date = false; /* midnight passed: wait for a new date */
+    if (!d->have_date || now_ms - d->date_ms > ST_SK_DATE_MAX_AGE_MS) return 0;
+    return st_sk_format_datetime(d->year, d->month, d->day, hour, min, sec, buf, size);
 }

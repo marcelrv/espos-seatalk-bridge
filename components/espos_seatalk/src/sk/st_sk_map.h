@@ -171,6 +171,66 @@ bool st_sk_subst_from_name(const char *name, st_sk_subst_t *out);
  * the native value was set (ST_SK_NEVER = never). */
 bool st_sk_use_subst(st_sk_subst_t mode, int64_t now_ms, int64_t native_ms, uint32_t stale_ms);
 
+/* ---- position, date and time: halves from separate datagrams, paired here.
+ * Times are ms on one clock. A zeroed state is empty. All of this is used
+ * from one task only; no locking. ---- */
+#define ST_SK_PATH_POSITION "navigation.position"
+#define ST_SK_PATH_DATETIME "navigation.datetime"
+#define ST_SK_PAIR_MS 2000          /* latitude and longitude at most this far apart */
+#define ST_SK_RAW_HOLD_MS 5000      /* raw position (58) waits this long after a filtered one */
+#define ST_SK_DATE_MAX_AGE_MS 60000 /* a date older than this is not combined with a time */
+#define ST_SK_MIDNIGHT_BACK_S (12 * 3600) /* a time that goes back by more than this: midnight passed */
+
+/* {"longitude":-123.1234567,"latitude":-45.1234567}, %.7f. Returns the
+ * length, or 0 (buf is then "") for a value that is not finite or beyond
+ * +-90 / +-180, or a buffer too small. ST_SK_JSON_POSITION_MAX always fits. */
+#define ST_SK_JSON_POSITION_MAX 64
+size_t st_sk_format_position(double lat, double lon, char *buf, size_t size);
+
+/* "YYYY-MM-DDTHH:MM:SSZ" as a JSON string, quotes included (22 characters).
+ * Returns the length, or 0 (buf is then "") for a field out of range (the day
+ * is only checked as 1..31) or a buffer too small. */
+#define ST_SK_JSON_DATETIME_MAX 24
+size_t st_sk_format_datetime(unsigned year, unsigned month, unsigned day, unsigned hour, unsigned min, unsigned sec,
+                             char *buf, size_t size);
+
+typedef struct {
+    bool have_lat, have_lon, have_pub;
+    double lat, lon;
+    int64_t lat_ms, lon_ms; /* local time each half arrived */
+    int64_t pub_ms;         /* local time a filtered pair was last published */
+} st_sk_pair_t;
+
+/* A filtered latitude (is_lon false) or longitude arrived. True when the
+ * other half is no more than ST_SK_PAIR_MS old: *lat and *lon are then the
+ * pair to publish, and the pair counts as published at now_ms (it does not
+ * matter to the pairing whether the publish then succeeds). An old half is
+ * never combined with a new one. */
+bool st_sk_pair_filtered(st_sk_pair_t *p, bool is_lon, double deg, int64_t now_ms, double *lat, double *lon);
+
+/* May a raw position (58, a complete position itself) be published now? Not
+ * while a filtered pair was published less than ST_SK_RAW_HOLD_MS ago, so the
+ * two never alternate. */
+bool st_sk_pair_raw_due(const st_sk_pair_t *p, int64_t now_ms);
+
+typedef struct {
+    bool have_date;
+    unsigned year, month, day;
+    int64_t date_ms;  /* local time the date arrived */
+    int32_t last_tod; /* last time of day, seconds since midnight */
+} st_sk_dt_t;
+
+/* A date arrived (the decoder has checked it). Publishes nothing by itself. */
+void st_sk_datetime_date(st_sk_dt_t *d, unsigned year, unsigned month, unsigned day, int64_t now_ms);
+
+/* A time arrived. Returns the length of the JSON string written to buf (see
+ * st_sk_format_datetime), or 0 when nothing is to be published: no date, a
+ * date older than ST_SK_DATE_MAX_AGE_MS, or midnight passed (the time went
+ * back by more than ST_SK_MIDNIGHT_BACK_S since the last one): the stored
+ * date is then forgotten until a new one arrives. */
+size_t st_sk_datetime_time(st_sk_dt_t *d, unsigned hour, unsigned min, unsigned sec, int64_t now_ms, char *buf,
+                           size_t size);
+
 #ifdef __cplusplus
 }
 #endif
