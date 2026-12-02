@@ -6,6 +6,7 @@
 
 #include <ctype.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -30,6 +31,7 @@ static const st_sk_qpath_t k_qpaths[] = {
     {ST_Q_WAYPOINT_BEARING_MAGNETIC, "navigation.courseRhumbline.nextPoint.bearingMagnetic", NULL},
     {ST_Q_WAYPOINT_DISTANCE, "navigation.courseRhumbline.nextPoint.distance", NULL},
     {ST_Q_WAYPOINT_NAME, "navigation.courseRhumbline.nextPoint.ID", NULL},
+    {ST_Q_SATELLITES, "navigation.gnss.satellites", NULL},
 };
 #define N_QPATHS (sizeof k_qpaths / sizeof k_qpaths[0])
 
@@ -489,4 +491,167 @@ bool st_sk_use_subst(st_sk_subst_t mode, int64_t now_ms, int64_t native_ms, uint
     case ST_SK_SUBST_FALLBACK: return native_ms == ST_SK_NEVER || now_ms - native_ms > (int64_t)stale_ms;
     default: return false;
     }
+}
+
+/* ---------------------------------------------------- position, date, time */
+
+size_t st_sk_format_position(double lat, double lon, char *buf, size_t size)
+{
+    int n;
+    if (!buf || size == 0) return 0;
+    buf[0] = '\0';
+    if (!isfinite(lat) || !isfinite(lon) || fabs(lat) > 90.0 || fabs(lon) > 180.0) return 0;
+    n = snprintf(buf, size, "{\"longitude\":%.7f,\"latitude\":%.7f}", lon, lat);
+    if (n < 0 || (size_t)n >= size) {
+        buf[0] = '\0';
+        return 0;
+    }
+    return (size_t)n;
+}
+
+size_t st_sk_format_datetime(unsigned year, unsigned month, unsigned day, unsigned hour, unsigned min, unsigned sec,
+                             char *buf, size_t size)
+{
+    int n;
+    if (!buf || size == 0) return 0;
+    buf[0] = '\0';
+    if (year > 9999 || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || min > 59 || sec > 59) return 0;
+    n = snprintf(buf, size, "\"%04u-%02u-%02uT%02u:%02u:%02uZ\"", year, month, day, hour, min, sec);
+    if (n < 0 || (size_t)n >= size) {
+        buf[0] = '\0';
+        return 0;
+    }
+    return (size_t)n;
+}
+
+bool st_sk_pair_filtered(st_sk_pair_t *p, bool is_lon, double deg, int64_t now_ms, double *lat, double *lon)
+{
+    if (!p || !lat || !lon || !isfinite(deg)) return false;
+    if (is_lon) {
+        p->lon = deg;
+        p->lon_ms = now_ms;
+        p->have_lon = true;
+        if (!p->have_lat || now_ms - p->lat_ms > ST_SK_PAIR_MS) return false;
+    } else {
+        p->lat = deg;
+        p->lat_ms = now_ms;
+        p->have_lat = true;
+        if (!p->have_lon || now_ms - p->lon_ms > ST_SK_PAIR_MS) return false;
+    }
+    *lat = p->lat;
+    *lon = p->lon;
+    return true;
+}
+
+void st_sk_pair_published(st_sk_pair_t *p, int64_t now_ms)
+{
+    if (!p) return;
+    p->have_pub = true;
+    p->pub_ms = now_ms;
+}
+
+bool st_sk_pair_raw_due(const st_sk_pair_t *p, int64_t now_ms)
+{
+    if (!p) return false;
+    return !p->have_pub || now_ms - p->pub_ms >= ST_SK_RAW_HOLD_MS;
+}
+
+static bool date_after(unsigned y, unsigned m, unsigned d, unsigned y0, unsigned m0, unsigned d0)
+{
+    if (y != y0) return y > y0;
+    if (m != m0) return m > m0;
+    return d > d0;
+}
+
+static void dt_set_cur(st_sk_dt_t *d, unsigned y, unsigned m, unsigned day, int64_t ms)
+{
+    d->year = y;
+    d->month = m;
+    d->day = day;
+    d->cur_ms = ms;
+    d->has_cur = true;
+    d->cur_valid = true;
+    d->has_next = false;
+    d->has_cand = false;
+}
+
+static void dt_promote_next(st_sk_dt_t *d)
+{
+    dt_set_cur(d, d->next_year, d->next_month, d->next_day, d->next_ms);
+}
+
+void st_sk_datetime_date(st_sk_dt_t *d, unsigned year, unsigned month, unsigned day, int64_t now_ms)
+{
+    bool after;
+    if (!d) return;
+    if (!d->has_cur) {
+        dt_set_cur(d, year, month, day, now_ms);
+        return;
+    }
+    if (d->cur_valid && year == d->year && month == d->month && day == d->day) {
+        d->cur_ms = now_ms;
+        d->has_cand = false;
+        return;
+    }
+    after = date_after(year, month, day, d->year, d->month, d->day);
+    if (after) {
+        if (d->cur_valid && d->has_tod && d->last_tod >= 12 * 3600) {
+            /* afternoon or evening: the next day, sent before midnight. Wait for midnight. */
+            d->next_year = year;
+            d->next_month = month;
+            d->next_day = day;
+            d->next_ms = now_ms;
+            d->has_next = true;
+        } else {
+            /* the day is over (cur invalid) or it is morning: a forward correction */
+            dt_set_cur(d, year, month, day, now_ms);
+        }
+        return;
+    }
+    /* before the current date, or the same date while it is invalid: a late frame of an old day.
+     * It may replace cur only when this same date has kept arriving for ST_SK_DATE_MAX_AGE_MS while
+     * cur was not refreshed (a genuine step back, e.g. a simulator reset). One late frame never does. */
+    if (d->has_cand && year == d->cand_year && month == d->cand_month && day == d->cand_day &&
+        now_ms - d->cand_last_ms <= ST_SK_DATE_MAX_AGE_MS) {
+        d->cand_last_ms = now_ms;
+        if (now_ms - d->cand_first_ms >= ST_SK_DATE_MAX_AGE_MS && now_ms - d->cur_ms > ST_SK_DATE_MAX_AGE_MS) {
+            dt_set_cur(d, year, month, day, now_ms);
+        }
+        return;
+    }
+    d->cand_year = year;
+    d->cand_month = month;
+    d->cand_day = day;
+    d->cand_first_ms = now_ms;
+    d->cand_last_ms = now_ms;
+    d->has_cand = true;
+}
+
+size_t st_sk_datetime_time(st_sk_dt_t *d, unsigned hour, unsigned min, unsigned sec, int64_t now_ms, char *buf,
+                           size_t size)
+{
+    const int32_t tod = (int32_t)(hour * 3600u + min * 60u + sec);
+    bool back;
+    if (buf && size > 0) buf[0] = '\0';
+    if (!d) return 0;
+    back = d->has_tod && d->last_tod - tod > ST_SK_MIDNIGHT_BACK_S;
+    d->last_tod = tod;
+    d->has_tod = true;
+    if (back) {
+        /* midnight passed: a fresh pending next day is now the day. Without one, or with one that
+         * stopped arriving, the current date is over; it stays (cur_ms) as the lower bound. */
+        if (d->has_next && now_ms - d->next_ms <= ST_SK_DATE_MAX_AGE_MS) {
+            dt_promote_next(d);
+        } else {
+            d->has_next = false;
+            d->cur_valid = false;
+        }
+    } else if (d->has_next && now_ms - d->cur_ms > ST_SK_DATE_MAX_AGE_MS &&
+               tod < 24 * 3600 - ST_SK_MIDNIGHT_HOLD_S) {
+        /* the current date stopped arriving while the next one keeps coming: the day changed.
+         * Not in the last hour of the day: midnight promotes it then. */
+        dt_promote_next(d);
+    }
+    if (!d->has_cur || !d->cur_valid || now_ms - d->cur_ms > ST_SK_DATE_MAX_AGE_MS) return 0;
+    return st_sk_format_datetime(d->year, d->month, d->day, hour, min, sec, buf, size);
 }

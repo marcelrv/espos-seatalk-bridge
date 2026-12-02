@@ -34,6 +34,12 @@ static const st_dgram_info_t k_table[] = {
     {0x30, 3, "lamp", true, false, {ST_Q_LAMP_LEVEL, ST_Q_NONE}, 0},
     {0x52, 4, "sog", true, true, {ST_Q_SPEED_OVER_GROUND, ST_Q_NONE}, 1000},
     {0x53, 3, "cog", true, true, {ST_Q_COURSE_OVER_GROUND_MAGNETIC, ST_Q_NONE}, 1000},
+    {0x50, 5, "latitude", true, false, {ST_Q_LATITUDE, ST_Q_NONE}, 0},
+    {0x51, 5, "longitude", true, false, {ST_Q_LONGITUDE, ST_Q_NONE}, 0},
+    {0x54, 4, "gps_time", true, false, {ST_Q_TIME, ST_Q_NONE}, 0},
+    {0x56, 4, "gps_date", true, false, {ST_Q_DATE, ST_Q_NONE}, 0},
+    {0x57, 3, "gps_info", true, false, {ST_Q_SATELLITES, ST_Q_HDOP_RAW}, 0},
+    {0x58, 8, "position_raw", true, false, {ST_Q_LATITUDE_RAW, ST_Q_LONGITUDE_RAW}, 0},
     {0x82, 8, "waypoint_name", true, false, {ST_Q_WAYPOINT_NAME, ST_Q_NONE}, 0},
     {0x84, 9, "autopilot_status", true, false,
      {ST_Q_HEADING_MAGNETIC, ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC, ST_Q_RUDDER_ANGLE, ST_Q_AUTOPILOT_STATE}, 0},
@@ -44,6 +50,7 @@ static const st_dgram_info_t k_table[] = {
      {ST_Q_HEADING_MAGNETIC, ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC, ST_Q_RUDDER_ANGLE, ST_Q_AUTOPILOT_STATE}, 0},
     {0x99, 3, "variation", true, false, {ST_Q_MAGNETIC_VARIATION, ST_Q_NONE}, 0},
     {0x9C, 4, "heading_rudder", true, true, {ST_Q_HEADING_MAGNETIC, ST_Q_RUDDER_ANGLE}, 0}, /* autopilot style; ST50 ignores it */
+    {0xA5, 0, "gps_fix", true, false, {ST_Q_SATELLITES, ST_Q_GNSS_QUALITY, ST_Q_HDOP_RAW}, 0}, /* length varies, see decode */
 };
 
 #define TABLE_N (sizeof(k_table) / sizeof(k_table[0]))
@@ -87,6 +94,15 @@ const char *st_quantity_name(st_quantity_t q)
         "waypoint_bearing_magnetic",
         "waypoint_distance",
         "waypoint_name",
+        "latitude",
+        "longitude",
+        "latitude_raw",
+        "longitude_raw",
+        "time",
+        "date",
+        "satellites",
+        "hdop_raw",
+        "gnss_quality",
     };
     if ((int)q < 0 || (int)q >= (int)ST_Q_COUNT) return "?";
     return names[q];
@@ -121,6 +137,28 @@ static void add_text(st_decoded_t *o, st_quantity_t q, const char *s, size_t n)
     o->v[o->n].kind = ST_V_TEXT;
     memcpy(o->v[o->n].text, s, n);
     o->v[o->n].text[n] = '\0';
+    o->n++;
+}
+
+static void add_time(st_decoded_t *o, unsigned h, unsigned m, unsigned s)
+{
+    if (o->n >= ST_DEC_MAX_VALUES) return;
+    o->v[o->n].q = ST_Q_TIME;
+    o->v[o->n].kind = ST_V_TIME;
+    o->v[o->n].time.hour = (uint8_t)h;
+    o->v[o->n].time.min = (uint8_t)m;
+    o->v[o->n].time.sec = (uint8_t)s;
+    o->n++;
+}
+
+static void add_date(st_decoded_t *o, unsigned year, unsigned month, unsigned day)
+{
+    if (o->n >= ST_DEC_MAX_VALUES) return;
+    o->v[o->n].q = ST_Q_DATE;
+    o->v[o->n].kind = ST_V_DATE;
+    o->v[o->n].date.year = (uint16_t)year;
+    o->v[o->n].date.month = (uint8_t)month;
+    o->v[o->n].date.day = (uint8_t)day;
     o->n++;
 }
 
@@ -225,6 +263,99 @@ static void decode_waypoint_name(const uint8_t *b, st_decoded_t *out)
     add_text(out, ST_Q_WAYPOINT_NAME, c + skip, 4 - skip);
 }
 
+/* Degrees from whole degrees and minutes in 1/divisor, signed: false when the
+ * minutes are 60 or more or the result is beyond max_deg. +0.0 for zero, never -0.0. */
+static bool coord(unsigned deg, unsigned min_raw, unsigned divisor, bool negative, double max_deg, double *out)
+{
+    double v;
+    if (min_raw >= 60 * divisor) return false;
+    v = (double)deg + (double)min_raw / (double)divisor / 60.0;
+    if (v > max_deg) return false;
+    *out = (negative && v != 0.0) ? -v : v;
+    return true;
+}
+
+/* 50 (latitude) and 51 (longitude), Knauf and SignalK: XX degrees +
+ * (YYYY & 0x7FFF)/100 minutes, YYYY little-endian. Bit 15: 50 south, 51 east
+ * (so a clear bit is west). Out of range: nothing decoded, ST_DF_INVALID. Not
+ * verified against a bus capture. */
+static void decode_coord(const uint8_t *b, st_decoded_t *out)
+{
+    const bool lat = b[0] == 0x50;
+    const bool bit15 = (le16(&b[3]) & 0x8000) != 0;
+    double v;
+    if (!coord(b[2], le16(&b[3]) & 0x7FFF, 100, lat ? bit15 : !bit15, lat ? 90.0 : 180.0, &v)) {
+        out->flags |= ST_DF_INVALID;
+        return;
+    }
+    add(out, lat ? ST_Q_LATITUDE : ST_Q_LONGITUDE, v);
+}
+
+/* 58 (Knauf): 58 Z5 LA XX YY LO QQ RR, both halves big-endian thousandths of
+ * a minute; Z&1 south, Z&2 east. Both must be in range or neither is
+ * decoded. Not verified against a bus capture. */
+static void decode_position_raw(const uint8_t *b, st_decoded_t *out)
+{
+    const unsigned z = b[1] >> 4;
+    double lat, lon;
+    if (!coord(b[2], ((unsigned)b[3] << 8) | b[4], 1000, (z & 1) != 0, 90.0, &lat) ||
+        !coord(b[5], ((unsigned)b[6] << 8) | b[7], 1000, (z & 2) == 0, 180.0, &lon)) {
+        out->flags |= ST_DF_INVALID;
+        return;
+    }
+    add(out, ST_Q_LATITUDE_RAW, lat);
+    add(out, ST_Q_LONGITUDE_RAW, lon);
+}
+
+/* 54 (Knauf, SignalK): 54 T1 RS HH. Hour HH, minute (RS & 0xFC)/4, second
+ * ((S << 4) | T) & 0x3F with S the low nibble of RS and T the high nibble of
+ * byte 1. UTC. Not verified against a bus capture. */
+static void decode_time(const uint8_t *b, st_decoded_t *out)
+{
+    const unsigned h = b[3], m = (b[2] & 0xFC) / 4;
+    const unsigned s = (((unsigned)(b[2] & 0x0F) << 4) | (b[1] >> 4)) & 0x3F;
+    if (h > 23 || m > 59 || s > 59) {
+        out->flags |= ST_DF_INVALID;
+        return;
+    }
+    add_time(out, h, m, s);
+}
+
+/* 56 (Knauf, SignalK): 56 M1 DD YY. Month M (high nibble of byte 1), day DD,
+ * year 2000 + YY. The day must exist in that month. Not verified against a
+ * bus capture. */
+static void decode_date(const uint8_t *b, st_decoded_t *out)
+{
+    static const uint8_t dim[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    const unsigned month = b[1] >> 4, day = b[2], year = 2000u + b[3];
+    unsigned max_day;
+    if (month < 1 || month > 12) {
+        out->flags |= ST_DF_INVALID;
+        return;
+    }
+    max_day = dim[month - 1];
+    if (month == 2 && (year % 4) == 0 && ((year % 100) != 0 || (year % 400) == 0)) max_day = 29;
+    if (day < 1 || day > max_day) {
+        out->flags |= ST_DF_INVALID;
+        return;
+    }
+    add_date(out, year, month, day);
+}
+
+/* A5 has several forms and lengths. Only A5 57 (10 bytes, Knauf):
+ * A5 57 QQ HH ?? AA GG ZZ YY DD is decoded, each part only when its valid bit
+ * is set; anything else is not an error. Not verified against a bus capture. */
+static void decode_gps_fix(const uint8_t *b, uint8_t len, st_decoded_t *out)
+{
+    unsigned qq, hh;
+    if (len != 10 || b[1] != 0x57) return;
+    qq = b[2];
+    hh = b[3];
+    if (hh & 0x02) add(out, ST_Q_SATELLITES, (double)((qq & 0xE0) / 16 + (hh & 0x01)));
+    if (qq & 0x10) add(out, ST_Q_GNSS_QUALITY, (double)(qq & 0x0F));
+    if (hh & 0x80) add(out, ST_Q_HDOP_RAW, (double)(hh & 0x7C));
+}
+
 st_dec_status_t st_codec_decode(const uint8_t *b, uint8_t len, st_decoded_t *out)
 {
     const st_dgram_info_t *info;
@@ -233,7 +364,7 @@ st_dec_status_t st_codec_decode(const uint8_t *b, uint8_t len, st_decoded_t *out
 
     info = st_codec_info(b[0]);
     if (!info || !info->can_decode) return ST_DEC_UNKNOWN;
-    if (len != info->len) return ST_DEC_BAD_LENGTH;
+    if (info->len != 0 && len != info->len) return ST_DEC_BAD_LENGTH; /* 0: the decoder checks */
 
     switch (b[0]) {
     case 0x00: {
@@ -315,6 +446,23 @@ st_dec_status_t st_codec_decode(const uint8_t *b, uint8_t len, st_decoded_t *out
     case 0x53:
         add(out, ST_Q_COURSE_OVER_GROUND_MAGNETIC, heading_rad(heading_deg_53(b)));
         break;
+    case 0x50:
+    case 0x51:
+        decode_coord(b, out);
+        break;
+    case 0x54:
+        decode_time(b, out);
+        break;
+    case 0x56:
+        decode_date(b, out);
+        break;
+    case 0x57:
+        add(out, ST_Q_SATELLITES, (double)(b[1] >> 4));
+        add(out, ST_Q_HDOP_RAW, (double)b[2]); /* scale unknown: raw */
+        break;
+    case 0x58:
+        decode_position_raw(b, out);
+        break;
     case 0x82:
         decode_waypoint_name(b, out);
         break;
@@ -340,6 +488,9 @@ st_dec_status_t st_codec_decode(const uint8_t *b, uint8_t len, st_decoded_t *out
     case 0x9C:
         add(out, ST_Q_HEADING_MAGNETIC, heading_rad(heading_deg_9c(b, out)));
         add(out, ST_Q_RUDDER_ANGLE, deg_to_rad((double)(int8_t)b[3]));
+        break;
+    case 0xA5:
+        decode_gps_fix(b, len, out);
         break;
     default:
         return ST_DEC_UNKNOWN;

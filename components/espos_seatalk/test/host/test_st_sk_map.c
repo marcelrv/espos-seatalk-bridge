@@ -65,13 +65,24 @@ static void test_path_table(void)
             CHECK_EQ_INT(st_sk_src_index(wp[i].q), -1);
         }
     }
+    /* The satellites have a path (decode-only); positions, time, date, HDOP and quality have none. */
+    CHECK(strcmp(st_sk_path_of(ST_Q_SATELLITES), "navigation.gnss.satellites") == 0);
+    CHECK(st_sk_src_name_of(ST_Q_SATELLITES) == NULL);
+    CHECK_EQ_INT(st_sk_src_index(ST_Q_SATELLITES), -1);
+    {
+        static const st_quantity_t none[] = {ST_Q_LATITUDE,  ST_Q_LONGITUDE, ST_Q_LATITUDE_RAW, ST_Q_LONGITUDE_RAW,
+                                             ST_Q_TIME,      ST_Q_DATE,      ST_Q_HDOP_RAW,     ST_Q_GNSS_QUALITY};
+        for (size_t i = 0; i < sizeof none / sizeof none[0]; i++) {
+            CHECK(st_sk_path_of(none[i]) == NULL);
+        }
+    }
     CHECK(st_sk_path_of(ST_Q_LAMP_LEVEL) == NULL);
     CHECK(st_sk_path_of(ST_Q_NONE) == NULL);
 
     /* At most one row per quantity; every row with a src has its own filter. */
     size_t n = 0;
     const st_sk_qpath_t *t = st_sk_qpaths(&n);
-    CHECK_EQ_INT(n, 19);
+    CHECK_EQ_INT(n, 20);
     int with_src = 0;
     for (size_t i = 0; i < n; i++) {
         CHECK(t[i].q > ST_Q_NONE && t[i].q < ST_Q_COUNT);
@@ -1025,6 +1036,514 @@ static bool line_has(const char *line, const char *text)
     return p && (!eol || p < eol);
 }
 
+/* ---- position, date and time ------------------------------------------- */
+
+static void test_format_position(void)
+{
+    char b[ST_SK_JSON_POSITION_MAX];
+
+    memset(b, 'X', sizeof b);
+    CHECK_EQ_INT(st_sk_format_position(52.5, -4.25, b, sizeof b), 46);
+    CHECK(strcmp(b, "{\"longitude\":-4.2500000,\"latitude\":52.5000000}") == 0);
+    /* seven decimals, rounded: 52 + 30.5/60 and 4 + 53.2/60 */
+    CHECK_EQ_INT(st_sk_format_position(52.0 + 30.5 / 60.0, 4.0 + 53.2 / 60.0, b, sizeof b), 45);
+    CHECK(strcmp(b, "{\"longitude\":4.8866667,\"latitude\":52.5083333}") == 0);
+    CHECK_EQ_INT(st_sk_format_position(0.0, 0.0, b, sizeof b), 44);
+    CHECK(strcmp(b, "{\"longitude\":0.0000000,\"latitude\":0.0000000}") == 0);
+
+    /* the longest one fits ST_SK_JSON_POSITION_MAX, and 90 / 180 exactly are valid */
+    CHECK_EQ_INT(st_sk_format_position(-90.0, -180.0, b, sizeof b), 49);
+    CHECK(strcmp(b, "{\"longitude\":-180.0000000,\"latitude\":-90.0000000}") == 0);
+    CHECK_EQ_INT(st_sk_format_position(90.0, 180.0, b, sizeof b), 47);
+    CHECK(sizeof b > 49);
+
+    /* buffer sizes: exactly enough (length + NUL), one short, tiny, none */
+    CHECK_EQ_INT(st_sk_format_position(-90.0, -180.0, b, 50), 49);
+    memset(b, 'X', sizeof b);
+    CHECK_EQ_INT(st_sk_format_position(-90.0, -180.0, b, 49), 0);
+    CHECK_EQ_INT(b[0], 0);
+    memset(b, 'X', sizeof b);
+    CHECK_EQ_INT(st_sk_format_position(0.0, 0.0, b, 1), 0);
+    CHECK_EQ_INT(b[0], 0);
+    CHECK_EQ_INT(st_sk_format_position(0.0, 0.0, b, 0), 0);
+    CHECK_EQ_INT(st_sk_format_position(0.0, 0.0, NULL, 10), 0);
+
+    /* out of range or not a number: nothing */
+    memset(b, 'X', sizeof b);
+    CHECK_EQ_INT(st_sk_format_position(90.0000001, 0.0, b, sizeof b), 0);
+    CHECK_EQ_INT(b[0], 0);
+    CHECK_EQ_INT(st_sk_format_position(-90.0000001, 0.0, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_format_position(0.0, 180.0000001, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_format_position(0.0, -180.0000001, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_format_position(NAN, 0.0, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_format_position(0.0, NAN, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_format_position(INFINITY, 0.0, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_format_position(0.0, -INFINITY, b, sizeof b), 0);
+}
+
+static void test_format_datetime(void)
+{
+    char b[ST_SK_JSON_DATETIME_MAX];
+
+    CHECK_EQ_INT(st_sk_format_datetime(2026, 12, 2, 12, 34, 56, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-02T12:34:56Z\"") == 0);
+    CHECK_EQ_INT(st_sk_format_datetime(2000, 1, 1, 0, 0, 0, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2000-01-01T00:00:00Z\"") == 0);
+    CHECK_EQ_INT(st_sk_format_datetime(9999, 1, 1, 0, 0, 0, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"9999-01-01T00:00:00Z\"") == 0);
+    CHECK_EQ_INT(st_sk_format_datetime(2255, 12, 31, 23, 59, 59, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2255-12-31T23:59:59Z\"") == 0);
+
+    /* buffer sizes */
+    CHECK_EQ_INT(st_sk_format_datetime(2026, 12, 2, 12, 34, 56, b, 23), 22);
+    memset(b, 'X', sizeof b);
+    CHECK_EQ_INT(st_sk_format_datetime(2026, 12, 2, 12, 34, 56, b, 22), 0);
+    CHECK_EQ_INT(b[0], 0);
+    CHECK_EQ_INT(st_sk_format_datetime(2026, 12, 2, 12, 34, 56, b, 1), 0);
+    CHECK_EQ_INT(st_sk_format_datetime(2026, 12, 2, 12, 34, 56, b, 0), 0);
+    CHECK_EQ_INT(st_sk_format_datetime(2026, 12, 2, 12, 34, 56, NULL, 24), 0);
+
+    /* every field one past its range */
+    memset(b, 'X', sizeof b);
+    CHECK_EQ_INT(st_sk_format_datetime(10000, 12, 2, 12, 34, 56, b, sizeof b), 0);
+    CHECK_EQ_INT(b[0], 0);
+    CHECK_EQ_INT(st_sk_format_datetime(2026, 0, 2, 12, 34, 56, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_format_datetime(2026, 13, 2, 12, 34, 56, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_format_datetime(2026, 12, 0, 12, 34, 56, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_format_datetime(2026, 12, 32, 12, 34, 56, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_format_datetime(2026, 12, 2, 24, 34, 56, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_format_datetime(2026, 12, 2, 12, 60, 56, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_format_datetime(2026, 12, 2, 12, 34, 60, b, sizeof b), 0);
+}
+
+static void test_position_pairing(void)
+{
+    st_sk_pair_t p;
+    double lat = 0.0, lon = 0.0;
+
+    CHECK_EQ_INT(ST_SK_PAIR_MS, 2000);
+    CHECK_EQ_INT(ST_SK_RAW_HOLD_MS, 5000);
+    CHECK(strcmp(ST_SK_PATH_POSITION, "navigation.position") == 0);
+    CHECK(strcmp(ST_SK_PATH_DATETIME, "navigation.datetime") == 0);
+
+    /* a lone half publishes nothing, either one; the second completes the pair, in both orders */
+    memset(&p, 0, sizeof p);
+    CHECK(!st_sk_pair_filtered(&p, false, 52.5, 1000, &lat, &lon));
+    CHECK(st_sk_pair_filtered(&p, true, 4.75, 2000, &lat, &lon));
+    CHECK_NEAR(lat, 52.5, 0);
+    CHECK_NEAR(lon, 4.75, 0);
+    memset(&p, 0, sizeof p);
+    CHECK(!st_sk_pair_filtered(&p, true, -4.75, 1000, &lat, &lon));
+    CHECK(st_sk_pair_filtered(&p, false, -52.5, 1500, &lat, &lon));
+    CHECK_NEAR(lat, -52.5, 0);
+    CHECK_NEAR(lon, -4.75, 0);
+    /* a second latitude within the window pairs with the same longitude */
+    CHECK(st_sk_pair_filtered(&p, false, -52.25, 2500, &lat, &lon));
+    CHECK_NEAR(lat, -52.25, 0);
+    CHECK_NEAR(lon, -4.75, 0);
+
+    /* the window: exactly 2000 ms old still pairs, 2001 does not, in both orders */
+    memset(&p, 0, sizeof p);
+    CHECK(!st_sk_pair_filtered(&p, false, 1.0, 10000, &lat, &lon));
+    CHECK(st_sk_pair_filtered(&p, true, 2.0, 12000, &lat, &lon));
+    memset(&p, 0, sizeof p);
+    CHECK(!st_sk_pair_filtered(&p, false, 1.0, 10000, &lat, &lon));
+    CHECK(!st_sk_pair_filtered(&p, true, 2.0, 12001, &lat, &lon));
+    memset(&p, 0, sizeof p);
+    CHECK(!st_sk_pair_filtered(&p, true, 2.0, 10000, &lat, &lon));
+    CHECK(st_sk_pair_filtered(&p, false, 1.0, 12000, &lat, &lon));
+    memset(&p, 0, sizeof p);
+    CHECK(!st_sk_pair_filtered(&p, true, 2.0, 10000, &lat, &lon));
+    CHECK(!st_sk_pair_filtered(&p, false, 1.0, 12001, &lat, &lon));
+
+    /* an old half is never combined with a new one: the lone latitude of
+     * t = 0 is not used with the longitude of t = 3000, but the pair is made
+     * as soon as a latitude arrives while that longitude is still young */
+    memset(&p, 0, sizeof p);
+    CHECK(!st_sk_pair_filtered(&p, false, 10.0, 0, &lat, &lon));
+    CHECK(!st_sk_pair_filtered(&p, true, 20.0, 3000, &lat, &lon));
+    CHECK(st_sk_pair_filtered(&p, false, 11.0, 3500, &lat, &lon));
+    CHECK_NEAR(lat, 11.0, 0);
+    CHECK_NEAR(lon, 20.0, 0);
+    /* and when that longitude is old, a new latitude alone is not enough */
+    CHECK(!st_sk_pair_filtered(&p, false, 12.0, 5501, &lat, &lon));
+    CHECK(st_sk_pair_filtered(&p, true, 21.0, 6000, &lat, &lon));
+    CHECK_NEAR(lat, 12.0, 0);
+    CHECK_NEAR(lon, 21.0, 0);
+
+    /* a value that is not a number is ignored and keeps the state */
+    memset(&p, 0, sizeof p);
+    CHECK(!st_sk_pair_filtered(&p, false, 5.0, 0, &lat, &lon));
+    CHECK(!st_sk_pair_filtered(&p, true, NAN, 100, &lat, &lon));
+    CHECK(!st_sk_pair_filtered(&p, true, INFINITY, 100, &lat, &lon));
+    CHECK(st_sk_pair_filtered(&p, true, 6.0, 200, &lat, &lon));
+    CHECK(!st_sk_pair_filtered(NULL, true, 6.0, 200, &lat, &lon));
+    CHECK(!st_sk_pair_filtered(&p, true, 6.0, 200, NULL, &lon));
+    CHECK(!st_sk_pair_filtered(&p, true, 6.0, 200, &lat, NULL));
+
+    /* raw (58) is due until a filtered pair was published, then for 5000 ms not */
+    memset(&p, 0, sizeof p);
+    CHECK(st_sk_pair_raw_due(&p, 0));
+    CHECK(st_sk_pair_raw_due(&p, 123456));
+    CHECK(!st_sk_pair_filtered(&p, false, 1.0, 1000, &lat, &lon));
+    CHECK(st_sk_pair_raw_due(&p, 2000)); /* a lone filtered half does not hold it back */
+    CHECK(st_sk_pair_filtered(&p, true, 2.0, 2000, &lat, &lon));
+    /* pairing alone does not hold raw back: only a reported publish does */
+    CHECK(st_sk_pair_raw_due(&p, 2000));
+    CHECK(st_sk_pair_raw_due(&p, 6999));
+    st_sk_pair_published(&p, 2000);
+    CHECK(!st_sk_pair_raw_due(&p, 2000));
+    CHECK(!st_sk_pair_raw_due(&p, 6999));
+    CHECK(st_sk_pair_raw_due(&p, 7000));
+    CHECK(st_sk_pair_raw_due(&p, 70000));
+    /* a new filtered pair holds it back again, counted from that one */
+    CHECK(!st_sk_pair_filtered(&p, false, 1.5, 8000, &lat, &lon)); /* the longitude of 2000 is too old */
+    CHECK(st_sk_pair_filtered(&p, true, 2.5, 8500, &lat, &lon));
+    CHECK(st_sk_pair_raw_due(&p, 8500)); /* publish failed or not reported: no new hold */
+    st_sk_pair_published(&p, 8500);
+    CHECK(!st_sk_pair_raw_due(&p, 13499));
+    CHECK(st_sk_pair_raw_due(&p, 13500));
+    /* a filtered position that did not pair (too old) does not count */
+    memset(&p, 0, sizeof p);
+    CHECK(!st_sk_pair_filtered(&p, false, 1.0, 0, &lat, &lon));
+    CHECK(!st_sk_pair_filtered(&p, true, 2.0, 5000, &lat, &lon));
+    CHECK(st_sk_pair_raw_due(&p, 5000));
+    CHECK(!st_sk_pair_raw_due(NULL, 5000));
+    st_sk_pair_published(NULL, 5000);
+}
+
+static void test_datetime_pairing(void)
+{
+    st_sk_dt_t d;
+    char b[ST_SK_JSON_DATETIME_MAX];
+
+    CHECK_EQ_INT(ST_SK_DATE_MAX_AGE_MS, 60000);
+    CHECK_EQ_INT(ST_SK_MIDNIGHT_BACK_S, 43200);
+    CHECK_EQ_INT(ST_SK_MIDNIGHT_HOLD_S, 3600);
+
+    /* a time without a date publishes nothing; a date alone neither (it has no output) */
+    memset(&d, 0, sizeof d);
+    memset(b, 'X', sizeof b);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 12, 0, 0, 1000, b, sizeof b), 0);
+    CHECK_EQ_INT(b[0], 0);
+    st_sk_datetime_date(&d, 2026, 12, 2, 2000);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 12, 0, 1, 3000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-02T12:00:01Z\"") == 0);
+    /* the date stays good: many times, a repeated time and a time a second back are all published */
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 12, 0, 2, 4000, b, sizeof b), 22);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 12, 0, 2, 4500, b, sizeof b), 22);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 12, 0, 1, 5000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-02T12:00:01Z\"") == 0);
+
+    /* the date's age: exactly 60 s is fine, 60.001 s is too old until a new date comes */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 10000);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 8, 0, 0, 70000, b, sizeof b), 22);
+    memset(b, 'X', sizeof b);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 8, 0, 1, 70001, b, sizeof b), 0);
+    CHECK_EQ_INT(b[0], 0);
+    st_sk_datetime_date(&d, 2026, 12, 2, 70002);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 8, 0, 2, 70003, b, sizeof b), 22);
+    /* a newer date replaces the old one */
+    st_sk_datetime_date(&d, 2027, 1, 3, 70004);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 8, 0, 3, 70005, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2027-01-03T08:00:03Z\"") == 0);
+
+    /* midnight: the time goes from 23:59:58 to 00:00:00, back by 86398 s: the
+     * stored date is stale, also for the times after it, until a new date arrives */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 59, 58, 1000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-02T23:59:58Z\"") == 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 59, 59, 2000, b, sizeof b), 22);
+    memset(b, 'X', sizeof b);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 0, 3000, b, sizeof b), 0);
+    CHECK_EQ_INT(b[0], 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 1, 4000, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 2, 5000, b, sizeof b), 0);
+    st_sk_datetime_date(&d, 2026, 12, 3, 5500);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 3, 6000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-03T00:00:03Z\"") == 0);
+
+    /* midnight, the new date first: 23:59:59, then 2026-12-03 arrives, then 00:00:00 publishes it */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 59, 59, 1000, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 3, 1500);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 0, 2000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-03T00:00:00Z\"") == 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 1, 3000, b, sizeof b), 22); /* the date stays good */
+    CHECK(strcmp(b, "\"2026-12-03T00:00:01Z\"") == 0);
+    /* the new date after the midnight time: that time is dropped, the next ones use the new date */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 59, 59, 1000, b, sizeof b), 22);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 0, 2000, b, sizeof b), 0);
+    st_sk_datetime_date(&d, 2026, 12, 3, 2500);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 1, 3000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-03T00:00:01Z\"") == 0);
+    /* the old day's date arriving after 23:59:59 is not the new day's: 00:00:00 publishes nothing,
+     * and the new date with 00:00:01 does */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 59, 59, 1000, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 2, 1500);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 0, 2000, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 1, 2500, b, sizeof b), 0);
+    st_sk_datetime_date(&d, 2026, 12, 3, 2600);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 2, 3000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-03T00:00:02Z\"") == 0);
+    /* later means later in year, month or day: a date earlier in any of them is dropped, later in any is kept */
+    {
+        static const unsigned used[3] = {2026, 6, 15};
+        static const unsigned cand[8][3] = {{2027, 1, 1}, {2026, 7, 1}, {2026, 6, 16}, {2026, 6, 15},
+                                            {2026, 6, 14}, {2026, 5, 30}, {2025, 12, 31}, {2025, 12, 31}};
+        static const bool keep[8] = {true, true, true, false, false, false, false, false};
+        for (int i = 0; i < 8; i++) {
+            memset(&d, 0, sizeof d);
+            st_sk_datetime_date(&d, used[0], used[1], used[2], 0);
+            CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 59, 59, 1000, b, sizeof b), 22);
+            st_sk_datetime_date(&d, cand[i][0], cand[i][1], cand[i][2], 1500);
+            CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 0, 2000, b, sizeof b), keep[i] ? 22 : 0);
+        }
+    }
+    /* no new date at all: the old one stays dropped, also after a date that came before the previous time */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 59, 58, 1000, b, sizeof b), 22);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 59, 59, 2000, b, sizeof b), 22);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 0, 3000, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 1, 4000, b, sizeof b), 0);
+
+    /* the 12 hour limit: back by exactly 43200 s is not midnight, 43201 s is */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 12, 0, 0, 100, b, sizeof b), 22);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 0, 200, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-02T00:00:00Z\"") == 0);
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 12, 0, 1, 100, b, sizeof b), 22);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 0, 200, b, sizeof b), 0);
+
+    /* the weights of hours, minutes and seconds in the 12 hour check: 12:00:30 to 00:01:00 is 43170 s back */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 12, 0, 30, 100, b, sizeof b), 22);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 1, 0, 200, b, sizeof b), 22);
+    /* and 12:01:00 to 00:00:00 is 43260 s back */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 12, 1, 0, 100, b, sizeof b), 22);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 0, 200, b, sizeof b), 0);
+
+    /* going forward by any amount, also across the whole day, is not midnight */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 0, 100, b, sizeof b), 22);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 59, 59, 200, b, sizeof b), 22);
+
+    /* bug: the next day's date arrives between two times before midnight. 23:59:59 still belongs to
+     * Dec 2, and 00:00:00 publishes Dec 3 (the date is not dropped at midnight) */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 59, 58, 1000, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 3, 1500);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 59, 59, 2000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-02T23:59:59Z\"") == 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 0, 3000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-03T00:00:00Z\"") == 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 1, 4000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-03T00:00:01Z\"") == 0);
+
+    /* bug: a late Dec 2 date after midnight does not bring the old day back. It stays silent
+     * until the Dec 3 date arrives */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 59, 59, 1000, b, sizeof b), 22);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 0, 2000, b, sizeof b), 0);
+    st_sk_datetime_date(&d, 2026, 12, 2, 2500);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 1, 3000, b, sizeof b), 0);
+    st_sk_datetime_date(&d, 2026, 12, 3, 3500);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 2, 4000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-03T00:00:02Z\"") == 0);
+
+    /* afternoon, no time near midnight: Dec 3 is held while Dec 2 keeps being the day. Once Dec 2
+     * has not arrived for more than 60 s, Dec 3 takes over */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 15, 0, 0, 1000, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 2, 10000);
+    st_sk_datetime_date(&d, 2026, 12, 3, 20000);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 15, 0, 1, 30000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-02T15:00:01Z\"") == 0);
+    st_sk_datetime_date(&d, 2026, 12, 3, 40000);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 15, 0, 2, 70000, b, sizeof b), 22); /* exactly 60 s: still Dec 2 */
+    CHECK(strcmp(b, "\"2026-12-02T15:00:02Z\"") == 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 15, 0, 3, 70001, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-03T15:00:03Z\"") == 0);
+
+    /* a held next date that is older than 60 s at midnight is dropped, not promoted: a late Dec 2
+     * date after midnight does not bring the old day back, only a fresh Dec 3 date publishes */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 15, 0, 0, 1000, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 3, 2000); /* held, then never refreshed */
+    st_sk_datetime_date(&d, 2026, 12, 2, 100000);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 20, 0, 0, 100500, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-02T20:00:00Z\"") == 0);
+    st_sk_datetime_date(&d, 2026, 12, 2, 200000);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 59, 59, 201000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-02T23:59:59Z\"") == 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 0, 202000, b, sizeof b), 0); /* next is 200 s old */
+    st_sk_datetime_date(&d, 2026, 12, 2, 202500);                          /* late old-day date */
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 1, 203000, b, sizeof b), 0);
+    st_sk_datetime_date(&d, 2026, 12, 3, 203500);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 2, 204000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-03T00:00:02Z\"") == 0);
+
+    /* last hour of the day: a stale current date does not hand over to the held next date early,
+     * it publishes nothing until midnight promotes the next one */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 57, 0, 1000, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 2, 100000); /* the last Dec 2 date, 23:58:00 */
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 58, 0, 100500, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 3, 110000);
+    st_sk_datetime_date(&d, 2026, 12, 3, 175500);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 59, 30, 176000, b, sizeof b), 0); /* cur is 76 s old */
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 0, 177000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-03T00:00:00Z\"") == 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 1, 178000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-03T00:00:01Z\"") == 0);
+
+    /* the hold is exactly the last hour: at 22:59:59 the stale promotion still works, at 23:00:00 not */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 22, 59, 58, 1000, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 3, 2000);
+    st_sk_datetime_date(&d, 2026, 12, 3, 69000);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 22, 59, 59, 70000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-03T22:59:59Z\"") == 0);
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 22, 59, 58, 1000, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 3, 2000);
+    st_sk_datetime_date(&d, 2026, 12, 3, 69000);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 0, 0, 70000, b, sizeof b), 0);
+
+    /* morning: a later date is a correction and applies at once (no midnight is coming) */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 8, 0, 0, 1000, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 3, 1500);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 8, 0, 1, 2000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-03T08:00:01Z\"") == 0);
+
+    /* a date before the current one is a late frame: ignored. It replaces the current date only
+     * when it keeps arriving for 60 s while the current date does not (a genuine step back, e.g. a
+     * simulator reset). A single late frame is not enough, so Dec 1 is fed every second here. */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 0, 1000, b, sizeof b), 22);
+    for (int64_t t = 2000; t < 62000; t += 1000) st_sk_datetime_date(&d, 2026, 12, 1, t);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 1, 3000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-02T10:00:01Z\"") == 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 2, 60000, b, sizeof b), 22); /* Dec 2 is 60 s old */
+    CHECK(strcmp(b, "\"2026-12-02T10:00:02Z\"") == 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 3, 61000, b, sizeof b), 0); /* Dec 1 arrived for 59 s: not yet */
+    st_sk_datetime_date(&d, 2026, 12, 1, 62000); /* 60 s since the first one */
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 4, 62001, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-01T10:00:04Z\"") == 0);
+
+    /* a single late old-day date after cur went stale (not midnight) is not taken either */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 0, 1000, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 1, 90000);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 1, 90500, b, sizeof b), 0);
+
+    /* after midnight a single late frame of the old day, even after cur is more than 60 s old,
+     * does not bring it back */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 59, 0, 1000, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 3, 2000); /* held as next */
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 0, 62001, b, sizeof b), 0); /* held date expired: dropped */
+    st_sk_datetime_date(&d, 2026, 12, 2, 62500);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 1, 63000, b, sizeof b), 0);
+    /* Dec 2 keeps arriving every second: it is taken once it has arrived for 60 s (first at 62500) */
+    for (int64_t t = 63500; t < 122500; t += 1000) {
+        st_sk_datetime_date(&d, 2026, 12, 2, t);
+        CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 2, t + 100, b, sizeof b), 0);
+    }
+    st_sk_datetime_date(&d, 2026, 12, 2, 121500); /* 59 s since the first */
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 3, 121600, b, sizeof b), 0);
+    st_sk_datetime_date(&d, 2026, 12, 2, 122500); /* 60 s */
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 4, 122600, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-02T00:00:04Z\"") == 0);
+
+    /* a gap in the candidate: it starts over */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 59, 0, 1000, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 3, 2000);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 0, 62001, b, sizeof b), 0);
+    st_sk_datetime_date(&d, 2026, 12, 2, 62500);
+    st_sk_datetime_date(&d, 2026, 12, 2, 123500); /* 61 s of silence: a new candidate, not the old one */
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 1, 123600, b, sizeof b), 0);
+    st_sk_datetime_date(&d, 2026, 12, 2, 150000); /* only 26.5 s since it started over */
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 0, 0, 2, 150100, b, sizeof b), 0);
+
+    /* a refresh of cur drops the candidate: it has to start over */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 0, 1000, b, sizeof b), 22);
+    st_sk_datetime_date(&d, 2026, 12, 1, 2000); /* candidate starts */
+    st_sk_datetime_date(&d, 2026, 12, 2, 3000); /* cur refreshed */
+    st_sk_datetime_date(&d, 2026, 12, 1, 4000); /* candidate restarts here */
+    for (int64_t t = 5000; t <= 60000; t += 1000) st_sk_datetime_date(&d, 2026, 12, 2, t);
+    st_sk_datetime_date(&d, 2026, 12, 1, 63000);
+    st_sk_datetime_date(&d, 2026, 12, 1, 64000);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 1, 64100, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-02T10:00:01Z\"") == 0);
+
+    /* a new current date drops the candidate: Dec 1 arrived 2..40 s, then Dec 3 became cur (morning),
+     * so Dec 1 has to start over when it comes back, and 41 s of it is not enough */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 0, 1000, b, sizeof b), 22);
+    for (int64_t t = 2000; t <= 40000; t += 1000) st_sk_datetime_date(&d, 2026, 12, 1, t);
+    st_sk_datetime_date(&d, 2026, 12, 3, 41000);
+    st_sk_datetime_date(&d, 2026, 12, 1, 61000);
+    st_sk_datetime_date(&d, 2026, 12, 1, 102000);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 10, 0, 1, 102100, b, sizeof b), 0);
+
+    /* no time seen yet: the first date is taken, a later time publishes */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 500);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 23, 0, 0, 1000, b, sizeof b), 22);
+    CHECK(strcmp(b, "\"2026-12-02T23:00:00Z\"") == 0);
+
+    /* a stale date (older than 60 s) publishes nothing */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    memset(b, 'X', sizeof b);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 9, 0, 0, 60001, b, sizeof b), 0);
+    CHECK_EQ_INT(b[0], 0);
+
+    /* buffer too small, no state */
+    memset(&d, 0, sizeof d);
+    st_sk_datetime_date(&d, 2026, 12, 2, 0);
+    memset(b, 'X', sizeof b);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 1, 2, 3, 10, b, 22), 0);
+    CHECK_EQ_INT(b[0], 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 1, 2, 3, 10, b, 23), 22);
+    CHECK_EQ_INT(st_sk_datetime_time(NULL, 1, 2, 3, 10, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_datetime_time(&d, 1, 2, 3, 10, NULL, 0), 0);
+    st_sk_datetime_date(NULL, 2026, 12, 2, 0);
+}
+
 static long line_number_after(const char *line, const char *label)
 {
     const char *eol = strchr(line, '\n');
@@ -1043,7 +1562,7 @@ static void test_descriptor_matches_codec(void)
     }
     uint8_t n = 0;
     const st_dgram_info_t *tab = st_codec_table(&n);
-    CHECK_EQ_INT(n, 20);
+    CHECK_EQ_INT(n, 27);
     for (uint8_t i = 0; i < n; i++) {
         char key[16], grp[48];
         snprintf(grp, sizeof grp, "\"group\": \"%02X %s\"", tab[i].cmd, tab[i].name);
@@ -1111,12 +1630,12 @@ static void test_descriptor_matches_codec(void)
               line_has(k, "\"enum\": [\"off\", \"fallback\", \"replace\"]"));
     }
 
-    /* Key count: 4 general + 2 substitutes + 20 modes + 14 periods + 11 sources. */
+    /* Key count: 4 general + 2 substitutes + 27 modes + 14 periods + 11 sources. */
     int keys = 0;
     for (const char *p = s_json; (p = strstr(p, "{\"name\": \"")) != NULL; p++) {
         keys++;
     }
-    CHECK_EQ_INT(keys, 4 + 2 + 20 + 14 + 11);
+    CHECK_EQ_INT(keys, 4 + 2 + 27 + 14 + 11);
     free(s_json);
 }
 
@@ -1149,6 +1668,10 @@ int main(void)
     RUN(test_subst);
     RUN(test_defective);
     RUN(test_format_json);
+    RUN(test_format_position);
+    RUN(test_format_datetime);
+    RUN(test_position_pairing);
+    RUN(test_datetime_pairing);
     RUN(test_descriptor_matches_codec);
     return test_report();
 }

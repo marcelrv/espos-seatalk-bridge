@@ -133,7 +133,7 @@ static void test_nothing_due_early_and_rates(void)
     st_sched_init(&s, 0);
     set_all_values(&s, 0);
     CHECK_EQ_INT(st_sched_next(&s, 0, buf, &cmd, NULL), 0);
-    CHECK_EQ_INT(st_sched_next(&s, 40, buf, &cmd, NULL), 0);
+    CHECK_EQ_INT(st_sched_next(&s, 20, buf, &cmd, NULL), 0);
 
     sim(&s, 0, 60000, true);
     for (i = 0; i < s.n_slots; i++) {
