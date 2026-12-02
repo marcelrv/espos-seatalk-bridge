@@ -104,10 +104,9 @@ typedef struct {
     struct {
         bool used;
         bool has_max;     /* max_off is set; false: refused for now */
-        bool proven;      /* kept pace for the limit: the newest off no longer matters */
+        bool proven;      /* its off was stable for the limit: the newest off no longer matters */
         uint32_t src;     /* hash of the source label */
         int64_t max_off;  /* best off accepted from it, ms */
-        int64_t first_ms; /* local time of its first accepted update (or rebase) */
         int64_t stab_off; /* off when the current run of stable off began */
         int64_t stab_ms;  /* local time that run began */
         int64_t seen_ms;  /* local time of its last update */
@@ -121,12 +120,13 @@ typedef struct {
  *    (limit_ms itself still counts): yes. A frozen or recomputed old value
  *    stops after limit_ms.
  *  - A source is also compared with *newest_off (the best off accepted from
- *    any source on any path, ST_SK_NEVER at first) until it has kept pace for
- *    limit_ms: before that its off must be at most limit_ms below it. So an
+ *    any source on any path, ST_SK_NEVER at first) until its off has been
+ *    stable for limit_ms (within the tolerance below): before that its off
+ *    must be at most limit_ms below it. So an
  *    old value that comes first is accepted once, and a live one that comes
  *    after it is accepted at once.
- *  - Otherwise no, until its off has stayed within ST_SK_AGE_STABLE_MS (at most half the limit) of
- *    where it was for limit_ms or more: then it is accepted again, its off is
+ *  - Otherwise no, until its off has stayed within ST_SK_AGE_STABLE_MS (or
+ *    half the limit if less) of where it was for limit_ms or more: then it is accepted again, its off is
  *    its new best and it counts as kept pace. So a source that went back in
  *    time, or was refused because another source's clock is ahead, returns
  *    once its timestamps have kept pace for limit_ms. A frozen timestamp
@@ -134,8 +134,8 @@ typedef struct {
  *  - At most ST_SK_AGE_SOURCES sources per path: a new one takes the entry of
  *    the one not heard for longest, if that is more than limit_ms ago, else
  *    it is refused and nothing changes.
- * Limit: a replay faster than real time looks like a clock set forward, and is
- * accepted. */
+ * Limit: a replay of old data at real-time speed or faster looks like a live
+ * source, or a clock set forward, and is accepted. */
 bool st_sk_age_fresh(st_sk_age_t *a, int64_t *newest_off, const char *source, const char *timestamp, int64_t now_ms,
                      uint32_t limit_ms);
 

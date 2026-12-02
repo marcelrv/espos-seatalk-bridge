@@ -618,16 +618,19 @@ static void test_age_probation(void)
     st_sk_age_t a, other;
     int64_t newest;
     const char *far = "2036-01-01T00:00:00Z";
-    for (int c = 0; c < 3; c++) {
+    for (int c = 0; c < 4; c++) {
         memset(&a, 0, sizeof a);
         memset(&other, 0, sizeof other);
         newest = ST_SK_NEVER;
-        CHECK(age(&a, &newest, "x", iso_at(0), 0));
-        /* kept pace for exactly the limit: proven; 1 ms less: not yet */
-        CHECK(age(&a, &newest, "x", iso_at(c == 1 ? 4 : 5), c == 1 ? 4999 : 5000));
+        CHECK(age(&a, &newest, "x", iso_ms(0), 0));
+        /* a stable off for exactly the limit: proven; 1 ms less: not yet */
+        const int64_t t1 = c == 1 ? 4999 : 5000;
+        const int64_t shift = c == 2 ? 1000 : c == 3 ? 1001 : 0; /* the off may wander 1000 */
+        CHECK(age(&a, &newest, "x", iso_ms(t1 + shift), t1));
         CHECK(age(&other, &newest, "far", far, 5200));
         /* the newest is now far ahead */
-        CHECK_EQ_INT(age(&a, &newest, "x", iso_at(c == 1 ? 5 : 6), c == 1 ? 5500 : 6000), c != 1);
+        /* its off moves by 3 s: only a proven source is still taken */
+        CHECK_EQ_INT(age(&a, &newest, "x", iso_ms(5500 + 3000), 5500), c == 0 || c == 2);
         CHECK(!age(&a, &newest, "new", iso_at(6), 6000));
     }
 
@@ -640,8 +643,34 @@ static void test_age_probation(void)
     CHECK(age(&a, &newest, "x", iso_at(1), 1000));
     CHECK(age(&other, &newest, "far", far, 1500));
     for (int s = 2; s < 12; s++) {
-        CHECK_EQ_INT(age(&a, &newest, "x", iso_at(s), s * 1000), s >= 6); /* the run began at 1 s */
+        CHECK_EQ_INT(age(&a, &newest, "x", iso_at(s), s * 1000), s >= 5); /* the run began at 0 */
     }
+}
+
+/* Proven means a stable off for the limit, not just accepted for the limit. */
+static void test_age_proven_stable(void)
+{
+    const uint32_t lim = 600000; /* variation */
+    st_sk_age_t a;
+    int64_t newest = ST_SK_NEVER;
+    memset(&a, 0, sizeof a);
+    CHECK(st_sk_age_fresh(&a, &newest, "A", iso_at(100), 0, lim));
+    CHECK(st_sk_age_fresh(&a, &newest, "A", iso_at(400), 600000, lim)); /* T + 300 s: fresh, not proven */
+    /* B has current offsets and is well ahead of A's now. */
+    CHECK(st_sk_age_fresh(&a, &newest, "B", iso_at(1100), 600500, lim));
+    CHECK(!st_sk_age_fresh(&a, &newest, "A", iso_at(400), 601000, lim));
+    CHECK(!st_sk_age_fresh(&a, &newest, "A", iso_at(400), 602000, lim));
+
+    /* A live source with a constant off is proven at the limit: afterwards
+     * it does not care about a path that is far ahead. */
+    st_sk_age_t b;
+    memset(&b, 0, sizeof b);
+    newest = ST_SK_NEVER;
+    for (int s = 0; s <= 700; s += 10) {
+        CHECK(st_sk_age_fresh(&b, &newest, "x", iso_at(s), s * 1000, lim));
+    }
+    CHECK(st_sk_age_fresh(&a, &newest, "far", "2036-01-01T00:00:00Z", 701000, lim));
+    CHECK(st_sk_age_fresh(&b, &newest, "x", iso_at(710), 710000, lim));
 }
 
 /* Which entry a newcomer takes, and when it takes none. */
@@ -980,6 +1009,7 @@ int main(void)
     RUN(test_age_repeat);
     RUN(test_age_spelling);
     RUN(test_age_probation);
+    RUN(test_age_proven_stable);
     RUN(test_age_evict_order);
     RUN(test_age_evicted);
     RUN(test_age_replay);

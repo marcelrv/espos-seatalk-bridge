@@ -372,24 +372,25 @@ bool st_sk_age_fresh(st_sk_age_t *a, int64_t *newest_off, const char *source, co
      * newest off seen on any path; after that only with its own best. */
     const bool newest_ok = *newest_off == ST_SK_NEVER || off >= *newest_off - limit;
     const bool max_ok = a->e[slot].has_max && off >= a->e[slot].max_off - limit;
+    const int64_t drift = off > a->e[slot].stab_off ? off - a->e[slot].stab_off : a->e[slot].stab_off - off;
+    /* Below the limit itself, or a frozen timestamp (drift = elapsed time)
+     * could pass as stable at a short limit. */
+    const int64_t tol = limit / 2 < ST_SK_AGE_STABLE_MS ? limit / 2 : ST_SK_AGE_STABLE_MS;
     if (a->e[slot].proven ? max_ok : newest_ok && (!a->e[slot].has_max || max_ok)) {
         if (!a->e[slot].has_max) {
             a->e[slot].has_max = true;
             a->e[slot].max_off = off;
-            a->e[slot].first_ms = now_ms;
         } else if (off > a->e[slot].max_off) {
             a->e[slot].max_off = off;
         }
-        if (now_ms - a->e[slot].first_ms >= limit) {
+        /* Proven: its off has been stable for the limit, not just accepted. */
+        if (drift > tol) {
+            a->e[slot].stab_off = off;
+            a->e[slot].stab_ms = now_ms;
+        } else if (now_ms - a->e[slot].stab_ms >= limit) {
             a->e[slot].proven = true;
         }
-        a->e[slot].stab_off = off;
-        a->e[slot].stab_ms = now_ms;
     } else {
-        const int64_t drift = off > a->e[slot].stab_off ? off - a->e[slot].stab_off : a->e[slot].stab_off - off;
-        /* Below the limit itself, or a frozen timestamp (drift = elapsed
-         * time) could pass as stable at a short limit. */
-        const int64_t tol = limit / 2 < ST_SK_AGE_STABLE_MS ? limit / 2 : ST_SK_AGE_STABLE_MS;
         if (drift > tol) {
             a->e[slot].stab_off = off;
             a->e[slot].stab_ms = now_ms;
@@ -402,7 +403,6 @@ bool st_sk_age_fresh(st_sk_age_t *a, int64_t *newest_off, const char *source, co
         a->e[slot].has_max = true;
         a->e[slot].proven = true;
         a->e[slot].max_off = off;
-        a->e[slot].first_ms = now_ms;
         a->e[slot].stab_off = off;
         a->e[slot].stab_ms = now_ms;
     }
