@@ -353,7 +353,8 @@ static bool token_number(const char *s, size_t n, double *out)
 
 /* *s at the first character of a value: moves it past the value and
  * remembers where the value began and ended. Strings, numbers, literals and
- * nested objects or arrays are skipped; a string may not hold a backslash. */
+ * nested objects or arrays are skipped; an escape in a string is stepped over
+ * (its content is never used). */
 static bool skip_json_value(const char **s, const char **begin, const char **end)
 {
     int depth = 0;
@@ -362,7 +363,7 @@ static bool skip_json_value(const char **s, const char **begin, const char **end
     for (; *p; p++) {
         if (*p == '"') {
             for (p++; *p && *p != '"'; p++) {
-                if (*p == '\\') {
+                if (*p == '\\' && !*++p) { /* an escape: skip the escaped character */
                     return false;
                 }
             }
@@ -409,7 +410,10 @@ bool st_sk_parse_position(const char *s, double *lat, double *lon)
             return false;
         }
         const char *key = s;
-        while (*s && *s != '"' && *s != '\\') {
+        while (*s && *s != '"') {
+            if (*s == '\\' && !*++s) { /* an escaped key never matches: step over it */
+                return false;
+            }
             s++;
         }
         if (*s != '"') {

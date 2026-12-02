@@ -185,7 +185,7 @@ static void test_parse_position(void)
             "{\"latitude\":1,\"longitude\":2,}", "{\"latitude\":1,\"longitude\":2} x",
             "{\"latitude\":1 \"longitude\":2}", "{latitude:1,\"longitude\":2}", "{\"latitude\":1,\"longitude\":2",
             "{\"latitude\":[1],\"longitude\":2}", "{\"lat\":1,\"lon\":2}", "{\"latitude\":--1,\"longitude\":2}",
-            "{\"latitude\":1,\"longitude\":2,\"x\":\"a\\\"b\"}",
+            "{\"latitude\":1,\"longitude\":2,\"x\":\"a\\",
         };
         for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
             if (st_sk_parse_position(bad[i], &la, &lo)) {
@@ -195,6 +195,9 @@ static void test_parse_position(void)
         }
     }
     CHECK(la == 7 && lo == 8); /* untouched on failure */
+    /* escapes in other members (and keys) are stepped over */
+    CHECK(st_sk_parse_position("{\"x\":\"a\\\"b\\\\\",\"la\\u0074\":0,\"latitude\":1,\"longitude\":2}", &la, &lo) &&
+          la == 1 && lo == 2);
     CHECK(!st_sk_parse_position(NULL, &la, &lo));
     CHECK(!st_sk_parse_position("{\"latitude\":1,\"longitude\":2}", NULL, &lo));
     CHECK(!st_sk_parse_position("{\"latitude\":1,\"longitude\":2}", &la, NULL));
