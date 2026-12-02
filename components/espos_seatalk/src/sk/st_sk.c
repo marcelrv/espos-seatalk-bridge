@@ -742,3 +742,11 @@ const char *st_sk_own_label(void)
 }
 
 #endif /* ESPOS_SEATALK_HAVE_SK */
+
+/* Outside the #ifdef: the table lives in st_sk_map.c, which every build has. */
+#include "st_sk_map.h"
+
+const char *st_sk_src_name(st_quantity_t q)
+{
+    return st_sk_src_name_of(q);
+}

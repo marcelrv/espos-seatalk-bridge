@@ -1,0 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Marcel Verpaalen
+# SPDX-License-Identifier: Apache-2.0
+node_modules/
+# Intermediate build output; the committed bundle is dist-gz/.
+dist/

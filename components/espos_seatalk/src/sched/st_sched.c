@@ -12,6 +12,7 @@
 typedef struct {
     const st_sched_t *s;
     uint32_t stale_ms;
+    int64_t now_ms;
 } get_ctx_t;
 
 static bool value_get(st_quantity_t q, double *value, void *arg)
@@ -21,7 +22,7 @@ static bool value_get(st_quantity_t q, double *value, void *arg)
     if ((int)q <= 0 || q >= ST_Q_COUNT) return false;
     v = &c->s->val[q];
     if (!v->has) return false;
-    if ((c->s->now_ms - v->t_ms) > (int64_t)c->stale_ms) return false;
+    if ((c->now_ms - v->t_ms) > (int64_t)c->stale_ms) return false;
     *value = v->value;
     return true;
 }
@@ -173,6 +174,7 @@ uint8_t st_sched_next(st_sched_t *s, int64_t now_ms, uint8_t *out, uint8_t *cmd,
 
         ctx.s = s;
         ctx.stale_ms = best->cfg.stale_ms;
+        ctx.now_ms = now_ms;
         len = st_codec_encode(best->cmd, value_get, &ctx, out);
         if (len == 0) {
             best->st.stale_skips++;
@@ -193,6 +195,18 @@ uint8_t st_sched_next(st_sched_t *s, int64_t now_ms, uint8_t *out, uint8_t *cmd,
         *next_due_ms = min_due;
     }
     return result;
+}
+
+bool st_sched_has_value(const st_sched_t *s, uint8_t cmd, int64_t now_ms)
+{
+    const st_slot_t *sl = st_sched_slot(s, cmd);
+    get_ctx_t ctx;
+    uint8_t scratch[ST_SCHED_ENCODE_MAX];
+    if (!sl || !sl->info->can_encode) return false;
+    ctx.s = s;
+    ctx.stale_ms = sl->cfg.stale_ms;
+    ctx.now_ms = now_ms;
+    return st_codec_encode(cmd, value_get, &ctx, scratch) > 0;
 }
 
 uint8_t st_sched_retries(const st_sched_t *s, uint8_t cmd)

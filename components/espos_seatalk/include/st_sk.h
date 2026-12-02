@@ -37,6 +37,7 @@
 #pragma once
 
 #include "esp_err.h"
+#include "st_codec.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -61,6 +62,12 @@ void st_sk_get_stats(st_sk_stats_t *out);
 
 /* The $source label this device publishes under (for display and tests). */
 const char *st_sk_own_label(void);
+
+/* Short name of q's Signal K source filter: the config key is "src_<name>"
+ * ("depth", "awa", ...). NULL when q has none (decode-only quantities, the
+ * lamp level). Pure table lookup: callable from any task, also before
+ * st_sk_start() and in builds without the adapter. */
+const char *st_sk_src_name(st_quantity_t q);
 
 #ifdef __cplusplus
 }
