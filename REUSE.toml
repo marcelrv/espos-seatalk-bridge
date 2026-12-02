@@ -14,10 +14,17 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Marcel Verpaalen"
 SPDX-License-Identifier = "Apache-2.0"
 
-# The web UI's page shell and its generated, gzipped bundle (ui/, built by
-# `npm run build`; the sources carry their own headers).
+# The web UI's page shell (ui/; the sources carry their own headers).
 [[annotations]]
-path = ["ui/index.html", "ui/dist-gz/**"]
+path = ["ui/index.html"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Marcel Verpaalen"
 SPDX-License-Identifier = "Apache-2.0"
+
+# The generated, gzipped bundle (`npm run build`): our code and espOS's UI
+# (Apache-2.0) together with Preact, which is MIT licensed.
+[[annotations]]
+path = ["ui/dist-gz/**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = ["2026 Marcel Verpaalen", "2026 Dirk Wahrheit", "2015-present Jason Miller"]
+SPDX-License-Identifier = "Apache-2.0 AND MIT"

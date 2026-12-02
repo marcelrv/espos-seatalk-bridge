@@ -123,13 +123,23 @@ function useLive() {
     const poll = async () => {
       if (busy || document.hidden) return;
       busy = true;
-      const [d, b] = await Promise.allSettled([get<DgramDoc>("/seatalk/datagrams"), get<BusStatus>("/seatalk")]);
+      // Each answer lands on its own, so a slow one never holds the other back.
+      const d = get<DgramDoc>("/seatalk/datagrams").then(
+        (v) => {
+          if (!alive) return;
+          if (v && Array.isArray(v.types)) { setDgrams(v); setDgramError(""); } else setDgramError("unexpected answer");
+        },
+        (e: unknown) => { if (alive) setDgramError(failText(e, "/seatalk/datagrams")); },
+      );
+      const b = get<BusStatus>("/seatalk").then(
+        (v) => {
+          if (!alive) return;
+          if (v) { setBus(v); setBusError(""); } else setBusError("unexpected answer");
+        },
+        (e: unknown) => { if (alive) setBusError(failText(e, "/seatalk")); },
+      );
+      await Promise.allSettled([d, b]);
       busy = false;
-      if (!alive) return;
-      if (d.status === "fulfilled" && d.value && Array.isArray(d.value.types)) { setDgrams(d.value); setDgramError(""); }
-      else setDgramError(d.status === "rejected" ? failText(d.reason, "/seatalk/datagrams") : "unexpected answer");
-      if (b.status === "fulfilled" && b.value) { setBus(b.value); setBusError(""); }
-      else setBusError(b.status === "rejected" ? failText(b.reason, "/seatalk") : "unexpected answer");
     };
     void poll();
     const t = setInterval(() => void poll(), POLL_MS);
@@ -360,7 +370,7 @@ function TypeTable({ rows, cols, cfg, nsSchema, liveError, haveLive }:
                 return (
                   <td key={c.prefix}>
                     {s ? <Value s={s} cfg={cfg} where={`${title} › ${r.group}`} /> : <span class="muted">–</span>}
-                    {c.prefix === "m" && <ModeNote r={r} cfg={cfg} />}
+                    {c.prefix === "m" && <ModeNote r={r} cfg={cfg} old={!!liveError} />}
                   </td>
                 );
               })}
@@ -397,10 +407,12 @@ function caps(d: DgramLive): string {
 }
 
 /** The bridge refuses a mode it cannot honour; say so when what runs is not what is set. */
-function ModeNote({ r, cfg }: { r: TypeRow; cfg: ConfigDoc }) {
+function ModeNote({ r, cfg, old }: { r: TypeRow; cfg: ConfigDoc; old: boolean }) {
   const s = r.byPrefix.get("m");
   const eff = r.live?.mode;
-  if (!s || !r.live?.live || !eff) return null;
+  // Without a current answer the running mode is unknown: a kept one may
+  // predate the setting it would be compared with.
+  if (old || !s || !r.live?.live || !eff) return null;
   const set = cfg[s.ns]?.[s.key];
   if (typeof set !== "string" || set === eff) return null;
   return <div class="small"><Badge kind="warn">in effect: {eff}</Badge></div>;
