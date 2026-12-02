@@ -216,6 +216,7 @@ Pure functions, SI units in and out (Signal K conventions: m, m/s, rad, K; latit
 | 84 | `84 U6 VW XY 0Z 0M RR SS TT` | Autopilot status: heading, target heading, rudder, mode | `navigation.headingMagnetic`, `steering.autopilot.target.headingMagnetic`, `steering.rudderAngle`, `steering.autopilot.state` | → SK (decode only) | – |
 | 89 | `89 U2 VW XY 2Z` | Compass heading, magnetic | `navigation.headingMagnetic` | ↔ | ✓ |
 | 95 | `95 U6 VW XY 0Z 00 RR 00 0T` | Autopilot status while a value is being set (replaces 84): same fields as 84 | as 84 | → SK (decode only) | – |
+| 99 | `99 00 XX` | Compass variation: XX signed degrees, positive = west, so published as −XX (east positive) | `navigation.magneticVariation` | → SK (decode only) | – |
 | 9C | `9C U1 VW RR` | Heading + rudder | `navigation.headingMagnetic`, `steering.rudderAngle` | ↔ | ✓ |
 | 30 | `30 X0 0Y` | Lamp level (ST50 sends `30 70 0X`) | – (internal / optional) | ← ST | **measured** RX |
 
@@ -230,6 +231,8 @@ Heading encoding (53/89/9C): base `deg = (U & 3)*90 + (VW & 0x3F)*2 + corr`. Per
 - The remaining bytes (`SS`, `TT`, high nibbles of bytes 4 and 5) are ignored.
 - A received 84 or 95 does **not** pause our 89/9C transmission: displays such as the ST50 read heading from 89, so an autopilot that sends 84 must not silence it. There is no scheduler change.
 - Both layouts come from Knauf rev. 3.23 and SignalK's parser; they are **not verified against a bus capture**, and 95 is not decoded by SignalK's parser at all.
+
+**99** (3 bytes, decode only, period 0, no `p_` key): `XX` is a signed byte in degrees, positive = **west**; Signal K is east positive, so the published value is −XX in radians (`01` = −1°, `FF` = +1°, `00` = +0). The attribute nibble of byte 1 is ignored. It is sent about every 10 s and only when variation is set on the instrument; no `99` means unknown. Besides being published, a forwarded 99 is also handed to the magnetic fallback (§7.2). The layout comes from Knauf rev. 3.23 and SignalK's parser and is **not verified against a bus capture**.
 
 **Decoder rules:**
 - Respect the unit/flag bits that Signal K's own parser ignores: metric flag in 00 (Y & 4), m/s flag in 11 (0x80), validity/MPH flags in 26.
@@ -275,6 +278,7 @@ Each datagram type (00, 10, 11, 20, ...) has its own entry in the config. The sa
   - `espos_sk_subscribe(path, period)` for each **configured** path. The subscription period throttles the input, and a value only lands in its slot when it's fresher than the slot's rate.
   - **Loop prevention, layer 3:** ignore updates whose `$source` is our own device. Never send a value back to SeaTalk that came from SeaTalk.
   - **Old values:** a value counts as fresh while its timestamp keeps pace with the device's own clock (no wall clock is needed). A frozen or recomputed old value stops after the stale timeout (counted as `sk_stale`); so does a repeat of one timestamp. A source is compared with the newest timestamp seen on any path until its timestamps have kept pace for the timeout, so an old value that arrives before any newer one is accepted (repeatedly, for at most the timeout) only until a newer timestamp shows up on any path, and a live value after it is accepted at once. A source that went back in time, or was refused because another source's clock is ahead, is accepted again once its timestamps have kept pace for the timeout. At most four sources per path: a new one takes the entry of one not heard for the timeout, else it is refused (counted as `sk_stale`). Updates without a readable timestamp are always accepted. A frozen value can still reach the bus for up to twice the timeout: accepted for the timeout here, then kept for the slot's own stale timeout. A `null` for variation always clears it. Limit: a replay of old data at real-time speed or faster looks like a live source, or a clock set forward, and is accepted. For variation the timeout is 10 minutes.
+  - **Magnetic fallback:** magnetic = true − variation, used when the direct magnetic path has not arrived within the stale timeout. Variation from Signal K wins while it is known and at most 10 minutes old; otherwise the variation from the bus (99) is used under the same limit; otherwise there is no fallback. The bus value is handed from the bus task to the Signal K stream task under a spinlock, and only for datagrams whose mode forwards to Signal K. A Signal K `null` clears only the Signal K value. Our own published variation coming back from the server is ignored by the own-source rule.
   - What goes to the bus follows the per-datagram `mode` (§7.1).
 - **Later: autopilot.** `espos_sk_put_handler_register("steering.autopilot.state", …)` and similar PUT handlers → 0x86 keystrokes at HIGH priority.
 - Config through espOS's JSON descriptors (`config/seatalk.json`): idle wait, rates, path allow-list, stale timeouts.

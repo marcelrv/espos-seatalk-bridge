@@ -147,6 +147,15 @@ bool st_sk_age_fresh(st_sk_age_t *a, int64_t *newest_off, const char *source, co
 bool st_sk_derive_mag(bool enabled, int64_t now_ms, double true_v, int64_t mag_ms, double variation,
                       int64_t variation_ms, uint32_t stale_ms, double *mag);
 
+/* Which variation the magnetic fallback uses. A Signal K value wins while it
+ * is known and no older than ST_SK_VARIATION_MAX_AGE_MS (exactly that age is
+ * still valid); otherwise the one from the bus (datagram 99), under the same
+ * limit. A NaN or infinite value, or time ST_SK_NEVER, is unknown. True with
+ * *v and *ms set to the chosen value and its time; false (outputs untouched)
+ * when neither can be used. */
+bool st_sk_pick_variation(int64_t now_ms, double sk_v, int64_t sk_ms, double bus_v, int64_t bus_ms, double *v,
+                          int64_t *ms);
+
 /* Substitution: show SOG as boat speed (datagram 20) and COG as heading
  * (datagram 89/9C), for displays without SOG/COG pages.
  *  OFF      : no substitution;

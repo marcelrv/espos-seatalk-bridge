@@ -39,6 +39,7 @@
     {"name": "m_89", "type": "string", "default": "auto", "enum": ["off", "to_sk", "to_bus", "both", "auto"], "group": "89 compass", "title": "Mode"},
     {"name": "p_89", "type": "int", "default": 1000, "min": 0, "max": 60000, "unit": "ms", "group": "89 compass", "title": "Send period"},
     {"name": "m_95", "type": "string", "default": "auto", "enum": ["off", "to_sk", "to_bus", "both", "auto"], "group": "95 autopilot_setting", "title": "Mode"},
+    {"name": "m_99", "type": "string", "default": "auto", "enum": ["off", "to_sk", "to_bus", "both", "auto"], "group": "99 variation", "title": "Mode"},
     {"name": "m_9c", "type": "string", "default": "auto", "enum": ["off", "to_sk", "to_bus", "both", "auto"], "group": "9C heading_rudder", "title": "Mode"},
     {"name": "p_9c", "type": "int", "default": 0, "min": 0, "max": 60000, "unit": "ms", "group": "9C heading_rudder", "title": "Send period"},
     {"name": "src_depth", "type": "string", "default": "", "maxLength": 64, "group": "Sources", "title": "Source for depth"},

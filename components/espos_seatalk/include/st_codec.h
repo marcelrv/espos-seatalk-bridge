@@ -42,6 +42,7 @@ typedef enum {
     ST_Q_LAMP_LEVEL = 12,            /* 0..3   internal: display backlight level (not SI) */
     ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC = 13, /* rad steering.autopilot.target.headingMagnetic (0..2pi) */
     ST_Q_AUTOPILOT_STATE = 14,       /* code   steering.autopilot.state (ST_V_CODE, st_autopilot_state_t) */
+    ST_Q_MAGNETIC_VARIATION = 15,    /* rad    navigation.magneticVariation (+ = east, -pi..pi) */
     ST_Q_COUNT
 } st_quantity_t;
 

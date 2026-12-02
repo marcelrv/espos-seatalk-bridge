@@ -463,7 +463,7 @@ static void test_table(void)
     st_decoded_t d;
     uint8_t b[8] = {0x87, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
 
-    CHECK_EQ_INT(n, 17);
+    CHECK_EQ_INT(n, 18);
     for (i = 0; i < n; i++) {
         uint8_t o[18];
         uint8_t len;
@@ -517,7 +517,8 @@ static void test_table(void)
     }
     CHECK_EQ_INT(ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC, 13);
     CHECK_EQ_INT(ST_Q_AUTOPILOT_STATE, 14);
-    CHECK_EQ_INT(ST_Q_COUNT, 15);
+    CHECK_EQ_INT(ST_Q_MAGNETIC_VARIATION, 15);
+    CHECK_EQ_INT(ST_Q_COUNT, 16);
     CHECK_EQ_INT(ST_AP_STANDBY, 0);
     CHECK_EQ_INT(ST_AP_AUTO, 1);
     CHECK_EQ_INT(ST_AP_WIND, 2);
@@ -528,6 +529,7 @@ static void test_table(void)
     CHECK(strcmp(st_quantity_name(ST_Q_LAMP_LEVEL), "lamp_level") == 0);
     CHECK(strcmp(st_quantity_name(ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC), "autopilot_target_heading_magnetic") == 0);
     CHECK(strcmp(st_quantity_name(ST_Q_AUTOPILOT_STATE), "autopilot_state") == 0);
+    CHECK(strcmp(st_quantity_name(ST_Q_MAGNETIC_VARIATION), "magnetic_variation") == 0);
     CHECK(strcmp(st_quantity_name(ST_Q_COUNT), "?") == 0);
     CHECK(strcmp(st_quantity_name((st_quantity_t)99), "?") == 0);
 }
@@ -536,10 +538,15 @@ static void test_table(void)
 static uint8_t sample_dgram(uint8_t cmd, uint8_t *o)
 {
     static const uint8_t lamp[] = {0x30, 0x00, 0x0C};
+    static const uint8_t var[] = {0x99, 0x00, 0x01};
     static const uint8_t ap[] = {0x00, 0x36, 0x10, 0x20, 0x02, 0x00, 0x03, 0x00, 0x00};
     if (cmd == 0x30) {
         memcpy(o, lamp, sizeof lamp);
         return sizeof lamp;
+    }
+    if (cmd == 0x99) {
+        memcpy(o, var, sizeof var);
+        return sizeof var;
     }
     if (cmd == 0x84 || cmd == 0x95) {
         memcpy(o, ap, sizeof ap);
@@ -803,6 +810,56 @@ static void test_autopilot(void)
     }
 }
 
+/* ---- 7b. variation (99) ------------------------------------------------ */
+
+static void test_variation(void)
+{
+    static const struct {
+        uint8_t xx;
+        double deg; /* east positive */
+    } c[] = {{0x00, 0}, {0x01, -1}, {0xFF, 1}, {0x7F, -127}, {0x80, 128}, {0x0A, -10}, {0xF6, 10}};
+    const st_dgram_info_t *info = st_codec_info(0x99);
+    size_t i;
+    st_decoded_t d;
+    uint8_t b[4];
+
+    CHECK(info != NULL);
+    if (info) {
+        CHECK_EQ_INT(info->len, 3);
+        CHECK(info->can_decode && !info->can_encode);
+        CHECK_EQ_INT(info->default_period_ms, 0);
+        CHECK_EQ_INT(info->q[0], ST_Q_MAGNETIC_VARIATION);
+        CHECK_EQ_INT(info->q[1], ST_Q_NONE);
+        CHECK(strcmp(info->name, "variation") == 0);
+    }
+    for (i = 0; i < ARRAY_LEN(c); i++) {
+        b[0] = 0x99; b[1] = 0x00; b[2] = c[i].xx;
+        CHECK_EQ_INT(dec(b, 3, &d), ST_DEC_OK);
+        CHECK_EQ_INT(d.n, 1);
+        CHECK_EQ_INT(d.flags, 0);
+        CHECK_EQ_INT(d.v[0].q, ST_Q_MAGNETIC_VARIATION);
+        CHECK_EQ_INT(d.v[0].kind, ST_V_NUMBER);
+        CHECK_NEAR(d.v[0].value, c[i].deg * DEG, 1e-12);
+    }
+    /* 0 is +0.0, not -0.0 */
+    b[0] = 0x99; b[1] = 0x00; b[2] = 0x00;
+    CHECK_EQ_INT(dec(b, 3, &d), ST_DEC_OK);
+    CHECK(d.v[0].value == 0.0 && !signbit(d.v[0].value));
+    /* the attribute nibble (high nibble of byte 1) is ignored */
+    for (i = 0; i < 16; i++) {
+        b[1] = (uint8_t)(i << 4); b[2] = 0x01;
+        CHECK_EQ_INT(dec(b, 3, &d), ST_DEC_OK);
+        CHECK_NEAR(d.v[0].value, -1 * DEG, 1e-12);
+    }
+    /* wrong lengths */
+    memset(b, 0, sizeof b);
+    b[0] = 0x99;
+    CHECK_EQ_INT(dec(b, 2, &d), ST_DEC_BAD_LENGTH);
+    CHECK_EQ_INT(dec(b, 4, &d), ST_DEC_BAD_LENGTH);
+    CHECK_EQ_INT(dec(b, 1, &d), ST_DEC_BAD_LENGTH);
+    CHECK_EQ_INT(st_codec_encode(0x99, all_get, NULL, b), 0);
+}
+
 /* ---- 8. round trip sweeps --------------------------------------------- */
 
 typedef struct {
@@ -891,6 +948,7 @@ int main(void)
     RUN(test_table);
     RUN(test_result_shape);
     RUN(test_autopilot);
+    RUN(test_variation);
     RUN(test_roundtrip_sweep);
     return test_report();
 }
