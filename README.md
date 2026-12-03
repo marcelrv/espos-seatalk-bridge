@@ -8,7 +8,7 @@ Connect legacy Raymarine / Autohelm SeaTalk 1 instruments (such as ST50/ST60 dis
 
 ## Key features
 
-- **Bidirectional bridging** for depth, apparent wind, boat speed (STW), trip & total log, water temperature, SOG, COG, compass heading, rudder angle, GPS position/time/date, magnetic variation, and waypoint navigation; lamp level, GPS fix info, and autopilot status are received only. See the [full datagram reference](docs/datagrams.md).
+- **Bidirectional bridging** for depth, apparent wind, boat speed (STW), trip & total log, water temperature, SOG, COG, compass heading, rudder angle, GPS position/time/date, magnetic variation, and waypoint navigation; lamp level, GPS fix info, autopilot status, and the destination waypoint name and arrival are received only. See the [full datagram reference](docs/datagrams.md).
 - **Safe, polite bus sharing** — uses hardware UART 9-bit framing with per-byte self-echo collision detection, waits for native Raymarine instruments to go first, and holds TX released at boot so it never jams your bus.
 - **Zero-config defaults (`auto` mode)** — forwards SeaTalk instruments to Signal K automatically and only transmits Signal K data onto the bus when no native SeaTalk instrument is already sending that datagram.
 - **Built-in web UI** — live per-datagram status table, per-type direction and send-rate controls, `$source` filters, SOG/COG substitutes, and automatic or one-click OTA firmware updates.

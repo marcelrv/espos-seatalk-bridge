@@ -182,11 +182,11 @@ const char *st_sk_out_path(size_t i)
     if (i < N_QPATHS) {
         return k_qpaths[i].path;
     }
-    if (i == N_QPATHS) {
-        return ST_SK_PATH_POSITION;
-    }
-    if (i == N_QPATHS + 1) {
-        return ST_SK_PATH_DATETIME;
+    static const char *const extra[] = {ST_SK_PATH_POSITION, ST_SK_PATH_DATETIME, ST_SK_PATH_DEST_NAME,
+                                        ST_SK_PATH_ARRIVAL_CIRCLE, ST_SK_PATH_PERPENDICULAR};
+    _Static_assert(N_QPATHS + sizeof extra / sizeof extra[0] == ST_SK_N_OUT, "update ST_SK_N_OUT");
+    if (i < ST_SK_N_OUT) {
+        return extra[i - N_QPATHS];
     }
     return NULL;
 }
@@ -260,6 +260,53 @@ const char *st_sk_code_name(st_quantity_t q, int32_t code)
     return NULL;
 }
 
+/* Appends the len characters of s at buf[*n], JSON-escaped, leaving room for
+ * `reserve` more bytes and the NUL. The text comes from the bus: it can hold
+ * quotes and backslashes (82's characters are 0x30..0x6F) or, when
+ * malformed, any byte. False for a character that is not printable ASCII, or
+ * when it does not fit. */
+static bool put_escaped(char *buf, size_t size, size_t *n, const char *s, size_t len, size_t reserve)
+{
+    for (size_t i = 0; i < len; i++) {
+        const unsigned char c = (unsigned char)s[i];
+        const bool esc = c == '"' || c == '\\';
+        if (c < 0x20 || c > 0x7E || *n + (esc ? 2u : 1u) + reserve + 1u > size) {
+            return false;
+        }
+        if (esc) {
+            buf[(*n)++] = '\\';
+        }
+        buf[(*n)++] = (char)c;
+    }
+    return true;
+}
+
+/* Appends s as it is (no escaping), as put_escaped(). */
+static bool put_raw(char *buf, size_t size, size_t *n, const char *s, size_t reserve)
+{
+    const size_t len = strlen(s);
+    if (*n + len + reserve + 1u > size) {
+        return false;
+    }
+    memcpy(buf + *n, s, len);
+    *n += len;
+    return true;
+}
+
+/* The len characters of s as a JSON string, quotes included. Returns its
+ * length, or 0 (buf is then "") as put_escaped(). size > 0. */
+static size_t json_string(const char *s, size_t len, char *buf, size_t size)
+{
+    size_t n = 0;
+    if (!put_raw(buf, size, &n, "\"", 1) || !put_escaped(buf, size, &n, s, len, 1) ||
+        !put_raw(buf, size, &n, "\"", 0)) {
+        buf[0] = '\0';
+        return 0;
+    }
+    buf[n] = '\0';
+    return n;
+}
+
 size_t st_sk_format_json(const st_value_t *v, char *buf, size_t size)
 {
     if (!buf || size == 0) {
@@ -288,28 +335,7 @@ size_t st_sk_format_json(const st_value_t *v, char *buf, size_t size)
     if (len > max) { /* unterminated */
         return 0;
     }
-    /* The text comes from the bus: it can hold quotes and backslashes (82's
-     * characters are 0x30..0x6F) or, when malformed, any byte. */
-    size_t n = 0;
-    if (size < 3) {
-        return 0;
-    }
-    buf[n++] = '"';
-    for (size_t i = 0; i < len; i++) {
-        const unsigned char c = (unsigned char)s[i];
-        const bool esc = c == '"' || c == '\\';
-        if (c < 0x20 || c > 0x7E || n + (esc ? 2u : 1u) + 2u > size) {
-            buf[0] = '\0';
-            return 0;
-        }
-        if (esc) {
-            buf[n++] = '\\';
-        }
-        buf[n++] = (char)c;
-    }
-    buf[n++] = '"';
-    buf[n] = '\0';
-    return n;
+    return json_string(s, len, buf, size);
 }
 
 bool st_sk_is_own_source(const char *source, const char *hostname)
@@ -1693,4 +1719,171 @@ size_t st_sk_datetime_time(st_sk_dt_t *d, unsigned hour, unsigned min, unsigned 
     }
     if (!d->has_cur || !d->cur_valid || now_ms - d->cur_ms > ST_SK_DATE_MAX_AGE_MS) return 0;
     return st_sk_format_datetime(d->year, d->month, d->day, hour, min, sec, buf, size);
+}
+
+/* ---------------------------------------------------- destination name (A1) */
+
+/* Length of s when it is printable ASCII and NUL-terminated within
+ * ST_TEXT_MAX characters, else -1. */
+static int text_len(const char *s)
+{
+    if (!s) {
+        return -1;
+    }
+    for (int i = 0; i <= ST_TEXT_MAX; i++) {
+        const unsigned char c = (unsigned char)s[i];
+        if (c == '\0') {
+            return i;
+        }
+        if (c < 0x20 || c > 0x7E) {
+            return -1;
+        }
+    }
+    return -1;
+}
+
+size_t st_sk_name_record(st_sk_name_t *s, int32_t record, const char *part, const char *key, int64_t now_ms,
+                         char *buf, size_t size)
+{
+    if (!buf || size == 0) {
+        return 0;
+    }
+    buf[0] = '\0';
+    if (!s) {
+        return 0;
+    }
+    const int plen = text_len(part), klen = text_len(key);
+    const bool held = s->have_first;
+    s->have_first = false;
+    if (plen < 0 || klen < 0) {
+        return 0;
+    }
+    switch (record) {
+    case ST_DEST_SINGLE:
+        return json_string(part, (size_t)plen, buf, size);
+    case ST_DEST_FIRST:
+        memcpy(s->first, part, (size_t)plen + 1);
+        memcpy(s->key, key, (size_t)klen + 1);
+        s->first_ms = now_ms;
+        s->have_first = true;
+        return 0;
+    case ST_DEST_LAST: {
+        if (!held || now_ms - s->first_ms > ST_SK_NAME_JOIN_MS || now_ms < s->first_ms ||
+            strcmp(s->key, key) != 0) {
+            return 0;
+        }
+        char name[2 * ST_TEXT_MAX + 1];
+        const size_t flen = strlen(s->first);
+        memcpy(name, s->first, flen);
+        memcpy(name + flen, part, (size_t)plen + 1);
+        return json_string(name, flen + (size_t)plen, buf, size);
+    }
+    default:
+        return 0;
+    }
+}
+
+/* ------------------------------------------------------------- arrival (A2) */
+
+void st_sk_arrival_update(st_sk_arrival_t *a, bool circle, bool perp, const char *id, int64_t now_ms,
+                          st_sk_note_t out[ST_SK_ARR_N])
+{
+    if (!out) {
+        return;
+    }
+    for (int i = 0; i < ST_SK_ARR_N; i++) {
+        out[i] = ST_SK_NOTE_NONE;
+    }
+    const int ilen = text_len(id);
+    if (!a || ilen < 0) {
+        return;
+    }
+    const bool set[ST_SK_ARR_N] = {circle, perp};
+    const bool same_wp = a->seen && strcmp(a->id, id) == 0;
+    for (int i = 0; i < ST_SK_ARR_N; i++) {
+        if (set[i] && (!a->seen || !a->raised[i] || !same_wp)) {
+            out[i] = ST_SK_NOTE_RAISE;
+        } else if (!set[i] && (!a->seen || a->raised[i])) {
+            out[i] = ST_SK_NOTE_CLEAR;
+        }
+        a->raised[i] = set[i];
+    }
+    memcpy(a->id, id, (size_t)ilen + 1);
+    a->seen = true;
+    a->last_ms = now_ms;
+}
+
+bool st_sk_arrival_expire(st_sk_arrival_t *a, int64_t now_ms, st_sk_note_t out[ST_SK_ARR_N])
+{
+    bool any = false;
+    if (!out) {
+        return false;
+    }
+    for (int i = 0; i < ST_SK_ARR_N; i++) {
+        out[i] = ST_SK_NOTE_NONE;
+    }
+    if (!a || !a->seen || now_ms - a->last_ms <= ST_SK_ARRIVAL_HOLD_MS) {
+        return false;
+    }
+    for (int i = 0; i < ST_SK_ARR_N; i++) {
+        if (a->raised[i]) {
+            out[i] = ST_SK_NOTE_CLEAR;
+            a->raised[i] = false;
+            any = true;
+        }
+    }
+    a->seen = false;
+    return any;
+}
+
+bool st_sk_arrival_restate(const st_sk_arrival_t *a, st_sk_note_t out[ST_SK_ARR_N])
+{
+    bool any = false;
+    if (!out) {
+        return false;
+    }
+    for (int i = 0; i < ST_SK_ARR_N; i++) {
+        out[i] = (a && a->seen && a->raised[i]) ? ST_SK_NOTE_RAISE : ST_SK_NOTE_NONE;
+        any = any || out[i] != ST_SK_NOTE_NONE;
+    }
+    return any;
+}
+
+const char *st_sk_arrival_path(st_sk_arr_t which)
+{
+    switch (which) {
+    case ST_SK_ARR_CIRCLE: return ST_SK_PATH_ARRIVAL_CIRCLE;
+    case ST_SK_ARR_PERP: return ST_SK_PATH_PERPENDICULAR;
+    default: return NULL;
+    }
+}
+
+size_t st_sk_format_arrival(st_sk_arr_t which, st_sk_note_t note, const char *id, char *buf, size_t size)
+{
+    static const char *const what[ST_SK_ARR_N] = {"Arrival circle entered", "Perpendicular passed"};
+    if (!buf || size == 0) {
+        return 0;
+    }
+    buf[0] = '\0';
+    const int ilen = text_len(id);
+    if ((which != ST_SK_ARR_CIRCLE && which != ST_SK_ARR_PERP) || ilen < 0) {
+        return 0;
+    }
+    size_t n = 0;
+    bool ok;
+    if (note == ST_SK_NOTE_RAISE) {
+        ok = put_raw(buf, size, &n, "{\"state\":\"alert\",\"method\":[\"visual\",\"sound\"],\"message\":\"", 0) &&
+             put_raw(buf, size, &n, what[which], 0) && (ilen == 0 || put_raw(buf, size, &n, ": ", 0)) &&
+             put_escaped(buf, size, &n, id, (size_t)ilen, 0) && put_raw(buf, size, &n, "\"}", 0);
+    } else if (note == ST_SK_NOTE_CLEAR) {
+        ok = put_raw(buf, size, &n, "{\"state\":\"normal\",\"method\":[],\"message\":\"\"}", 0);
+    } else {
+        ok = false;
+    }
+    if (!ok) {
+        buf[0] = '\0';
+        return 0;
+    }
+    buf[n] = '\0';
+    return n;
 }

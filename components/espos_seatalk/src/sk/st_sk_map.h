@@ -29,9 +29,10 @@ const char *st_sk_path_of(st_quantity_t q); /* NULL when q has no path */
 
 /* Every path the adapter publishes, for the per-path counters: the
  * st_sk_qpaths() rows in table order (0..ST_SK_N_QPATHS-1; the defective-
- * sensor paths are among them), then ST_SK_PATH_POSITION and
- * ST_SK_PATH_DATETIME. */
-#define ST_SK_N_OUT (ST_SK_N_QPATHS + 2)
+ * sensor paths are among them), then ST_SK_PATH_POSITION,
+ * ST_SK_PATH_DATETIME, ST_SK_PATH_DEST_NAME, ST_SK_PATH_ARRIVAL_CIRCLE and
+ * ST_SK_PATH_PERPENDICULAR. */
+#define ST_SK_N_OUT (ST_SK_N_QPATHS + 5)
 /* Index of path (compared as a string) in that list; -1 when it is not one. */
 int st_sk_out_index(const char *path);
 /* Path of out index i; NULL when i is out of range. */
@@ -537,6 +538,80 @@ void st_sk_datetime_date(st_sk_dt_t *d, unsigned year, unsigned month, unsigned 
  * of the day: then a stale cur publishes nothing until midnight. */
 size_t st_sk_datetime_time(st_sk_dt_t *d, unsigned hour, unsigned min, unsigned sec, int64_t now_ms, char *buf,
                            size_t size);
+
+/* ---- destination name (A1): one or two records, joined here. ---- */
+#define ST_SK_PATH_DEST_NAME "navigation.courseRhumbline.nextPoint.name"
+#define ST_SK_NAME_JOIN_MS 2000 /* the last record at most this long after the first */
+/* the joined name as a JSON string: two records, each character escaped at most once */
+#define ST_SK_JSON_NAME_MAX (2 * ST_TEXT_MAX * 2 + 3)
+
+typedef struct {
+    bool have_first;
+    char first[ST_TEXT_MAX + 1]; /* the first record's part */
+    char key[ST_TEXT_MAX + 1];   /* its last four characters of the name */
+    int64_t first_ms;            /* local time it arrived */
+} st_sk_name_t;
+
+/* An A1 record arrived: record is a st_dest_record_t, part its characters,
+ * key the last four characters of the name it gives. Returns the length of the
+ * name as a JSON string in buf (quotes included, escaped), or 0 when there is
+ * nothing to publish (buf is then ""):
+ *  - SINGLE: part is the name. A held first record is dropped.
+ *  - FIRST: held (replacing one held before); nothing yet.
+ *  - LAST: joined with the held first record, but only when that arrived at
+ *    most ST_SK_NAME_JOIN_MS ago and has the same key; either way the held
+ *    record is dropped. So records of different waypoints are never combined.
+ *  - anything else, or text that is not printable ASCII: nothing, and the held
+ *    record is dropped. */
+size_t st_sk_name_record(st_sk_name_t *s, int32_t record, const char *part, const char *key, int64_t now_ms,
+                         char *buf, size_t size);
+
+/* ---- arrival (A2) as Signal K notifications. ---- */
+#define ST_SK_PATH_ARRIVAL_CIRCLE "notifications.navigation.course.arrivalCircleEntered"
+#define ST_SK_PATH_PERPENDICULAR "notifications.navigation.course.perpendicularPassed"
+#define ST_SK_ARRIVAL_HOLD_MS 10000 /* no A2 for longer than this: both are cleared */
+#define ST_SK_JSON_ARRIVAL_MAX 128
+
+typedef enum { ST_SK_ARR_CIRCLE = 0, ST_SK_ARR_PERP, ST_SK_ARR_N } st_sk_arr_t;
+typedef enum { ST_SK_NOTE_NONE = 0, ST_SK_NOTE_RAISE, ST_SK_NOTE_CLEAR } st_sk_note_t;
+
+typedef struct {
+    bool seen;                     /* an A2 arrived, and the hold has not run out since */
+    bool raised[ST_SK_ARR_N];      /* last published state */
+    char id[ST_TEXT_MAX + 1];      /* waypoint of the last A2 */
+    int64_t last_ms;               /* local time of the last A2 */
+} st_sk_arrival_t;
+
+/* An A2 arrived. out[i] says what to publish for each notification:
+ *  - the first A2 (since start or since the hold ran out) publishes both, a
+ *    raise for a set bit and a clear for a clear one, so a notification left
+ *    raised from before a restart is cleared;
+ *  - after that: a raise when a bit is set and was not, or is still set but
+ *    for another waypoint; a clear when a raised bit is clear; else nothing.
+ * An id that is not printable ASCII of at most ST_TEXT_MAX characters changes
+ * nothing (all NONE). */
+void st_sk_arrival_update(st_sk_arrival_t *a, bool circle, bool perp, const char *id, int64_t now_ms,
+                          st_sk_note_t out[ST_SK_ARR_N]);
+
+/* Called often (on every datagram): when no A2 arrived for more than
+ * ST_SK_ARRIVAL_HOLD_MS, a clear for each raised notification, and the next A2
+ * counts as the first. True when out holds anything to publish. */
+bool st_sk_arrival_expire(st_sk_arrival_t *a, int64_t now_ms, st_sk_note_t out[ST_SK_ARR_N]);
+
+/* A raise for each notification that is raised: to restate them after the
+ * Signal K stream reconnects. True when out holds anything to publish. */
+bool st_sk_arrival_restate(const st_sk_arrival_t *a, st_sk_note_t out[ST_SK_ARR_N]);
+
+/* Path of a notification; NULL for an unknown one. */
+const char *st_sk_arrival_path(st_sk_arr_t which);
+
+/* The notification value:
+ * raise {"state":"alert","method":["visual","sound"],"message":"Arrival circle entered: WP12"}
+ * clear {"state":"normal","method":[],"message":""}
+ * (": <id>" only when id is not empty; escaped). Returns the length, or 0 (buf
+ * is then "") for NONE, an unknown notification, id not printable ASCII or
+ * longer than ST_TEXT_MAX, or a buffer that is too small. */
+size_t st_sk_format_arrival(st_sk_arr_t which, st_sk_note_t note, const char *id, char *buf, size_t size);
 
 #ifdef __cplusplus
 }
