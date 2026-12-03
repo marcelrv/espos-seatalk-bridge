@@ -1,0 +1,46 @@
+// SPDX-FileCopyrightText: 2026 Marcel Verpaalen
+// SPDX-License-Identifier: Apache-2.0
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { ACTIVITY_WINDOW_MS, classifyBus, createTracker, updateActivity } from "./bus_state.ts";
+
+void describe("classifyBus", () => {
+  const healthy = { running: true, bus_held_low: false, no_echo_pause: false };
+
+  void it("reports fault when bus is stopped, held low, or in no-echo pause", () => {
+    assert.equal(classifyBus({ ...healthy, running: false }, true, true).state, "fault");
+    assert.equal(classifyBus({ ...healthy, bus_held_low: true }, true, true).state, "fault");
+    assert.equal(classifyBus({ ...healthy, no_echo_pause: true }, true, false).state, "fault");
+  });
+
+  void it("distinguishes both, rx, tx, and idle when healthy", () => {
+    assert.equal(classifyBus(healthy, true, true).state, "both");
+    assert.equal(classifyBus(healthy, true, false).state, "rx");
+    assert.equal(classifyBus(healthy, false, true).state, "tx");
+    assert.equal(classifyBus(healthy, false, false).state, "idle");
+  });
+});
+
+void describe("updateActivity", () => {
+  void it("establishes baseline on first sample without false activity", () => {
+    const t = createTracker();
+    assert.deepEqual(updateActivity(t, { rx_datagrams: 500, tx_ok: 100 }, 1000), { rx: false, tx: false });
+  });
+
+  void it("tracks RX and TX activity independently and expires after the window", () => {
+    const t = createTracker();
+    updateActivity(t, { rx_datagrams: 10, tx_ok: 20 }, 1000);
+    assert.deepEqual(updateActivity(t, { rx_datagrams: 11, tx_ok: 20 }, 2500), { rx: true, tx: false });
+    assert.deepEqual(updateActivity(t, { rx_datagrams: 11, tx_ok: 21 }, 5500), { rx: true, tx: true });
+    // RX ages out first (2500 + ACTIVITY_WINDOW_MS = 12500), TX still fresh (5500 + 10000 = 15500).
+    assert.deepEqual(updateActivity(t, { rx_datagrams: 11, tx_ok: 21 }, 2500 + ACTIVITY_WINDOW_MS), { rx: false, tx: true });
+    assert.deepEqual(updateActivity(t, { rx_datagrams: 11, tx_ok: 21 }, 5500 + ACTIVITY_WINDOW_MS), { rx: false, tx: false });
+  });
+
+  void it("handles counter resets after device reboot", () => {
+    const t = createTracker();
+    updateActivity(t, { rx_datagrams: 500, tx_ok: 200 }, 1000);
+    // Rebooted: RX already saw 2 datagrams, TX is at 0.
+    assert.deepEqual(updateActivity(t, { rx_datagrams: 2, tx_ok: 0 }, 4000), { rx: true, tx: false });
+  });
+});
