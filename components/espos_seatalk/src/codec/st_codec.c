@@ -675,7 +675,9 @@ static bool enc_waypoint_nav(st_value_get_fn get, void *arg, uint8_t *out)
             f |= 4;
         }
     }
-    if (!(f & 7)) return false;
+    /* Knauf: F = 2, 4, 6, 8 (no cross-track error) cause data errors on the
+     * receivers; F = 1, 3, 5, 7 (| 8) are the valid ones. No XTE, no 85. */
+    if (!(f & 1)) return false;
     out[1] = (uint8_t)(((x & 0xF) << 4) | 0x06);
     out[2] = (uint8_t)(x >> 4);
     out[3] = (uint8_t)(((h & 0xF) << 4) | u);

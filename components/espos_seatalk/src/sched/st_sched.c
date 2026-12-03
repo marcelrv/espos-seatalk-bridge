@@ -345,6 +345,23 @@ bool st_sched_has_value(const st_sched_t *s, uint8_t cmd, int64_t now_ms)
     return encode_slot(s, sl, now_ms, scratch) > 0;
 }
 
+uint8_t st_sched_recheck(st_sched_t *s, uint8_t cmd, int64_t now_ms, uint8_t *out, uint8_t len)
+{
+    st_slot_t *sl = find_slot(s, cmd);
+    uint8_t i, lead_cmd = 0, n;
+    bool is_lead = false;
+    const bool has_lead = st_codec_lead(cmd, &lead_cmd);
+    if (!sl) return len;
+    for (i = 0; i < s->n_slots && !is_lead; i++) {
+        is_lead = st_codec_lead(s->slot[i].cmd, &lead_cmd) && lead_cmd == cmd;
+    }
+    if (!has_lead && !is_lead) return len;
+    if (has_lead && sl->text_gen != s->text_gen) return 0; /* a newer text: its lead goes first */
+    n = encode_slot(s, sl, now_ms, out);
+    if (n > 0) sl->text_gen = s->text_gen; /* the frame is what is held now */
+    return n;
+}
+
 uint8_t st_sched_retries(const st_sched_t *s, uint8_t cmd)
 {
     const st_slot_t *sl = st_sched_slot(s, cmd);

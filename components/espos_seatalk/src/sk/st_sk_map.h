@@ -121,8 +121,9 @@ st_sk_val_t st_sk_parse_value(const char *value_json, double *out);
 
 /* navigation.position as {"latitude":52.1,"longitude":4.9} (further members,
  * such as altitude, are ignored) -> degrees. False unless both members are
- * numbers, finite, within +-90 / +-180, and each appears once. null is not
- * handled here: check st_sk_parse_value() for it first. */
+ * numbers, finite, within +-90 / +-180, and each appears once. Further
+ * members are skipped without a depth limit (they are not checked as JSON
+ * either). null is not handled here: check st_sk_parse_value() for it first. */
 bool st_sk_parse_position(const char *value_json, double *lat, double *lon);
 
 /* navigation.datetime as a JSON string ("2026-12-02T17:05:15.888Z", the
@@ -187,6 +188,13 @@ typedef struct {
     int64_t trans_ms[ST_SK_N_COURSE]; /* local time it arrived */
     char name[ST_SK_N_COURSE][ST_SK_WP_NAME_MAX + 1]; /* last name per family, "" = none */
     int64_t name_ms[ST_SK_N_COURSE];                  /* local time it was received */
+    /* newest update timestamp (Unix ms) of a course number used, and its
+     * value when the last change of destination came (st_sk_wp_number_fresh);
+     * 0 in a zeroed state = none (as ST_SK_NEVER) */
+    bool num_seen[ST_SK_N_COURSE];
+    int64_t num_ts[ST_SK_N_COURSE];
+    bool pre_seen[ST_SK_N_COURSE];
+    int64_t pre_ts[ST_SK_N_COURSE];
 } st_sk_wp_t;
 
 typedef enum {
@@ -257,17 +265,35 @@ st_sk_wp_class_t st_sk_wp_classify(st_sk_wp_t *w, size_t i, uint32_t id, const c
 bool st_sk_wp_course_fresh(const st_sk_wp_t *w, st_sk_course_t f, const char *timestamp, int64_t now_ms,
                            uint32_t hold_ms);
 
+/* A course number of family f with this update timestamp (may be NULL) was
+ * accepted: the newest readable one is remembered, so a change of
+ * destination (st_sk_wp_classify NEW) knows the last number of the old leg. */
+void st_sk_wp_number_used(st_sk_wp_t *w, st_sk_course_t f, const char *timestamp);
+
+/* The test for a course number (85): st_sk_wp_course_fresh, and where that
+ * one does not judge (hold_ms after the change, or the change had no
+ * readable timestamp) the number must be newer than every number of the
+ * family used before the change: a late sample of the old leg never comes
+ * with the new name, also after the hold (the sources may have different
+ * clocks, so the number is compared with the old numbers, not with the
+ * change). This rule ends ST_SK_WP_NAME_MAX_AGE_MS after the change (a
+ * source whose clock went back). Yes when the timestamp is missing or not
+ * readable. */
+bool st_sk_wp_number_fresh(const st_sk_wp_t *w, st_sk_course_t f, const char *timestamp, int64_t now_ms,
+                           uint32_t hold_ms);
+
 /* The last name received for family f (any name path of it, used or not):
  * text NULL or "" clears it. A longer text keeps its last
  * ST_SK_WP_NAME_MAX bytes. */
 void st_sk_wp_name_put(st_sk_wp_t *w, st_sk_course_t f, const char *text, int64_t now_ms);
 
 /* Family f's name while it is no older than ST_SK_WP_NAME_MAX_AGE_MS
- * (exactly that age still counts), with *age_ms (may be NULL) its age; NULL
+ * (exactly that age still counts), with *rx_ms (may be NULL) the local time
+ * it was received (so a restored name keeps its own time); NULL
  * when there is none, it is older, or now_ms is before it. For restoring the
  * name when a family is used again: Signal K server v2 sends nextPoint only
  * when it changes. */
-const char *st_sk_wp_name_get(const st_sk_wp_t *w, st_sk_course_t f, int64_t now_ms, int64_t *age_ms);
+const char *st_sk_wp_name_get(const st_sk_wp_t *w, st_sk_course_t f, int64_t now_ms, int64_t *rx_ms);
 
 /* Which course family is used (see st_sk_course_t). A zeroed state is empty.
  * An update with data (has_data) of family f is used unless a preferred

@@ -153,8 +153,8 @@ typedef bool (*st_text_get_fn)(st_quantity_t q, const char **text, void *arg);
 
 /* Encode datagram 'cmd' into out (>= 18 bytes). Returns the length, or 0
  * when cmd can't be encoded or a required value is missing or not finite
- * (the slot then stays silent; never 0 on the display). Optional inputs: 9C rudder (0 when missing), each field
- * of 85 (see st_codec_encode_ex). 25 needs both
+ * (the slot then stays silent; never 0 on the display). Optional inputs: 9C rudder (0 when missing), bearing
+ * and distance of 85 (see st_codec_encode_ex). 25 needs both
  * total and trip. Out-of-range values are clamped to what the field holds, except latitude and longitude
  * (50, 51: beyond 90 / 180 degrees), time (54: a negative unix time, or one past 1e11 s) and date (56: the same,
  * or a year outside 2000..2255), which are refused. */
@@ -162,9 +162,10 @@ uint8_t st_codec_encode(uint8_t cmd, st_value_get_fn get, void *arg, uint8_t *ou
 
 /* The same, with a text source as well (get_text may be NULL: then 82 is
  * never encoded). arg goes to both. st_codec_encode() is this with NULL.
- *  85: each of cross-track error, bearing and distance is optional; one that
- *      is missing or not finite clears its F bit and is sent as 0. Nothing is
- *      sent when all three are missing. The bearing is the magnetic one when
+ *  85: the cross-track error is required (Knauf: F without it, as 2, 4 or
+ *      6, causes data errors on the receivers); bearing and distance are
+ *      optional: one that is missing or not finite clears its F bit and is
+ *      sent as 0. Nothing is sent without a (finite) cross-track error. The bearing is the magnetic one when
  *      it is there, else the true one (U & 8). Cross-track error beyond
  *      40.95 nm is clamped (the sign stays); a distance is sent in 1/100 nm
  *      (Y & 1) below 10 nm (Knauf), in 1/10 nm from 10 nm up to 409.5 nm, and

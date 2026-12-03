@@ -540,7 +540,7 @@ static void test_text_store(void)
     st_sched_init(&s, 0);
     /* 82 needs 85's data too (see test_waypoint_order): keep it fresh here */
     CHECK(st_sched_set_cfg(&s, 0x85, &c, 0));
-    st_sched_set_value(&s, ST_Q_WAYPOINT_DISTANCE, 2000.0, 0);
+    st_sched_set_value(&s, ST_Q_CROSS_TRACK_ERROR, 10.0, 0);
     CHECK(!st_sched_has_value(&s, 0x82, 0));
     CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "WP1", 1000));
     CHECK(st_sched_has_value(&s, 0x82, 1000));
@@ -665,14 +665,21 @@ static void test_waypoint_order(void)
         CHECK_EQ_INT(g_log.n, 0);
         CHECK(st_sched_slot(&s, 0x82)->st.stale_skips >= skips + 1);
     }
-    /* one fresh field of 85 is enough */
+    /* bearing and distance without the cross-track error: 85 is not sent
+     * (Knauf: F = 6 is a data error), so neither is 82 */
     st_sched_set_value(&s, ST_Q_WAYPOINT_DISTANCE, 2000.0, 32000);
+    st_sched_set_value(&s, ST_Q_WAYPOINT_BEARING_MAGNETIC, 1.0, 32000);
+    CHECK(!st_sched_has_value(&s, 0x82, 32000));
+    st_sched_clear_value(&s, ST_Q_WAYPOINT_DISTANCE);
+    st_sched_clear_value(&s, ST_Q_WAYPOINT_BEARING_MAGNETIC);
+    /* the cross-track error alone is enough */
+    st_sched_set_value(&s, ST_Q_CROSS_TRACK_ERROR, -100.0, 32000);
     CHECK(st_sched_has_value(&s, 0x82, 32000));
     /* and it goes stale with the lead slot's stale_ms (5 s), not 82's own (60 s) */
     CHECK(st_sched_has_value(&s, 0x82, 32000 + 5000));
     CHECK(!st_sched_has_value(&s, 0x82, 32001 + 5000));
     CHECK(s.txt[0].changed);
-    st_sched_clear_value(&s, ST_Q_WAYPOINT_DISTANCE);
+    st_sched_clear_value(&s, ST_Q_CROSS_TRACK_ERROR);
     CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "WP3b", 32000));
 
     /* 85 not sent at all (period 0) but its data fresh: 82 goes on its own. */
@@ -756,6 +763,67 @@ static void test_waypoint_change_in_flight(void)
     st_sched_done(&s, 0x85, ST_TX_OK, t + 60);
     CHECK(!s.txt[0].changed);
     CHECK(st_sched_next(&s, t + 61, buf, &cmd, NULL) == 8 && cmd == 0x82);
+}
+
+/* st_core's quiet-bus wait can be long: before the PHY handoff the frame is
+ * checked again against what is held now (st_sched_recheck). */
+static void test_waypoint_recheck(void)
+{
+    st_sched_t s;
+    uint8_t buf[24], cmd = 0;
+    int64_t t;
+    wp_setup(&s);
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "A", 0));
+    t = st_sched_slot(&s, 0x82)->due_ms;
+
+    /* An 85 for A, then a new destination clears the course during the
+     * wait: the frame is refused and nothing is counted or released. */
+    CHECK(st_sched_next(&s, t, buf, &cmd, NULL) == 9 && cmd == 0x85);
+    st_sched_clear_value(&s, ST_Q_CROSS_TRACK_ERROR);
+    st_sched_clear_value(&s, ST_Q_WAYPOINT_BEARING_MAGNETIC);
+    st_sched_clear_value(&s, ST_Q_WAYPOINT_DISTANCE);
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "B", t + 5));
+    CHECK_EQ_INT(st_sched_recheck(&s, 0x85, t + 30, buf, 9), 0);
+    CHECK_EQ_INT(st_sched_slot(&s, 0x85)->st.sent, 0);
+    CHECK(s.txt[0].changed);
+    CHECK(st_sched_next(&s, t + 31, buf, &cmd, NULL) == 0); /* no course: neither 85 nor 82 */
+
+    /* New numbers: the 85 goes; the name changes during the wait, but the
+     * numbers held are the new ones: the re-encoded 85 releases the newer name. */
+    set_course(&s, t + 40);
+    t = st_sched_slot(&s, 0x82)->due_ms > t + 40 ? st_sched_slot(&s, 0x82)->due_ms : t + 40;
+    CHECK(st_sched_next(&s, t, buf, &cmd, NULL) == 9 && cmd == 0x85);
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "C", t + 5));
+    st_sched_set_value(&s, ST_Q_WAYPOINT_DISTANCE, 3704.0, t + 6); /* 2 nm */
+    memset(buf, 0, sizeof buf);
+    CHECK_EQ_INT(st_sched_recheck(&s, 0x85, t + 30, buf, 9), 9);
+    CHECK_EQ_INT(buf[0], 0x85);
+    CHECK_EQ_INT(((unsigned)buf[5] << 4) | (buf[4] >> 4), 200); /* the distance held now */
+    st_sched_done(&s, 0x85, ST_TX_OK, t + 60);
+    CHECK(!s.txt[0].changed);
+
+    /* An 82 whose name changes during the wait: refused, its new name asks
+     * for a lead first. */
+    CHECK(st_sched_next(&s, t + 61, buf, &cmd, NULL) == 8 && cmd == 0x82);
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "D", t + 62));
+    CHECK_EQ_INT(st_sched_recheck(&s, 0x82, t + 90, buf, 8), 0);
+    CHECK_EQ_INT(st_sched_slot(&s, 0x82)->st.sent, 0);
+    CHECK(st_sched_next(&s, t + 91, buf, &cmd, NULL) == 9 && cmd == 0x85);
+    st_sched_done(&s, 0x85, ST_TX_OK, t + 120);
+    CHECK(st_sched_next(&s, t + 121, buf, &cmd, NULL) == 8 && cmd == 0x82);
+    /* the same name, but the course went stale during the wait: refused */
+    CHECK_EQ_INT(st_sched_recheck(&s, 0x82, t + 40 + 60001, buf, 8), 0);
+    /* still eligible: the same frame */
+    CHECK_EQ_INT(st_sched_recheck(&s, 0x82, t + 150, buf, 8), 8);
+    CHECK_EQ_INT(buf[0], 0x82);
+    st_sched_done(&s, 0x82, ST_TX_OK, t + 150);
+    CHECK_EQ_INT(st_sched_slot(&s, 0x82)->st.sent, 1);
+
+    /* any other datagram: untouched */
+    memset(buf, 0xAA, sizeof buf);
+    CHECK_EQ_INT(st_sched_recheck(&s, 0x10, t, buf, 4), 4);
+    CHECK_EQ_INT(buf[0], 0xAA);
+    CHECK_EQ_INT(st_sched_recheck(&s, 0xEE, t, buf, 4), 4); /* unknown */
 }
 
 /* A pulled-forward 85 that fails keeps its own failure policy: no storm of
@@ -1014,6 +1082,7 @@ int main(void)
     RUN(test_text_store);
     RUN(test_waypoint_order);
     RUN(test_waypoint_change_in_flight);
+    RUN(test_waypoint_recheck);
     RUN(test_waypoint_lead_fails);
     RUN(test_waypoint_new_name_waits_for_numbers);
     RUN(test_waypoint_new_same_stored_name);

@@ -398,15 +398,27 @@ bool st_sk_parse_time(const char *iso, int64_t *ms)
     return true;
 }
 
-/* The number in [s, s + n) as a JSON number (strict characters only). */
-static bool token_number(const char *s, size_t n, double *out)
+/* Host tests replace the allocator to test running out of memory. */
+#ifdef ST_SK_MALLOC
+void *ST_SK_MALLOC(size_t n);
+#else
+#define ST_SK_MALLOC malloc
+#endif
+
+typedef enum { TOKEN_NUMBER, TOKEN_BAD, TOKEN_NO_MEM } token_t;
+
+/* The token in [s, s + n) as a JSON number (strict characters only). */
+static token_t token_number(const char *s, size_t n, double *out)
 {
     char tmp[32];
+    if (n == 0) {
+        return TOKEN_BAD;
+    }
     /* A longer token is still a valid number (trailing zeros): copy it to
      * the heap rather than refuse the whole position. */
-    char *buf = n < sizeof tmp ? tmp : malloc(n + 1);
-    if (n == 0 || !buf) {
-        return false;
+    char *buf = n < sizeof tmp ? tmp : ST_SK_MALLOC(n + 1);
+    if (!buf) {
+        return TOKEN_NO_MEM;
     }
     memcpy(buf, s, n);
     buf[n] = '\0';
@@ -414,7 +426,7 @@ static bool token_number(const char *s, size_t n, double *out)
     if (buf != tmp) {
         free(buf);
     }
-    return ok;
+    return ok ? TOKEN_NUMBER : TOKEN_BAD;
 }
 
 /* One escape of a member name, *s just past the backslash: moves past it.
@@ -560,14 +572,46 @@ static const char *json_value_end(const char *p, int depth)
 }
 
 /* *s at the first character of a value: moves it past the value and
- * remembers where the value began and ended. False when the value is not
- * valid JSON (json_value_end), so an object with a broken member we ignore
- * is still refused. */
-static bool skip_json_value(const char **s, const char **begin, const char **end)
+ * remembers where the value began and ended. strict: false when the value
+ * is not valid JSON (json_value_end, at most JSON_MAX_DEPTH deep), so an
+ * object with a broken member we ignore is still refused. Not strict (as
+ * navigation.position always was): strings, numbers, literals and nested
+ * objects or arrays of any depth are stepped over without recursion, only
+ * the brackets and string ends counted (the content is never used). */
+static bool skip_json_value(const char **s, const char **begin, const char **end, bool strict)
 {
-    const char *p = json_value_end(*s, 1);
-    if (!p) {
-        return false;
+    const char *p = *s;
+    if (strict) {
+        p = json_value_end(p, 1);
+        if (!p) {
+            return false;
+        }
+    } else {
+        size_t depth = 0;
+        for (; *p; p++) {
+            if (*p == '"') {
+                for (p++; *p && *p != '"'; p++) {
+                    if (*p == '\\' && !*++p) { /* an escape: skip the escaped character */
+                        return false;
+                    }
+                }
+                if (!*p) {
+                    return false;
+                }
+            } else if (*p == '{' || *p == '[') {
+                depth++;
+            } else if (*p == '}' || *p == ']') {
+                if (depth == 0) {
+                    break;
+                }
+                depth--;
+            } else if (depth == 0 && (*p == ',' || is_ws(*p))) {
+                break;
+            }
+        }
+        if (depth != 0 || p == *s) {
+            return false;
+        }
     }
     *begin = *s;
     *end = p;
@@ -580,8 +624,9 @@ static bool skip_json_value(const char **s, const char **begin, const char **end
 typedef bool (*member_fn_t)(const char *key, size_t kn, const char *vb, const char *ve, void *ctx);
 
 /* Walks the JSON object at s (with nothing but spaces after it) and calls fn
- * for every member. False when it is not an object or fn says so. */
-static bool walk_object(const char *s, member_fn_t fn, void *ctx)
+ * for every member. False when it is not an object or fn says so. strict:
+ * see skip_json_value. */
+static bool walk_object(const char *s, bool strict, member_fn_t fn, void *ctx)
 {
     while (is_ws(*s)) {
         s++;
@@ -636,7 +681,7 @@ static bool walk_object(const char *s, member_fn_t fn, void *ctx)
                 s++;
             }
             const char *vb, *ve;
-            if (!skip_json_value(&s, &vb, &ve) || !fn(key, kn, vb, ve, ctx)) {
+            if (!skip_json_value(&s, &vb, &ve, strict) || !fn(key, kn, vb, ve, ctx)) {
                 return false;
             }
             while (is_ws(*s)) {
@@ -661,6 +706,7 @@ static bool walk_object(const char *s, member_fn_t fn, void *ctx)
 typedef struct {
     double la, lo;
     bool have_la, have_lo;
+    bool no_mem; /* a coordinate could not be read for lack of memory */
 } pos_ctx_t;
 
 static bool pos_member(const char *key, size_t kn, const char *vb, const char *ve, void *ctx)
@@ -672,7 +718,12 @@ static bool pos_member(const char *key, size_t kn, const char *vb, const char *v
         return true;
     }
     double v;
-    if ((is_lat ? p->have_la : p->have_lo) || !token_number(vb, (size_t)(ve - vb), &v)) {
+    if (is_lat ? p->have_la : p->have_lo) {
+        return false;
+    }
+    const token_t t = token_number(vb, (size_t)(ve - vb), &v);
+    if (t != TOKEN_NUMBER) {
+        p->no_mem = t == TOKEN_NO_MEM;
         return false;
     }
     if (is_lat) {
@@ -685,10 +736,14 @@ static bool pos_member(const char *key, size_t kn, const char *vb, const char *v
     return true;
 }
 
-bool st_sk_parse_position(const char *s, double *lat, double *lon)
+/* st_sk_parse_position, and *no_mem: it failed for lack of memory (not
+ * because the position is invalid). */
+static bool parse_position(const char *s, double *lat, double *lon, bool *no_mem)
 {
     pos_ctx_t p = {0};
-    if (!s || !lat || !lon || !walk_object(s, pos_member, &p)) {
+    *no_mem = false;
+    if (!s || !lat || !lon || !walk_object(s, false, pos_member, &p)) {
+        *no_mem = p.no_mem;
         return false;
     }
     if (!p.have_la || !p.have_lo || !isfinite(p.la) || !isfinite(p.lo) || fabs(p.la) > 90.0 || fabs(p.lo) > 180.0) {
@@ -697,6 +752,12 @@ bool st_sk_parse_position(const char *s, double *lat, double *lon)
     *lat = p.la;
     *lon = p.lo;
     return true;
+}
+
+bool st_sk_parse_position(const char *s, double *lat, double *lon)
+{
+    bool no_mem;
+    return parse_position(s, lat, lon, &no_mem);
 }
 
 /* ---- waypoint names ---- */
@@ -920,15 +981,19 @@ static bool name_member(const char *key, size_t kn, const char *vb, const char *
         const size_t n = (size_t)(ve - vb);
         /* A valid position can be longer than tmp (many digits): take it from
          * the heap then, so an unnamed point never loses its identity. */
-        char *p = n < sizeof tmp ? tmp : malloc(n + 1);
+        char *p = n < sizeof tmp ? tmp : ST_SK_MALLOC(n + 1);
         if (!p) {
             return false; /* no identity read: reject the update, never take it as unknown */
         }
         memcpy(p, vb, n);
         p[n] = '\0';
-        c->have_pos = st_sk_parse_position(p, &c->lat, &c->lon);
+        bool no_mem;
+        c->have_pos = parse_position(p, &c->lat, &c->lon, &no_mem);
         if (p != tmp) {
             free(p);
+        }
+        if (no_mem) {
+            return false; /* the same: a coordinate could not be read */
         }
         /* -0 is the same place as 0: one identity for both */
         if (c->lat == 0.0) {
@@ -979,7 +1044,7 @@ bool st_sk_parse_point_id(const char *value_json, char *buf, size_t size, uint32
     }
     name_ctx_t c = {buf, size, false, 0, 0, false, 0.0, 0.0};
     buf[0] = '\0';
-    const bool ok = walk_object(value_json, name_member, &c);
+    const bool ok = walk_object(value_json, true, name_member, &c);
     if (!ok) {
         buf[0] = '\0';
         return false;
@@ -1070,6 +1135,8 @@ st_sk_wp_class_t st_sk_wp_classify(st_sk_wp_t *w, size_t i, uint32_t id, const c
         w->trans[f] = true;
         w->trans_ts[f] = st_sk_parse_time(timestamp, &ts) ? ts : ST_SK_NEVER;
         w->trans_ms[f] = now_ms;
+        w->pre_seen[f] = w->num_seen[f]; /* the last number of the old leg */
+        w->pre_ts[f] = w->num_ts[f];
     }
     w->id[i] = id;
     w->id_gen[i] = *gen;
@@ -1086,6 +1153,35 @@ bool st_sk_wp_course_fresh(const st_sk_wp_t *w, st_sk_course_t f, const char *ti
     }
     int64_t ts;
     return !st_sk_parse_time(timestamp, &ts) || ts >= w->trans_ts[f - 1];
+}
+
+void st_sk_wp_number_used(st_sk_wp_t *w, st_sk_course_t f, const char *timestamp)
+{
+    int64_t ts;
+    if (!w || f <= ST_SK_COURSE_NONE || (int)f > ST_SK_N_COURSE || !st_sk_parse_time(timestamp, &ts)) {
+        return;
+    }
+    if (!w->num_seen[f - 1] || ts > w->num_ts[f - 1]) {
+        w->num_seen[f - 1] = true;
+        w->num_ts[f - 1] = ts;
+    }
+}
+
+bool st_sk_wp_number_fresh(const st_sk_wp_t *w, st_sk_course_t f, const char *timestamp, int64_t now_ms,
+                           uint32_t hold_ms)
+{
+    if (!st_sk_wp_course_fresh(w, f, timestamp, now_ms, hold_ms)) {
+        return false;
+    }
+    if (!w || f <= ST_SK_COURSE_NONE || (int)f > ST_SK_N_COURSE || !w->trans[f - 1] || !w->pre_seen[f - 1]) {
+        return true;
+    }
+    const int64_t since = now_ms - w->trans_ms[f - 1];
+    if ((w->trans_ts[f - 1] != ST_SK_NEVER && since <= (int64_t)hold_ms) || since > ST_SK_WP_NAME_MAX_AGE_MS) {
+        return true; /* judged by st_sk_wp_course_fresh, or the rule has ended */
+    }
+    int64_t ts;
+    return !st_sk_parse_time(timestamp, &ts) || ts > w->pre_ts[f - 1];
 }
 
 void st_sk_wp_name_put(st_sk_wp_t *w, st_sk_course_t f, const char *text, int64_t now_ms)
@@ -1113,7 +1209,7 @@ void st_sk_wp_name_put(st_sk_wp_t *w, st_sk_course_t f, const char *text, int64_
     w->name_ms[f - 1] = now_ms;
 }
 
-const char *st_sk_wp_name_get(const st_sk_wp_t *w, st_sk_course_t f, int64_t now_ms, int64_t *age_ms)
+const char *st_sk_wp_name_get(const st_sk_wp_t *w, st_sk_course_t f, int64_t now_ms, int64_t *rx_ms)
 {
     if (!w || f <= ST_SK_COURSE_NONE || (int)f > ST_SK_N_COURSE || !w->name[f - 1][0]) {
         return NULL;
@@ -1122,8 +1218,8 @@ const char *st_sk_wp_name_get(const st_sk_wp_t *w, st_sk_course_t f, int64_t now
     if (age < 0 || age > ST_SK_WP_NAME_MAX_AGE_MS) {
         return NULL;
     }
-    if (age_ms) {
-        *age_ms = age;
+    if (rx_ms) {
+        *rx_ms = w->name_ms[f - 1];
     }
     return w->name[f - 1];
 }

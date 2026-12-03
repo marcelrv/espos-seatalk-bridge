@@ -28,7 +28,9 @@ typedef struct {
     uint8_t b[ST_MAX_DATAGRAM];
 } once_item_t;
 
-typedef enum { SEND_OK, SEND_COLLISION, SEND_NO_ECHO, SEND_BUSY } send_result_t;
+/* SEND_STALE: a periodic 82/85 frame no longer matched what is held after
+ * the quiet-bus wait (st_sched_recheck): not sent, nothing counted. */
+typedef enum { SEND_OK, SEND_COLLISION, SEND_NO_ECHO, SEND_BUSY, SEND_STALE } send_result_t;
 
 static st_core_config_t s_cfg;
 static SemaphoreHandle_t s_lock; /* guards everything below except the task-only state */
@@ -170,8 +172,11 @@ static bool may_send(void)
 /* ------------------------------------------------------------------ TX */
 
 /* Polite idle wait, then one attempt. retries > 0 adds the collision back-off
- * on top of the idle wait (spec 5.2 rule 2). */
-static send_result_t send_polite(const uint8_t *b, uint8_t len, uint8_t retries)
+ * on top of the idle wait (spec 5.2 rule 2). recheck: b is a periodic
+ * datagram of the scheduler (b holds ST_MAX_DATAGRAM bytes); after the wait,
+ * which can be long, st_sched_recheck() re-encodes an 82/85 from what is held
+ * now, or refuses it (SEND_STALE). */
+static send_result_t send_polite(uint8_t *b, uint8_t len, uint8_t retries, bool recheck)
 {
     LOCK();
     uint32_t quiet = s_idle_us + rand_range(0, s_jitter_us);
@@ -207,6 +212,14 @@ static send_result_t send_polite(const uint8_t *b, uint8_t len, uint8_t retries)
     UNLOCK();
     if (!quiet_ok) {
         return SEND_BUSY;
+    }
+    if (recheck) {
+        LOCK();
+        len = st_sched_recheck(&s_sched, b[0], now_ms(), b, len);
+        UNLOCK();
+        if (!len) {
+            return SEND_STALE;
+        }
     }
 
     const st_tx_result_t r = st_phy_send(b, len, NULL);
@@ -251,7 +264,9 @@ static void send_once_item(const once_item_t *it)
 {
     for (uint8_t retries = 0;; retries++) {
         process_rx();
-        const send_result_t r = send_polite(it->b, it->len, retries);
+        uint8_t b[sizeof it->b];
+        memcpy(b, it->b, sizeof b);
+        const send_result_t r = send_polite(b, it->len, retries, false);
         count_result(r, retries);
         if (r == SEND_COLLISION && retries < ST_SCHED_MAX_RETRIES) {
             continue;
@@ -281,7 +296,10 @@ static bool send_periodic(int64_t *next_due)
         return false;
     }
 
-    const send_result_t r = send_polite(buf, len, retries);
+    const send_result_t r = send_polite(buf, len, retries, true);
+    if (r == SEND_STALE) {
+        return true; /* the slot stays due: st_sched_next() decides again */
+    }
     count_result(r, retries);
     st_tx_result_t tr;
     switch (r) {
@@ -319,7 +337,7 @@ static void run_selftest(st_selftest_result_t *res)
         for (int i = 0; i < 16; i++) {
             buf[2 + i] = (uint8_t)(idx * 16 + i);
         }
-        const send_result_t r = may_send() ? send_polite(buf, SELFTEST_LEN, 0) : SEND_BUSY;
+        const send_result_t r = may_send() ? send_polite(buf, SELFTEST_LEN, 0, false) : SEND_BUSY;
         switch (r) {
         case SEND_OK:
             res->ok++;
@@ -484,26 +502,62 @@ esp_err_t st_core_set_value(st_quantity_t q, double value)
     return ESP_OK;
 }
 
-esp_err_t st_core_set_text(st_quantity_t q, const char *text)
+static bool q_valid(st_quantity_t q)
 {
-    return st_core_set_text_aged(q, text, 0);
+    return (int)q > ST_Q_NONE && (int)q < ST_Q_COUNT;
 }
 
-esp_err_t st_core_set_text_aged(st_quantity_t q, const char *text, uint32_t age_ms)
+/* Under the lock: text q = text received at t_ms, NULL clears it. */
+static bool put_text(st_quantity_t q, const char *text, int64_t t_ms)
 {
-    if ((int)q <= ST_Q_NONE || (int)q >= ST_Q_COUNT) {
+    if (!text) {
+        st_sched_clear_text(&s_sched, q);
+        return true;
+    }
+    return st_sched_set_text(&s_sched, q, text, t_ms);
+}
+
+esp_err_t st_core_set_text(st_quantity_t q, const char *text)
+{
+    if (!q_valid(q)) {
         return ESP_ERR_INVALID_ARG;
     }
     if (!s_lock) {
         return ESP_ERR_INVALID_STATE;
     }
-    bool ok = true;
     LOCK();
-    if (!text) {
-        st_sched_clear_text(&s_sched, q);
-    } else {
-        ok = st_sched_set_text(&s_sched, q, text, now_ms() - (int64_t)age_ms);
+    const bool ok = put_text(q, text, now_ms());
+    UNLOCK();
+    if (s_task) {
+        xTaskNotifyGive(s_task);
     }
+    return ok ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+esp_err_t st_core_change_leg(const st_quantity_t *clear, size_t n_clear, st_quantity_t q, const char *text,
+                             int64_t text_ms)
+{
+    if (!q_valid(q) || (n_clear && !clear)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    for (size_t i = 0; i < n_clear; i++) {
+        if (!q_valid(clear[i])) {
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
+    if (!s_lock) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    LOCK();
+    const int64_t now = now_ms();
+    for (size_t i = 0; i < n_clear; i++) {
+        st_sched_clear_value(&s_sched, clear[i]);
+    }
+    /* Cleared first: the text of a new leg is always a change (it asks for
+     * its lead), even when it stores the same bytes as the previous one. A
+     * receipt time in the future counts as now. */
+    st_sched_clear_text(&s_sched, q);
+    const bool ok = put_text(q, text, text_ms < now ? text_ms : now);
     UNLOCK();
     if (s_task) {
         xTaskNotifyGive(s_task);

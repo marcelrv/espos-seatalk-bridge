@@ -190,6 +190,19 @@ bool st_sched_has_value(const st_sched_t *s, uint8_t cmd, int64_t now_ms);
  * caller can sleep until then. The slot stays due until st_sched_done(). */
 uint8_t st_sched_next(st_sched_t *s, int64_t now_ms, uint8_t *out, uint8_t *cmd, int64_t *next_due_ms);
 
+/* Just before cmd's datagram (from st_sched_next) goes to the PHY, after
+ * st_core's quiet-bus wait, during which Signal K can change the course: a
+ * datagram with a lead, or one that leads another (82, 85), is encoded again
+ * from what is held now into out, and its new length returned. 0 when it can
+ * no longer go: its values went stale or were cleared (a new destination),
+ * or the text it carries changed after it was encoded (that text needs its
+ * own lead first). Then the caller drops the frame and does not call
+ * st_sched_done(): the slot stays due and st_sched_next() decides again
+ * (nothing counted, no lead released). A re-encoded lead counts as encoded
+ * now (it releases the text held now). Any other datagram: len, out
+ * untouched. */
+uint8_t st_sched_recheck(st_sched_t *s, uint8_t cmd, int64_t now_ms, uint8_t *out, uint8_t len);
+
 /* Retries already made for cmd's current datagram (0 on the first attempt);
  * st_core uses it to choose the back-off. */
 uint8_t st_sched_retries(const st_sched_t *s, uint8_t cmd);

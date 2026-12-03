@@ -2458,75 +2458,80 @@ static void test_send_waypoint_nav(void)
     CHECK_EQ_INT(o[6], 0x49);
 
     /* Distance, Knauf: 5.13 nm and 51.3 nm are both ZZZ = 0x201, Y & 1 for
-     * the 1/100 scale; the same bytes as the decoder's vectors. */
+     * the 1/100 scale; the decoder's vectors with a cross-track error of 0
+     * (F & 1: 85 is never sent without one). */
     memset(&s, 0, sizeof s);
+    set(&s, ST_Q_CROSS_TRACK_ERROR, 0.0);
     set(&s, ST_Q_WAYPOINT_DISTANCE, 5.13 * NM);
     {
-        static const uint8_t lit[] = {0x85, 0x06, 0x00, 0x00, 0x10, 0x20, 0x14, 0x00, 0xEB};
+        static const uint8_t lit[] = {0x85, 0x06, 0x00, 0x00, 0x10, 0x20, 0x15, 0x00, 0xEA};
         expect85(&s, lit, __LINE__);
     }
     set(&s, ST_Q_WAYPOINT_DISTANCE, 51.3 * NM);
     {
-        static const uint8_t lit[] = {0x85, 0x06, 0x00, 0x00, 0x10, 0x20, 0x04, 0x00, 0xFB};
+        static const uint8_t lit[] = {0x85, 0x06, 0x00, 0x00, 0x10, 0x20, 0x05, 0x00, 0xFA};
         expect85(&s, lit, __LINE__);
     }
     /* scale edges, Knauf: 1/100 below 10 nm, 1/10 from 10 nm up to 409.5 nm,
      * beyond that or negative left out */
     set(&s, ST_Q_WAYPOINT_DISTANCE, 9.99 * NM);
     CHECK_EQ_INT(enc85(&s, o), 9);
-    CHECK_EQ_INT(o[6], 0x14);
+    CHECK_EQ_INT(o[6], 0x15);
     CHECK_EQ_INT(((unsigned)o[5] << 4) | (o[4] >> 4), 999);
     set(&s, ST_Q_WAYPOINT_DISTANCE, 10.0 * NM);
     CHECK_EQ_INT(enc85(&s, o), 9);
-    CHECK_EQ_INT(o[6], 0x04);
+    CHECK_EQ_INT(o[6], 0x05);
     CHECK_EQ_INT(((unsigned)o[5] << 4) | (o[4] >> 4), 100);
     set(&s, ST_Q_WAYPOINT_DISTANCE, 10.04 * NM);
     CHECK_EQ_INT(enc85(&s, o), 9);
-    CHECK_EQ_INT(o[6], 0x04);
+    CHECK_EQ_INT(o[6], 0x05);
     CHECK_EQ_INT(((unsigned)o[5] << 4) | (o[4] >> 4), 100);
     set(&s, ST_Q_WAYPOINT_DISTANCE, 40.95 * NM);
     CHECK_EQ_INT(enc85(&s, o), 9);
-    CHECK_EQ_INT(o[6], 0x04);
+    CHECK_EQ_INT(o[6], 0x05);
     CHECK_EQ_INT(((unsigned)o[5] << 4) | (o[4] >> 4), 410);
     set(&s, ST_Q_WAYPOINT_DISTANCE, 409.5 * NM);
     CHECK_EQ_INT(enc85(&s, o), 9);
     CHECK_EQ_INT(((unsigned)o[5] << 4) | (o[4] >> 4), 4095);
     set(&s, ST_Q_WAYPOINT_DISTANCE, 409.6 * NM);
-    CHECK_EQ_INT(enc85(&s, o), 0); /* the only field, and it does not fit */
+    CHECK_EQ_INT(enc85(&s, o), 9);
+    CHECK_EQ_INT(o[6], 0x01); /* does not fit: F & 4 clear */
     /* the range is checked before rounding */
     set(&s, ST_Q_WAYPOINT_DISTANCE, 9.996 * NM);
     CHECK_EQ_INT(enc85(&s, o), 9);
-    CHECK_EQ_INT(o[6], 0x14); /* 1/100 nm as 10.00, not 1/10 */
+    CHECK_EQ_INT(o[6], 0x15); /* 1/100 nm as 10.00, not 1/10 */
     CHECK_EQ_INT(((unsigned)o[5] << 4) | (o[4] >> 4), 1000);
     set(&s, ST_Q_WAYPOINT_DISTANCE, 409.54 * NM);
-    CHECK_EQ_INT(enc85(&s, o), 0); /* not sent as 409.5 */
-    set(&s, ST_Q_WAYPOINT_DISTANCE, 409.54 * NM);
-    set(&s, ST_Q_CROSS_TRACK_ERROR, 0.1 * NM);
     CHECK_EQ_INT(enc85(&s, o), 9);
-    CHECK_EQ_INT(o[6] & 0x0F, 0x01); /* F & 4 clear */
-    s.has[ST_Q_CROSS_TRACK_ERROR] = false;
+    CHECK_EQ_INT(o[6], 0x01); /* not sent as 409.5 */
     set(&s, ST_Q_WAYPOINT_DISTANCE, -1.0);
-    CHECK_EQ_INT(enc85(&s, o), 0);
+    CHECK_EQ_INT(enc85(&s, o), 9);
+    CHECK_EQ_INT(o[6], 0x01);
     set(&s, ST_Q_WAYPOINT_DISTANCE, 0.0);
     CHECK_EQ_INT(enc85(&s, o), 9);
-    CHECK_EQ_INT(o[6], 0x14);
+    CHECK_EQ_INT(o[6], 0x15);
+    /* without the cross-track error a distance alone (F = 4) is not sent */
+    s.has[ST_Q_CROSS_TRACK_ERROR] = false;
+    CHECK_EQ_INT(enc85(&s, o), 0);
 
     /* Bearing 246.5 degrees: quadrant 2, 133 half degrees = 0x85 -> VU = 52,
      * W = 8. Magnetic wins over true; true alone sets U & 8. */
     memset(&s, 0, sizeof s);
+    set(&s, ST_Q_CROSS_TRACK_ERROR, 0.0);
     set(&s, ST_Q_WAYPOINT_BEARING_TRUE, 10.0 * DEG);
     set(&s, ST_Q_WAYPOINT_BEARING_MAGNETIC, 246.5 * DEG);
     {
-        static const uint8_t lit[] = {0x85, 0x06, 0x00, 0x52, 0x08, 0x00, 0x02, 0x00, 0xFD};
+        static const uint8_t lit[] = {0x85, 0x06, 0x00, 0x52, 0x08, 0x00, 0x03, 0x00, 0xFC};
         expect85(&s, lit, __LINE__);
         CHECK_EQ_INT(dec(lit, 9, &d), ST_DEC_OK);
         CHECK(find_q(&d, ST_Q_WAYPOINT_BEARING_MAGNETIC) != NULL && find_q(&d, ST_Q_WAYPOINT_BEARING_TRUE) == NULL);
     }
     memset(&s, 0, sizeof s);
+    set(&s, ST_Q_CROSS_TRACK_ERROR, 0.0);
     set(&s, ST_Q_WAYPOINT_BEARING_TRUE, 246.5 * DEG);
     set(&s, ST_Q_WAYPOINT_BEARING_MAGNETIC, NAN); /* not finite: missing */
     {
-        static const uint8_t lit[] = {0x85, 0x06, 0x00, 0x5A, 0x08, 0x00, 0x02, 0x00, 0xFD};
+        static const uint8_t lit[] = {0x85, 0x06, 0x00, 0x5A, 0x08, 0x00, 0x03, 0x00, 0xFC};
         expect85(&s, lit, __LINE__);
         CHECK_EQ_INT(dec(lit, 9, &d), ST_DEC_OK);
         v = find_q(&d, ST_Q_WAYPOINT_BEARING_TRUE);
@@ -2572,6 +2577,22 @@ static void test_send_waypoint_nav(void)
     CHECK_EQ_INT(enc85(&s, o), 0); /* nothing to send */
     set(&s, ST_Q_CROSS_TRACK_ERROR, INFINITY);
     CHECK_EQ_INT(enc85(&s, o), 0);
+    /* Knauf: F = 2, 4, 6 (no cross-track error) cause data errors: bearing
+     * and distance without a (finite) cross-track error send nothing. */
+    {
+        int m;
+        for (m = 1; m < 4; m++) {
+            memset(&s, 0, sizeof s);
+            if (m & 1) set(&s, ST_Q_WAYPOINT_BEARING_MAGNETIC, 90.0 * DEG);
+            if (m & 2) set(&s, ST_Q_WAYPOINT_DISTANCE, 1.5 * NM);
+            CHECK_EQ_INT(enc85(&s, o), 0);
+            set(&s, ST_Q_CROSS_TRACK_ERROR, NAN);
+            CHECK_EQ_INT(enc85(&s, o), 0);
+            set(&s, ST_Q_CROSS_TRACK_ERROR, 0.4 * NM);
+            CHECK_EQ_INT(enc85(&s, o), 9);
+            CHECK_EQ_INT(o[6] & 0x0F, 0x09 | (m & 1 ? 2 : 0) | (m & 2 ? 4 : 0));
+        }
+    }
 
     /* Round trips: every field within half a step, the complement valid. */
     {
@@ -2590,8 +2611,11 @@ static void test_send_waypoint_nav(void)
             a = find_q(&d, ST_Q_CROSS_TRACK_ERROR);
             b = find_q(&d, ST_Q_WAYPOINT_BEARING_TRUE);
             c = find_q(&d, ST_Q_WAYPOINT_DISTANCE);
-            if (!a || !b || !c || fabs(a->value - xte) > 0.005 * NM + 1e-6 || angdiff(b->value, brg) > 0.25 * DEG + 1e-9 ||
-                fabs(c->value - dist) > step / 2 * NM + 1e-6 || (fabs(xte) >= 0.005 * NM && (a->value < 0) != (xte < 0))) {
+            /* fail closed: a NaN error never passes a <= */
+            if (!a || !b || !c || !isfinite(a->value) || !isfinite(b->value) || !isfinite(c->value) ||
+                !(fabs(a->value - xte) <= 0.005 * NM + 1e-6) || !(angdiff(b->value, brg) <= 0.25 * DEG + 1e-9) ||
+                !(fabs(c->value - dist) <= step / 2 * NM + 1e-6) ||
+                (fabs(xte) >= 0.005 * NM && (a->value < 0) != (xte < 0))) {
                 if (bad < 3) printf("  85 round trip k=%d\n", k);
                 bad++;
             }

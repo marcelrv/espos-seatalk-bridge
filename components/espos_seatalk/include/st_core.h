@@ -76,9 +76,17 @@ esp_err_t st_core_set_value(st_quantity_t q, double value);
  * clears it. See st_sched_set_text(); ESP_ERR_NO_MEM when no text slot is
  * free for q. */
 esp_err_t st_core_set_text(st_quantity_t q, const char *text);
-/* The same, for a text received age_ms ago: it goes stale that much sooner
- * (restoring a name kept while its course family was not in use). */
-esp_err_t st_core_set_text_aged(st_quantity_t q, const char *text, uint32_t age_ms);
+/* A change of leg as ONE step for the bus task (under one lock): the values
+ * clear[0..n_clear) are cleared and the text q is cleared, then set to text
+ * (NULL leaves it cleared; so a text is always a change, even the same one),
+ * received at text_ms (esp_timer_get_time() / 1000; the name of a
+ * course family used again keeps its original receipt time and goes stale
+ * from then; one in the future counts as now). The scheduler sees all of
+ * the old leg or all of the new one, never the old numbers with the new name
+ * or a half-cleared course. ESP_ERR_NO_MEM as st_core_set_text (the values
+ * are cleared anyway). */
+esp_err_t st_core_change_leg(const st_quantity_t *clear, size_t n_clear, st_quantity_t q, const char *text,
+                             int64_t text_ms);
 
 esp_err_t st_core_set_dgram_cfg(uint8_t cmd, const st_dgram_cfg_t *cfg);
 esp_err_t st_core_get_dgram_cfg(uint8_t cmd, st_dgram_cfg_t *cfg);

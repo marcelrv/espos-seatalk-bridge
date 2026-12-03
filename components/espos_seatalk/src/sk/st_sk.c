@@ -304,15 +304,42 @@ static st_sk_val_t parse_update(st_sk_role_t role, const char *json, double *v, 
     return ok ? ST_SK_VAL_NUMBER : ST_SK_VAL_BAD;
 }
 
-/* Clears the course numbers (85) and the waypoint name (82) held. */
-static void clear_course(void)
+/* The course numbers of 85, and the update timestamp (Unix ms, ST_SK_NEVER
+ * = none readable or not held) of the one held for each. Stream task only. */
+static const st_quantity_t k_course_q[] = {ST_Q_CROSS_TRACK_ERROR, ST_Q_WAYPOINT_BEARING_TRUE,
+                                           ST_Q_WAYPOINT_BEARING_MAGNETIC, ST_Q_WAYPOINT_DISTANCE};
+#define N_COURSE_Q (sizeof k_course_q / sizeof k_course_q[0])
+static int64_t s_course_ts[N_COURSE_Q] = {ST_SK_NEVER, ST_SK_NEVER, ST_SK_NEVER, ST_SK_NEVER};
+
+/* A course number set (NaN clears it), remembering its update timestamp. */
+static void set_course_q(st_quantity_t q, double v, const char *timestamp)
 {
-    static const st_quantity_t qs[] = {ST_Q_CROSS_TRACK_ERROR, ST_Q_WAYPOINT_BEARING_TRUE,
-                                       ST_Q_WAYPOINT_BEARING_MAGNETIC, ST_Q_WAYPOINT_DISTANCE};
-    for (size_t i = 0; i < sizeof qs / sizeof qs[0]; i++) {
-        (void)st_core_set_value(qs[i], NAN);
+    int64_t ts;
+    for (size_t i = 0; i < N_COURSE_Q; i++) {
+        if (k_course_q[i] == q) {
+            s_course_ts[i] = isfinite(v) && st_sk_parse_time(timestamp, &ts) ? ts : ST_SK_NEVER;
+        }
     }
-    (void)st_core_set_text(ST_Q_WAYPOINT_NAME, NULL);
+    set_q(q, v);
+}
+
+/* A change of leg in one st_core step (the bus task never sees a part of
+ * it): the course numbers are cleared, except those that carry keep_ts (the
+ * timestamp of the update with the new destination, ST_SK_NEVER = none:
+ * those came in the same delta, before the destination, so they are of the
+ * new leg), and the waypoint name becomes name (NULL clears it; always a
+ * change), received at name_ms. */
+static esp_err_t change_leg(int64_t keep_ts, const char *name, int64_t name_ms)
+{
+    st_quantity_t clear[N_COURSE_Q];
+    size_t n = 0;
+    for (size_t i = 0; i < N_COURSE_Q; i++) {
+        if (keep_ts == ST_SK_NEVER || s_course_ts[i] != keep_ts) {
+            clear[n++] = k_course_q[i];
+            s_course_ts[i] = ST_SK_NEVER;
+        }
+    }
+    return st_core_change_leg(clear, n, ST_Q_WAYPOINT_NAME, name, name_ms);
 }
 
 /* What on_course() did with an update, for the per-path counters. */
@@ -336,6 +363,7 @@ static course_use_t on_course(const st_sk_sub_t *sub, double v, const char *text
     const bool has_data = sub->role == ST_SK_ROLE_COURSE ? isfinite(v)
                           : sub->role == ST_SK_ROLE_WP_POINT ? text != NULL
                                                               : text && text[0];
+    const char *name = text && text[0] ? text : NULL;
     bool is_new = false;
     if (sub->role != ST_SK_ROLE_COURSE) {
         const st_sk_wp_class_t wc =
@@ -346,34 +374,39 @@ static course_use_t on_course(const st_sk_sub_t *sub, double v, const char *text
         }
         is_new = wc == ST_SK_WP_NEW;
         st_sk_wp_name_put(&s_wp, f, text, now_ms);
+    } else if (has_data) {
+        st_sk_wp_number_used(&s_wp, f, timestamp); /* for st_sk_wp_number_fresh after a change */
     }
     bool switched = false;
+    esp_err_t name_err = ESP_FAIL; /* the name stored by change_leg(), if called */
     if (!st_sk_course_pick(&s_course, f, has_data, now_ms, s_stale_ms, &switched)) {
         s_st.filtered++;
         return COURSE_FILTERED;
     }
     if (switched) {
-        /* Nothing of the previous family stays. This family's last name comes
-         * back (Signal K server v2 sends nextPoint only when it changes): as a
-         * change, so 82 waits for an 85 with fresh numbers of this family. */
-        clear_course();
-        int64_t age = 0;
-        const char *name = st_sk_wp_name_get(&s_wp, f, now_ms, &age);
-        if (name) {
-            (void)st_core_set_text_aged(ST_Q_WAYPOINT_NAME, name, (uint32_t)age);
+        /* Nothing of the previous family stays. This family's name comes
+         * back (Signal K server v2 sends nextPoint only when it changes), with
+         * the time it was received: as a change, so 82 waits for an 85 with
+         * fresh numbers of this family. A name update brings its own. */
+        int64_t name_ms = now_ms;
+        if (sub->role == ST_SK_ROLE_COURSE) {
+            name = st_sk_wp_name_get(&s_wp, f, now_ms, &name_ms);
         }
+        name_err = change_leg(ST_SK_NEVER, name, name_ms);
     } else if (is_new) {
-        /* A new waypoint: the numbers held are the old one's. 85 (and so 82)
+        /* A new waypoint: the numbers held are the old one's (except those of
+         * the same update, listed before the destination). 85 (and so 82)
          * waits for fresh ones: 85 with them, then 82 with the new name. The
-         * name is cleared too, so setting it below always counts as a change
-         * (and asks for the 85 lead) even when the new name stores the same
+         * name is replaced in the same step, and always counts as a change
+         * (it asks for the 85 lead) even when the new name stores the same
          * text as the old one (the store keeps only the last 16 bytes). */
-        clear_course();
+        int64_t ts;
+        name_err = change_leg(st_sk_parse_time(timestamp, &ts) ? ts : ST_SK_NEVER, name, now_ms);
     }
     if (sub->role == ST_SK_ROLE_COURSE) {
-        set_q(sub->q, v);
-    } else if (st_core_set_text(ST_Q_WAYPOINT_NAME, text && text[0] ? text : NULL) == ESP_OK) {
-        s_st.received++;
+        set_course_q(sub->q, v, timestamp);
+    } else if ((switched || is_new ? name_err : st_core_set_text(ST_Q_WAYPOINT_NAME, name)) == ESP_OK) {
+        s_st.received++; /* the name of this update, set alone or with the change of leg */
     }
     return COURSE_USED;
 }
@@ -417,7 +450,7 @@ static void on_sk(const espos_sk_update_t *u, void *arg)
     /* A course number older than the family's last change of destination is
      * of the previous leg (and would release the new name with 82). */
     if (sub->role == ST_SK_ROLE_COURSE &&
-        !st_sk_wp_course_fresh(&s_wp, (st_sk_course_t)sub->course, u->timestamp, now_ms, s_stale_ms)) {
+        !st_sk_wp_number_fresh(&s_wp, (st_sk_course_t)sub->course, u->timestamp, now_ms, s_stale_ms)) {
         s_st.stale++;
         c->stale++;
         return;

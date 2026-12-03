@@ -17,6 +17,14 @@
 
 #define PI 3.14159265358979323846
 
+/* st_sk_map.c allocates through this (see CMakeLists.txt): fails while set. */
+static bool g_malloc_fails;
+void *st_sk_test_malloc(size_t n);
+void *st_sk_test_malloc(size_t n)
+{
+    return g_malloc_fails ? NULL : malloc(n);
+}
+
 #define CHECK_NEAR(a, b, eps)                                                    \
     do {                                                                         \
         const double va_ = (double)(a);                                          \
@@ -377,6 +385,16 @@ static void test_parse_point_name(void)
         double la, lo;
         CHECK(!st_sk_parse_position("{}", &la, &lo));
         CHECK(!st_sk_parse_position(" { } ", &la, &lo));
+        /* the nextPoint depth limit is not one for navigation.position: a
+         * deeply nested member it ignores is skipped as before */
+        la = lo = 0;
+        CHECK(st_sk_parse_position("{\"latitude\":52.5,\"longitude\":4.9,\"extra\":[[[[[[[[0]]]]]]]]}", &la, &lo) &&
+              la == 52.5 && lo == 4.9);
+        CHECK(st_sk_parse_position("{\"extra\":[[[[[[[[[[[[[[[[[[[[{\"a\":[0]}]]]]]]]]]]]]]]]]]]]],\"latitude\":1,"
+                                   "\"longitude\":2}",
+                                   &la, &lo) &&
+              la == 1 && lo == 2);
+        CHECK(!st_sk_parse_position("{\"latitude\":1,\"longitude\":2,\"extra\":[[[0]]}", &la, &lo)); /* unbalanced */
     }
 }
 
@@ -703,6 +721,65 @@ static void test_wp_course_fresh(void)
     CHECK(st_sk_wp_course_fresh(&w, rl, "2026-06-01T10:00:29.000Z", 3000, WP_HOLD_MS));
 }
 
+/* A course number of the old leg never comes with the new name, also after
+ * the hold: it must be newer than every number used before the change. */
+static void test_wp_number_fresh(void)
+{
+    const size_t x = sub_index("navigation.courseRhumbline.nextPoint.ID");
+    const st_sk_course_t rl = ST_SK_COURSE_RHUMBLINE;
+    const int64_t after = 1001 + WP_HOLD_MS;
+    static st_sk_wp_t w;
+    memset(&w, 0, sizeof w);
+    CHECK(st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:00.000Z", 0, WP_HOLD_MS)); /* no change yet */
+    CHECK(st_sk_wp_classify(&w, x, 0xAAAA, "2026-06-01T10:00:05.000Z", 0, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    st_sk_wp_number_used(&w, rl, "2026-06-01T10:00:08.000Z");
+    st_sk_wp_number_used(&w, rl, "2026-06-01T10:00:06.000Z"); /* older: the newest stays */
+    st_sk_wp_number_used(&w, rl, "yesterday");                /* unreadable: ignored */
+    st_sk_wp_number_used(&w, rl, NULL);
+    st_sk_wp_number_used(NULL, rl, "2026-06-01T10:00:09.000Z");
+    st_sk_wp_number_used(&w, ST_SK_COURSE_NONE, "2026-06-01T10:00:09.000Z");
+    CHECK(st_sk_wp_classify(&w, x, 0xBBBB, "2026-06-01T10:00:10.000Z", 1000, WP_HOLD_MS) == ST_SK_WP_NEW);
+    /* within the hold: as st_sk_wp_course_fresh */
+    CHECK(!st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:09.000Z", 1100, WP_HOLD_MS));
+    CHECK(st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:10.000Z", 1100, WP_HOLD_MS));
+    /* after it: a late number of the old leg is still refused... */
+    CHECK(st_sk_wp_course_fresh(&w, rl, "2026-06-01T10:00:07.000Z", after, WP_HOLD_MS));
+    CHECK(!st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:07.000Z", after, WP_HOLD_MS));
+    CHECK(!st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:08.000Z", after, WP_HOLD_MS));
+    /* ...one newer than all of them is taken (another clock than the change's) */
+    CHECK(st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:08.001Z", after, WP_HOLD_MS));
+    CHECK(st_sk_wp_number_fresh(&w, rl, NULL, after, WP_HOLD_MS));
+    CHECK(st_sk_wp_number_fresh(&w, ST_SK_COURSE_GREAT_CIRCLE, "2026-06-01T10:00:07.000Z", after, WP_HOLD_MS));
+    /* the rule ends ST_SK_WP_NAME_MAX_AGE_MS after the change */
+    CHECK(!st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:07.000Z", 1000 + ST_SK_WP_NAME_MAX_AGE_MS, WP_HOLD_MS));
+    CHECK(st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:07.000Z", 1001 + ST_SK_WP_NAME_MAX_AGE_MS, WP_HOLD_MS));
+
+    /* A number of the new leg listed before its destination in the same
+     * update (same timestamp): its peers that follow the destination are
+     * taken in the hold; after it only newer ones. */
+    memset(&w, 0, sizeof w);
+    CHECK(st_sk_wp_classify(&w, x, 0xAAAA, "2026-06-01T10:00:00.000Z", 0, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    st_sk_wp_number_used(&w, rl, "2026-06-01T10:00:10.000Z");
+    CHECK(st_sk_wp_classify(&w, x, 0xBBBB, "2026-06-01T10:00:10.000Z", 1000, WP_HOLD_MS) == ST_SK_WP_NEW);
+    CHECK(st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:10.000Z", 1000, WP_HOLD_MS));
+    CHECK(!st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:10.000Z", after, WP_HOLD_MS));
+    CHECK(st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:11.000Z", after, WP_HOLD_MS));
+
+    /* A change without a readable timestamp: only the old numbers to compare with. */
+    memset(&w, 0, sizeof w);
+    CHECK(st_sk_wp_classify(&w, x, 0xAAAA, NULL, 0, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    st_sk_wp_number_used(&w, rl, "2026-06-01T10:00:08.000Z");
+    CHECK(st_sk_wp_classify(&w, x, 0xBBBB, NULL, 1000, WP_HOLD_MS) == ST_SK_WP_NEW);
+    CHECK(!st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:08.000Z", 1000, WP_HOLD_MS));
+    CHECK(st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:09.000Z", 1000, WP_HOLD_MS));
+
+    /* No number before the change: nothing to compare with after the hold. */
+    memset(&w, 0, sizeof w);
+    CHECK(st_sk_wp_classify(&w, x, 0xAAAA, "2026-06-01T10:00:00.000Z", 0, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    CHECK(st_sk_wp_classify(&w, x, 0xBBBB, "2026-06-01T10:00:10.000Z", 1000, WP_HOLD_MS) == ST_SK_WP_NEW);
+    CHECK(st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:01.000Z", after, WP_HOLD_MS));
+}
+
 /* A late copy of an earlier destination (A, B, then an A older than B's
  * update) changes nothing; a real return to A does. */
 static void test_wp_late_copy(void)
@@ -765,32 +842,58 @@ static void test_wp_late_null(void)
     CHECK(st_sk_wp_classify(&w, x, 0xCCCC, "2026-06-01T10:00:30.000Z", 7000, WP_HOLD_MS) == ST_SK_WP_NEW);
 }
 
+/* Out of memory while reading an unnamed point's position: the update is
+ * refused, never taken as a point without a position (identity 0). */
+static void test_point_no_mem(void)
+{
+    /* a latitude token of 35 bytes (heap), the position object under 128 (stack) */
+    static const char *const pt = "{\"type\":\"Location\",\"position\":{\"latitude\":52.50000000000000000000000000000000,"
+                                  "\"longitude\":4.9}}";
+    static const char *const big = "{\"position\":{\"latitude\":52.5,\"longitude\":4.9,\"pad\":\""
+                                   "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567"
+                                   "890123456789\"}}"; /* the position object itself on the heap */
+    char b[ST_SK_WP_NAME_MAX + 1];
+    uint32_t id = 0, id2 = 0;
+    double la = 0, lo = 0;
+    CHECK(st_sk_parse_point_id(pt, b, sizeof b, &id) && id != 0 && b[0] == '\0');
+    CHECK(st_sk_parse_point_id(big, b, sizeof b, &id2) && id2 != 0);
+    g_malloc_fails = true;
+    id = 7;
+    CHECK(!st_sk_parse_point_id(pt, b, sizeof b, &id) && id == 0);
+    id2 = 7;
+    CHECK(!st_sk_parse_point_id(big, b, sizeof b, &id2) && id2 == 0);
+    CHECK(!st_sk_parse_position("{\"latitude\":52.50000000000000000000000000000000,\"longitude\":4.9}", &la, &lo));
+    /* a short position needs no heap */
+    CHECK(st_sk_parse_point_id("{\"position\":{\"latitude\":52.5,\"longitude\":4.9}}", b, sizeof b, &id) && id != 0);
+    g_malloc_fails = false;
+}
+
 /* The last name per course family, for restoring it when a family is used
  * again. */
 static void test_wp_names(void)
 {
     static st_sk_wp_t w;
-    int64_t age = -1;
+    int64_t rx = -1;
     const char *name;
     memset(&w, 0, sizeof w);
-    CHECK(st_sk_wp_name_get(&w, ST_SK_COURSE_CALC, 0, &age) == NULL); /* zeroed: none */
+    CHECK(st_sk_wp_name_get(&w, ST_SK_COURSE_CALC, 0, &rx) == NULL); /* zeroed: none */
     st_sk_wp_name_put(&w, ST_SK_COURSE_CALC, "WP1", 1000);
     st_sk_wp_name_put(&w, ST_SK_COURSE_RHUMBLINE, "R7", 2000);
     /* each family its own */
-    name = st_sk_wp_name_get(&w, ST_SK_COURSE_CALC, 3000, &age);
-    CHECK(name && strcmp(name, "WP1") == 0 && age == 2000);
+    name = st_sk_wp_name_get(&w, ST_SK_COURSE_CALC, 3000, &rx);
+    CHECK(name && strcmp(name, "WP1") == 0 && rx == 1000); /* when it was received */
     name = st_sk_wp_name_get(&w, ST_SK_COURSE_RHUMBLINE, 3000, NULL);
     CHECK(name && strcmp(name, "R7") == 0);
     CHECK(st_sk_wp_name_get(&w, ST_SK_COURSE_GREAT_CIRCLE, 3000, NULL) == NULL);
     /* held for ST_SK_WP_NAME_MAX_AGE_MS from receipt, that age included */
-    CHECK(st_sk_wp_name_get(&w, ST_SK_COURSE_CALC, 1000 + ST_SK_WP_NAME_MAX_AGE_MS, &age) &&
-          age == ST_SK_WP_NAME_MAX_AGE_MS);
+    rx = -1;
+    CHECK(st_sk_wp_name_get(&w, ST_SK_COURSE_CALC, 1000 + ST_SK_WP_NAME_MAX_AGE_MS, &rx) && rx == 1000);
     CHECK(st_sk_wp_name_get(&w, ST_SK_COURSE_CALC, 1001 + ST_SK_WP_NAME_MAX_AGE_MS, NULL) == NULL);
     CHECK(st_sk_wp_name_get(&w, ST_SK_COURSE_CALC, 999, NULL) == NULL); /* before it */
     /* a newer name restarts the hold; NULL or "" clears */
     st_sk_wp_name_put(&w, ST_SK_COURSE_CALC, "WP2", 5000);
-    name = st_sk_wp_name_get(&w, ST_SK_COURSE_CALC, 6000, &age);
-    CHECK(name && strcmp(name, "WP2") == 0 && age == 1000);
+    name = st_sk_wp_name_get(&w, ST_SK_COURSE_CALC, 6000, &rx);
+    CHECK(name && strcmp(name, "WP2") == 0 && rx == 5000);
     st_sk_wp_name_put(&w, ST_SK_COURSE_CALC, "", 7000);
     CHECK(st_sk_wp_name_get(&w, ST_SK_COURSE_CALC, 7000, NULL) == NULL);
     st_sk_wp_name_put(&w, ST_SK_COURSE_RHUMBLINE, NULL, 7000);
@@ -2517,6 +2620,8 @@ int main(void)
     RUN(test_wp_late_copy);
     RUN(test_wp_late_null);
     RUN(test_wp_names);
+    RUN(test_point_no_mem);
+    RUN(test_wp_number_fresh);
     RUN(test_parse_position);
     RUN(test_parse_datetime);
     RUN(test_variation_loop);
