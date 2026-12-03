@@ -36,6 +36,9 @@
  */
 #pragma once
 
+#include <stddef.h>
+#include <stdint.h>
+
 #include "esp_err.h"
 #include "st_codec.h"
 
@@ -59,6 +62,35 @@ typedef struct {
 } st_sk_stats_t;
 
 void st_sk_get_stats(st_sk_stats_t *out);
+
+/* Per subscribed Signal K path: what came in and what became of it. received
+ * counts every value update that reached the adapter; each one then counts
+ * once as used or as ignored: own (our own $source), filtered (another
+ * $source than the filter takes), stale (old or frozen timestamp, or no free
+ * entry), bad (not a number or null). A used update can still be dropped
+ * later (substitution in replace mode, or st_core refusing it): those stay
+ * in the totals of st_sk_stats_t only. */
+typedef struct {
+    const char *path;
+    uint32_t received, used, own, filtered, stale, bad;
+} st_sk_in_stats_t;
+
+/* Per Signal K path the adapter publishes: values sent. */
+typedef struct {
+    const char *path;
+    uint32_t published;
+} st_sk_out_stats_t;
+
+/* Fill out[0..max-1] with one row per subscription (in subscription order)
+ * or per published path, and return the number of rows written. Counters are
+ * read without a lock (each is written by one task; aligned 32-bit reads are
+ * atomic), so a row is not a consistent snapshot. Callable from any task,
+ * also before st_sk_start() (all zero); 0 rows in builds without the
+ * adapter. ST_SK_MAX_IN_PATHS / ST_SK_MAX_OUT_PATHS are always enough. */
+#define ST_SK_MAX_IN_PATHS 16
+#define ST_SK_MAX_OUT_PATHS 22
+size_t st_sk_get_in_stats(st_sk_in_stats_t *out, size_t max);
+size_t st_sk_get_out_stats(st_sk_out_stats_t *out, size_t max);
 
 /* The $source label this device publishes under (for display and tests). */
 const char *st_sk_own_label(void);

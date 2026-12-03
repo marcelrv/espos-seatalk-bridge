@@ -1009,6 +1009,40 @@ static void test_defective(void)
     CHECK(st_sk_defective_path(0x10) == NULL);
 }
 
+static void test_out_paths(void)
+{
+    size_t nq = 0;
+    const st_sk_qpath_t *qp = st_sk_qpaths(&nq);
+    CHECK_EQ_INT(nq, ST_SK_N_QPATHS);
+    /* the table rows first, by pointer and by an equal string elsewhere */
+    for (size_t i = 0; i < nq; i++) {
+        CHECK(st_sk_out_path(i) == qp[i].path);
+        CHECK_EQ_INT(st_sk_out_index(qp[i].path), (int)i);
+        char copy[96];
+        snprintf(copy, sizeof copy, "%s", qp[i].path);
+        CHECK_EQ_INT(st_sk_out_index(copy), (int)i);
+    }
+    /* then position and date/time */
+    CHECK_EQ_INT(st_sk_out_index(ST_SK_PATH_POSITION), ST_SK_N_QPATHS);
+    CHECK_EQ_INT(st_sk_out_index(ST_SK_PATH_DATETIME), ST_SK_N_QPATHS + 1);
+    CHECK(strcmp(st_sk_out_path(ST_SK_N_OUT - 1), ST_SK_PATH_DATETIME) == 0);
+    CHECK(st_sk_out_path(ST_SK_N_OUT) == NULL);
+    /* the defective-sensor paths count on their quantity's row */
+    CHECK_EQ_INT(st_sk_out_index(st_sk_defective_path(0x00)), st_sk_out_index("environment.depth.belowTransducer"));
+    CHECK_EQ_INT(st_sk_out_index(st_sk_defective_path(0x23)), st_sk_out_index("environment.water.temperature"));
+    CHECK(st_sk_out_index(st_sk_defective_path(0x00)) >= 0);
+    /* every path is listed once, and nothing else is found */
+    for (size_t i = 0; i < ST_SK_N_OUT; i++) {
+        for (size_t j = i + 1; j < ST_SK_N_OUT; j++) {
+            CHECK(strcmp(st_sk_out_path(i), st_sk_out_path(j)) != 0);
+        }
+    }
+    CHECK_EQ_INT(st_sk_out_index(NULL), -1);
+    CHECK_EQ_INT(st_sk_out_index(""), -1);
+    CHECK_EQ_INT(st_sk_out_index("navigation.headingTrue"), -1);
+    CHECK_EQ_INT(st_sk_out_index("navigation.position.latitude"), -1);
+}
+
 static st_value_t text_value(const char *bytes, size_t n)
 {
     st_value_t v;
@@ -1796,6 +1830,7 @@ int main(void)
     RUN(test_age_short_limit);
     RUN(test_subst);
     RUN(test_defective);
+    RUN(test_out_paths);
     RUN(test_format_json);
     RUN(test_format_position);
     RUN(test_format_datetime);

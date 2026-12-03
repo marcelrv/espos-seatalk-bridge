@@ -12,3 +12,7 @@ tr.st-row-changed td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
 .st-types td:first-child { white-space: normal; min-width: 9rem; }
 .st-bus { margin: 0 0 1rem; }
 .st-stale { opacity: .6; }
+.st-sk-tables { display: grid; grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr)); gap: 1rem; }
+.st-sk-tables > div { min-width: 0; overflow-x: auto; }
+.st-sk td:not(:first-child), .st-sk th:not(:first-child) { text-align: right; }
+.st-sk td:first-child { word-break: break-all; }

@@ -6,7 +6,10 @@
  * GET /api/v1/seatalk/datagrams — per datagram type: what the codec can do,
  *   the mode and period in effect, and the slot's live state and counters
  *   (the web UI's SeaTalk page).
- * Both run on the esp_http_server task; they read only non-blocking
+ * GET /api/v1/seatalk/sk — per Signal K path: updates received, used and
+ *   ignored (own source, source filter, stale, bad value), and values
+ *   published (the SeaTalk page's Signal K section).
+ * All run on the esp_http_server task; they read only non-blocking
  * snapshots from st_core and st_sk.
  */
 #include "st_api.h"
@@ -194,6 +197,59 @@ static esp_err_t handle_get_datagrams(httpd_req_t *req)
     return err;
 }
 
+/* ~40 rows of up to ~200 bytes: chunked like the datagram list, one row per
+ * chunk. The row arrays (~640 bytes) fit the server task's stack. */
+static esp_err_t handle_get_sk(httpd_req_t *req)
+{
+    const st_api_ctx_t *ctx = (const st_api_ctx_t *)req->user_ctx;
+    st_sk_in_stats_t in[ST_SK_MAX_IN_PATHS];
+    st_sk_out_stats_t out[ST_SK_MAX_OUT_PATHS];
+    const bool sk_running = ctx->running && espos_seatalk_sk_running();
+    const size_t n_in = sk_running ? st_sk_get_in_stats(in, ST_SK_MAX_IN_PATHS) : 0;
+    const size_t n_out = sk_running ? st_sk_get_out_stats(out, ST_SK_MAX_OUT_PATHS) : 0;
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+
+    char buf[256];
+    int n = snprintf(buf, sizeof buf, "{\"sk_running\":%s,\"in\":[", sk_running ? "true" : "false");
+    esp_err_t err = httpd_resp_send_chunk(req, buf, n);
+    bool first = true;
+    for (size_t i = 0; err == ESP_OK && i < n_in; i++) {
+        const st_sk_in_stats_t *r = &in[i];
+        n = snprintf(buf, sizeof buf,
+                     "%s{\"path\":\"%s\",\"received\":%" PRIu32 ",\"used\":%" PRIu32 ",\"own\":%" PRIu32
+                     ",\"filtered\":%" PRIu32 ",\"stale\":%" PRIu32 ",\"bad\":%" PRIu32 "}",
+                     first ? "" : ",", r->path ? r->path : "", r->received, r->used, r->own, r->filtered,
+                     r->stale, r->bad);
+        if (n < 0 || (size_t)n >= sizeof buf) {
+            continue; /* headers are gone: keep the document valid, the row is left out */
+        }
+        err = httpd_resp_send_chunk(req, buf, n);
+        first = false;
+    }
+    if (err == ESP_OK) {
+        err = httpd_resp_send_chunk(req, "],\"out\":[", 9);
+    }
+    first = true;
+    for (size_t i = 0; err == ESP_OK && i < n_out; i++) {
+        n = snprintf(buf, sizeof buf, "%s{\"path\":\"%s\",\"published\":%" PRIu32 "}", first ? "" : ",",
+                     out[i].path ? out[i].path : "", out[i].published);
+        if (n < 0 || (size_t)n >= sizeof buf) {
+            continue;
+        }
+        err = httpd_resp_send_chunk(req, buf, n);
+        first = false;
+    }
+    if (err == ESP_OK) {
+        err = httpd_resp_send_chunk(req, "]}", 2);
+    }
+    if (err == ESP_OK) {
+        err = httpd_resp_send_chunk(req, NULL, 0);
+    }
+    return err;
+}
+
 esp_err_t st_api_register(bool running, int tx_pin, int rx_pin, bool invert)
 {
     s_ctx.running = running;
@@ -217,5 +273,15 @@ esp_err_t st_api_register(bool running, int tx_pin, int rx_pin, bool invert)
         .handler = handle_get_datagrams,
         .user_ctx = &s_ctx,
     };
-    return espos_httpd_register(&dgrams);
+    err = espos_httpd_register(&dgrams);
+    if (err != ESP_OK) {
+        return err;
+    }
+    const httpd_uri_t sk = {
+        .uri = "/api/v1/seatalk/sk",
+        .method = HTTP_GET,
+        .handler = handle_get_sk,
+        .user_ctx = &s_ctx,
+    };
+    return espos_httpd_register(&sk);
 }
