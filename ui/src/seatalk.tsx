@@ -517,7 +517,7 @@ function SkCounts({ sk, error }: { sk: SkDoc | undefined; error: string }) {
               Updates per subscribed path since start. Only <b>used</b> ones can reach the bus; the rest were
               ignored: <b>own</b> came from this device (loop prevention), <b>filtered</b> from another source
               than the source filter takes, <b>stale</b> had an old or frozen timestamp, <b>bad</b> was not a
-              number or null.
+              valid value for its path (a number, or a position object or date string for those paths) or null.
             </p>
             <table>
               <thead>

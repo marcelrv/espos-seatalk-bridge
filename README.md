@@ -110,7 +110,7 @@ is this datagram not sent?". It comes from `GET /api/v1/seatalk/sk`:
 `in` has one row per subscribed path: every update `received` counts once as
 `used` (it can reach the bus) or as ignored: `own` (it came from this device,
 loop prevention), `filtered` (another `$source` than the source filter takes),
-`stale` (an old or frozen timestamp) or `bad` (not a number or null). `out`
+`stale` (an old or frozen timestamp) or `bad` (not a valid value for the path: a number, a position object or a date string, or null). `out`
 has one row per path the bridge publishes. All counts run since start; with
 the Signal K adapter off, `sk_running` is false and both lists are empty.
 

@@ -55,7 +55,7 @@ typedef struct {
     uint32_t own_ignored;   /* updates with our own $source (loop prevention) */
     uint32_t filtered;      /* updates refused by a source filter */
     uint32_t mag_derived;   /* magnetic values computed from true - variation */
-    uint32_t bad_value;     /* updates that weren't a number or null */
+    uint32_t bad_value;     /* updates that weren't a valid value for their path, nor null */
     uint32_t substituted;   /* SOG/COG values used as speed/heading */
     uint32_t native_dropped; /* STW/heading values ignored in replace mode */
     uint32_t stale;         /* updates ignored for an old or frozen timestamp, or no free entry */
@@ -67,9 +67,9 @@ void st_sk_get_stats(st_sk_stats_t *out);
  * counts every value update that reached the adapter; each one then counts
  * once as used or as ignored: own (our own $source), filtered (another
  * $source than the filter takes), stale (old or frozen timestamp, or no free
- * entry), bad (not a number or null). A used update can still be dropped
- * later (substitution in replace mode, or st_core refusing it): those stay
- * in the totals of st_sk_stats_t only. */
+ * entry), bad (neither null nor a valid value in the path's format). A
+ * used update can still be dropped later (substitution in replace mode, or
+ * st_core refusing it): those stay in the totals of st_sk_stats_t only. */
 typedef struct {
     const char *path;
     uint32_t received, used, own, filtered, stale, bad;
