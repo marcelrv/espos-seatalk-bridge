@@ -209,7 +209,7 @@ Powers the **Signal K** section on the **SeaTalk** web UI tab, reporting per-pat
 }
 ```
 
-- `in`: one row per subscribed Signal K path. Every `received` update is counted once as `used` (eligible for the bus) or ignored as `own` (from this device, loop prevention), `filtered` (rejected by the `$source` filter), `stale` (old or frozen timestamp), or `bad` (invalid value for the path, or `null`).
+- `in`: one row per subscribed Signal K path. Every `received` update is counted once as `used` (eligible for the bus; includes `null` updates that clear a value) or ignored as `own` (from this device, loop prevention), `filtered` (rejected by the `$source` filter), `stale` (old or frozen timestamp), or `bad` (invalid value for the path).
 - `out`: one row per Signal K path published by the bridge.
 - When the Signal K adapter is stopped, `sk_running` is `false` and both lists are empty.
 

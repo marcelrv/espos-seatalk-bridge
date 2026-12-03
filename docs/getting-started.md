@@ -112,7 +112,7 @@ On boards with an addressable RGB status LED (such as the ESP32-S3 SuperMini on 
 
 ## 6. Firmware updates (OTA)
 
-The bridge checks for new releases automatically after boot and every 24 hours via the project's OTA manifest:
+The bridge checks for new releases automatically after boot and every 24 hours by default (configurable via `check_h`, 1–168 hours, in the **OTA** settings) via the project's OTA manifest:
 
 `https://raw.githubusercontent.com/marcelrv/espos-seatalk-bridge/ota-manifest/manifest.json`
 

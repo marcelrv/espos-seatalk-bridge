@@ -111,6 +111,6 @@ Before connecting a newly built board to a real boat's SeaTalk bus, test it on t
 
 1. **Idle check:** Measure `DATA` to `GND` — `R3` should pull `DATA` to **~12 V**, and the ESP32 RX pin should read **LOW (0 V)**.
 2. **TX/RX loopback:** Briefly drive the TX pin **HIGH** — `DATA` should drop to **~0.1 V** and the RX pin should read **HIGH (3.3 V)**. Drive TX **LOW** — both should immediately return to idle.
-3. **Character & 9th-bit loopback:** Run the firmware's bench self-test (see [development.md](development.md#4-bench-console--simulator)) to verify every byte (`0x00`–`0xFF`) and its 9th command bit echo back cleanly with zero errors.
-4. **Forced collision:** Pull `DATA` to `GND` through a 1 kΩ resistor while transmitting to simulate another talker, and confirm the firmware detects the echo mismatch, aborts, backs off, and retries.
+3. **Character & 9th-bit loopback:** Run the firmware's bench self-test (see [development.md](development.md#4-bench-console--simulator)) to verify every payload byte (`0x00`–`0xFF`) and the `0xF0` command byte (9th bit set) echo back cleanly with zero errors.
+4. **Forced collision:** While normal periodic or simulated-boat transmission is running (the bench self-test uses zero retries), briefly pull `DATA` to `GND` through a 1 kΩ resistor and then release it to simulate another talker, and confirm the firmware detects the echo mismatch, aborts, backs off, and retries once the bus is quiet.
 5. **Real bus (receive-only first):** Connect to a real SeaTalk 1 bus, verify existing instruments continue working normally, and confirm datagrams decode cleanly in the **SeaTalk** web UI tab before enabling transmission.
