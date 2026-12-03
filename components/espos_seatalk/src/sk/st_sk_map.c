@@ -37,22 +37,39 @@ static const st_sk_qpath_t k_qpaths[] = {
 _Static_assert(N_QPATHS == ST_SK_N_QPATHS, "update ST_SK_N_QPATHS");
 
 static const st_sk_sub_t k_subs[] = {
-    {"environment.depth.belowTransducer", ST_Q_DEPTH_BELOW_TRANSDUCER, ST_SK_ROLE_DIRECT, 1000},
-    {"environment.wind.angleApparent", ST_Q_WIND_ANGLE_APPARENT, ST_SK_ROLE_DIRECT, 500},
-    {"environment.wind.speedApparent", ST_Q_WIND_SPEED_APPARENT, ST_SK_ROLE_DIRECT, 500},
-    {"navigation.speedThroughWater", ST_Q_SPEED_THROUGH_WATER, ST_SK_ROLE_DIRECT, 1000},
-    {"navigation.trip.log", ST_Q_TRIP_LOG, ST_SK_ROLE_DIRECT, 1000},
-    {"navigation.log", ST_Q_TOTAL_LOG, ST_SK_ROLE_DIRECT, 1000},
-    {"environment.water.temperature", ST_Q_WATER_TEMPERATURE, ST_SK_ROLE_DIRECT, 1000},
-    {"navigation.speedOverGround", ST_Q_SPEED_OVER_GROUND, ST_SK_ROLE_DIRECT, 1000},
-    {"navigation.courseOverGroundMagnetic", ST_Q_COURSE_OVER_GROUND_MAGNETIC, ST_SK_ROLE_DIRECT, 1000},
-    {"navigation.headingMagnetic", ST_Q_HEADING_MAGNETIC, ST_SK_ROLE_DIRECT, 1000},
-    {"steering.rudderAngle", ST_Q_RUDDER_ANGLE, ST_SK_ROLE_DIRECT, 1000},
-    {"navigation.headingTrue", ST_Q_HEADING_MAGNETIC, ST_SK_ROLE_TRUE_HDG, 1000},
-    {"navigation.courseOverGroundTrue", ST_Q_COURSE_OVER_GROUND_MAGNETIC, ST_SK_ROLE_TRUE_COG, 1000},
-    {"navigation.magneticVariation", ST_Q_NONE, ST_SK_ROLE_VARIATION, 1000},
-    {"navigation.position", ST_Q_LATITUDE, ST_SK_ROLE_POSITION, 1000},
-    {"navigation.datetime", ST_Q_TIME, ST_SK_ROLE_DATETIME, 1000},
+    {"environment.depth.belowTransducer", ST_Q_DEPTH_BELOW_TRANSDUCER, ST_SK_ROLE_DIRECT, 1000, ST_SK_COURSE_NONE},
+    {"environment.wind.angleApparent", ST_Q_WIND_ANGLE_APPARENT, ST_SK_ROLE_DIRECT, 500, ST_SK_COURSE_NONE},
+    {"environment.wind.speedApparent", ST_Q_WIND_SPEED_APPARENT, ST_SK_ROLE_DIRECT, 500, ST_SK_COURSE_NONE},
+    {"navigation.speedThroughWater", ST_Q_SPEED_THROUGH_WATER, ST_SK_ROLE_DIRECT, 1000, ST_SK_COURSE_NONE},
+    {"navigation.trip.log", ST_Q_TRIP_LOG, ST_SK_ROLE_DIRECT, 1000, ST_SK_COURSE_NONE},
+    {"navigation.log", ST_Q_TOTAL_LOG, ST_SK_ROLE_DIRECT, 1000, ST_SK_COURSE_NONE},
+    {"environment.water.temperature", ST_Q_WATER_TEMPERATURE, ST_SK_ROLE_DIRECT, 1000, ST_SK_COURSE_NONE},
+    {"navigation.speedOverGround", ST_Q_SPEED_OVER_GROUND, ST_SK_ROLE_DIRECT, 1000, ST_SK_COURSE_NONE},
+    {"navigation.courseOverGroundMagnetic", ST_Q_COURSE_OVER_GROUND_MAGNETIC, ST_SK_ROLE_DIRECT, 1000, ST_SK_COURSE_NONE},
+    {"navigation.headingMagnetic", ST_Q_HEADING_MAGNETIC, ST_SK_ROLE_DIRECT, 1000, ST_SK_COURSE_NONE},
+    {"steering.rudderAngle", ST_Q_RUDDER_ANGLE, ST_SK_ROLE_DIRECT, 1000, ST_SK_COURSE_NONE},
+    {"navigation.headingTrue", ST_Q_HEADING_MAGNETIC, ST_SK_ROLE_TRUE_HDG, 1000, ST_SK_COURSE_NONE},
+    {"navigation.courseOverGroundTrue", ST_Q_COURSE_OVER_GROUND_MAGNETIC, ST_SK_ROLE_TRUE_COG, 1000, ST_SK_COURSE_NONE},
+    {"navigation.magneticVariation", ST_Q_NONE, ST_SK_ROLE_VARIATION, 1000, ST_SK_COURSE_NONE},
+    {"navigation.position", ST_Q_LATITUDE, ST_SK_ROLE_POSITION, 1000, ST_SK_COURSE_NONE},
+    {"navigation.datetime", ST_Q_TIME, ST_SK_ROLE_DATETIME, 1000, ST_SK_COURSE_NONE},
+    /* Course to the next waypoint (85, 82), three families, see st_sk_course_t. */
+    {"navigation.courseRhumbline.crossTrackError", ST_Q_CROSS_TRACK_ERROR, ST_SK_ROLE_COURSE, 1000, ST_SK_COURSE_RHUMBLINE},
+    {"navigation.courseRhumbline.nextPoint.bearingTrue", ST_Q_WAYPOINT_BEARING_TRUE, ST_SK_ROLE_COURSE, 1000, ST_SK_COURSE_RHUMBLINE},
+    {"navigation.courseRhumbline.nextPoint.bearingMagnetic", ST_Q_WAYPOINT_BEARING_MAGNETIC, ST_SK_ROLE_COURSE, 1000, ST_SK_COURSE_RHUMBLINE},
+    {"navigation.courseRhumbline.nextPoint.distance", ST_Q_WAYPOINT_DISTANCE, ST_SK_ROLE_COURSE, 1000, ST_SK_COURSE_RHUMBLINE},
+    {"navigation.courseRhumbline.nextPoint.ID", ST_Q_WAYPOINT_NAME, ST_SK_ROLE_WP_NAME, 1000, ST_SK_COURSE_RHUMBLINE},   /* NMEA 0183 RMB, APB */
+    {"navigation.courseRhumbline.nextPoint.name", ST_Q_WAYPOINT_NAME, ST_SK_ROLE_WP_NAME, 1000, ST_SK_COURSE_RHUMBLINE}, /* NMEA 2000 129285 */
+    {"navigation.courseGreatCircle.crossTrackError", ST_Q_CROSS_TRACK_ERROR, ST_SK_ROLE_COURSE, 1000, ST_SK_COURSE_GREAT_CIRCLE},
+    {"navigation.courseGreatCircle.nextPoint.bearingTrue", ST_Q_WAYPOINT_BEARING_TRUE, ST_SK_ROLE_COURSE, 1000, ST_SK_COURSE_GREAT_CIRCLE},
+    {"navigation.courseGreatCircle.nextPoint.bearingMagnetic", ST_Q_WAYPOINT_BEARING_MAGNETIC, ST_SK_ROLE_COURSE, 1000, ST_SK_COURSE_GREAT_CIRCLE},
+    {"navigation.courseGreatCircle.nextPoint.distance", ST_Q_WAYPOINT_DISTANCE, ST_SK_ROLE_COURSE, 1000, ST_SK_COURSE_GREAT_CIRCLE},
+    {"navigation.courseGreatCircle.nextPoint.name", ST_Q_WAYPOINT_NAME, ST_SK_ROLE_WP_NAME, 1000, ST_SK_COURSE_GREAT_CIRCLE},
+    {"navigation.course.calcValues.crossTrackError", ST_Q_CROSS_TRACK_ERROR, ST_SK_ROLE_COURSE, 1000, ST_SK_COURSE_CALC},
+    {"navigation.course.calcValues.bearingTrue", ST_Q_WAYPOINT_BEARING_TRUE, ST_SK_ROLE_COURSE, 1000, ST_SK_COURSE_CALC},
+    {"navigation.course.calcValues.bearingMagnetic", ST_Q_WAYPOINT_BEARING_MAGNETIC, ST_SK_ROLE_COURSE, 1000, ST_SK_COURSE_CALC},
+    {"navigation.course.calcValues.distance", ST_Q_WAYPOINT_DISTANCE, ST_SK_ROLE_COURSE, 1000, ST_SK_COURSE_CALC},
+    {"navigation.course.nextPoint", ST_Q_WAYPOINT_NAME, ST_SK_ROLE_WP_POINT, 1000, ST_SK_COURSE_CALC},
 };
 #define N_SUBS (sizeof k_subs / sizeof k_subs[0])
 _Static_assert(N_SUBS == ST_SK_N_SUBS, "update ST_SK_N_SUBS");
@@ -71,6 +88,19 @@ const st_sk_sub_t *st_sk_subs(size_t *count)
         *count = N_SUBS;
     }
     return k_subs;
+}
+
+bool st_sk_age_checked(st_sk_role_t role)
+{
+    return role != ST_SK_ROLE_WP_NAME && role != ST_SK_ROLE_WP_POINT;
+}
+
+size_t st_sk_age_index(const st_sk_sub_t *sub)
+{
+    if (sub->course != ST_SK_COURSE_NONE) {
+        return (ST_SK_N_SUBS - ST_SK_N_COURSE_SUBS) + (size_t)(sub->course - 1);
+    }
+    return (size_t)(sub - k_subs);
 }
 
 static const st_sk_qpath_t *find_q(st_quantity_t q)
@@ -368,15 +398,27 @@ bool st_sk_parse_time(const char *iso, int64_t *ms)
     return true;
 }
 
-/* The number in [s, s + n) as a JSON number (strict characters only). */
-static bool token_number(const char *s, size_t n, double *out)
+/* Host tests replace the allocator to test running out of memory. */
+#ifdef ST_SK_MALLOC
+void *ST_SK_MALLOC(size_t n);
+#else
+#define ST_SK_MALLOC malloc
+#endif
+
+typedef enum { TOKEN_NUMBER, TOKEN_BAD, TOKEN_NO_MEM } token_t;
+
+/* The token in [s, s + n) as a JSON number (strict characters only). */
+static token_t token_number(const char *s, size_t n, double *out)
 {
     char tmp[32];
+    if (n == 0) {
+        return TOKEN_BAD;
+    }
     /* A longer token is still a valid number (trailing zeros): copy it to
      * the heap rather than refuse the whole position. */
-    char *buf = n < sizeof tmp ? tmp : malloc(n + 1);
-    if (n == 0 || !buf) {
-        return false;
+    char *buf = n < sizeof tmp ? tmp : ST_SK_MALLOC(n + 1);
+    if (!buf) {
+        return TOKEN_NO_MEM;
     }
     memcpy(buf, s, n);
     buf[n] = '\0';
@@ -384,7 +426,7 @@ static bool token_number(const char *s, size_t n, double *out)
     if (buf != tmp) {
         free(buf);
     }
-    return ok;
+    return ok ? TOKEN_NUMBER : TOKEN_BAD;
 }
 
 /* One escape of a member name, *s just past the backslash: moves past it.
@@ -414,133 +456,798 @@ static bool decode_escape(const char **s, unsigned *c)
     return true;
 }
 
-/* *s at the first character of a value: moves it past the value and
- * remembers where the value began and ended. Strings, numbers, literals and
- * nested objects or arrays are skipped; an escape in a string is stepped over
- * (its content is never used). */
-static bool skip_json_value(const char **s, const char **begin, const char **end)
+/* Deepest nesting of objects and arrays accepted inside a value we walk (a
+ * nextPoint object needs two). Bounds the recursion below. */
+#define JSON_MAX_DEPTH 8
+
+static const char *skip_ws(const char *p)
 {
-    int depth = 0;
-    const char *p = *s;
-    *begin = p;
-    for (; *p; p++) {
-        if (*p == '"') {
-            for (p++; *p && *p != '"'; p++) {
-                if (*p == '\\' && !*++p) { /* an escape: skip the escaped character */
-                    return false;
+    while (is_ws(*p)) {
+        p++;
+    }
+    return p;
+}
+
+/* p at the first character of a JSON value: the character just past it, or
+ * NULL when it is not valid JSON (strings: no raw control character, valid
+ * escapes; numbers: JSON's grammar; only true, false and null as literals;
+ * objects and arrays checked member by member, at most JSON_MAX_DEPTH deep).
+ * Nothing is decoded: the content of a skipped value is never used. */
+static const char *json_value_end(const char *p, int depth)
+{
+    if (*p == '"') {
+        for (p++; *p != '"'; p++) {
+            if ((unsigned char)*p < 0x20) { /* also the end of the input */
+                return NULL;
+            }
+            if (*p == '\\') {
+                p++;
+                if (*p == 'u') {
+                    for (int i = 0; i < 4; i++) {
+                        if (!isxdigit((unsigned char)*++p)) {
+                            return NULL;
+                        }
+                    }
+                } else if (!*p || !strchr("\"\\/bfnrt", *p)) {
+                    return NULL;
                 }
             }
-            if (!*p) {
-                return false;
+        }
+        return p + 1;
+    }
+    if (*p == '{' || *p == '[') {
+        const char close = *p == '{' ? '}' : ']';
+        if (depth >= JSON_MAX_DEPTH) {
+            return NULL;
+        }
+        p = skip_ws(p + 1);
+        if (*p == close) {
+            return p + 1;
+        }
+        for (;;) {
+            if (close == '}') { /* a member name, then ':' */
+                if (*p != '"' || !(p = json_value_end(p, depth + 1))) {
+                    return NULL;
+                }
+                p = skip_ws(p);
+                if (*p != ':') {
+                    return NULL;
+                }
+                p = skip_ws(p + 1);
             }
-        } else if (*p == '{' || *p == '[') {
-            depth++;
-        } else if (*p == '}' || *p == ']') {
-            if (depth == 0) {
-                break;
+            if (!(p = json_value_end(p, depth + 1))) {
+                return NULL;
             }
-            depth--;
-        } else if (depth == 0 && (*p == ',' || is_ws(*p))) {
-            break;
+            p = skip_ws(p);
+            if (*p == close) {
+                return p + 1;
+            }
+            if (*p != ',') {
+                return NULL;
+            }
+            p = skip_ws(p + 1);
         }
     }
-    if (depth != 0 || p == *begin) {
-        return false;
+    static const char *const lit[] = {"true", "false", "null"};
+    for (size_t i = 0; i < sizeof lit / sizeof lit[0]; i++) {
+        const size_t n = strlen(lit[i]);
+        if (strncmp(p, lit[i], n) == 0) {
+            return p + n;
+        }
     }
+    /* a number: -?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)? */
+    if (*p == '-') {
+        p++;
+    }
+    if (*p == '0') {
+        p++;
+    } else if (isdigit((unsigned char)*p)) {
+        while (isdigit((unsigned char)*p)) {
+            p++;
+        }
+    } else {
+        return NULL;
+    }
+    if (*p == '.') {
+        if (!isdigit((unsigned char)*++p)) {
+            return NULL;
+        }
+        while (isdigit((unsigned char)*p)) {
+            p++;
+        }
+    }
+    if (*p == 'e' || *p == 'E') {
+        p++;
+        if (*p == '+' || *p == '-') {
+            p++;
+        }
+        if (!isdigit((unsigned char)*p)) {
+            return NULL;
+        }
+        while (isdigit((unsigned char)*p)) {
+            p++;
+        }
+    }
+    return p;
+}
+
+/* *s at the first character of a value: moves it past the value and
+ * remembers where the value began and ended. strict: false when the value
+ * is not valid JSON (json_value_end, at most JSON_MAX_DEPTH deep), so an
+ * object with a broken member we ignore is still refused. Not strict (as
+ * navigation.position always was): strings, numbers, literals and nested
+ * objects or arrays of any depth are stepped over without recursion, only
+ * the brackets and string ends counted (the content is never used). */
+static bool skip_json_value(const char **s, const char **begin, const char **end, bool strict)
+{
+    const char *p = *s;
+    if (strict) {
+        p = json_value_end(p, 1);
+        if (!p) {
+            return false;
+        }
+    } else {
+        size_t depth = 0;
+        for (; *p; p++) {
+            if (*p == '"') {
+                for (p++; *p && *p != '"'; p++) {
+                    if (*p == '\\' && !*++p) { /* an escape: skip the escaped character */
+                        return false;
+                    }
+                }
+                if (!*p) {
+                    return false;
+                }
+            } else if (*p == '{' || *p == '[') {
+                depth++;
+            } else if (*p == '}' || *p == ']') {
+                if (depth == 0) {
+                    break;
+                }
+                depth--;
+            } else if (depth == 0 && (*p == ',' || is_ws(*p))) {
+                break;
+            }
+        }
+        if (depth != 0 || p == *s) {
+            return false;
+        }
+    }
+    *begin = *s;
     *end = p;
     *s = p;
     return true;
 }
 
-bool st_sk_parse_position(const char *s, double *lat, double *lon)
+/* One member of an object: its decoded name (the first 15 bytes; kn is the
+ * full length) and its value [vb, ve). Returns false to reject the object. */
+typedef bool (*member_fn_t)(const char *key, size_t kn, const char *vb, const char *ve, void *ctx);
+
+/* Walks the JSON object at s (with nothing but spaces after it) and calls fn
+ * for every member. False when it is not an object or fn says so. strict:
+ * see skip_json_value. */
+static bool walk_object(const char *s, bool strict, member_fn_t fn, void *ctx)
 {
-    double la = 0, lo = 0;
-    bool have_la = false, have_lo = false;
-    if (!s || !lat || !lon) {
-        return false;
-    }
     while (is_ws(*s)) {
         s++;
     }
     if (*s++ != '{') {
         return false;
     }
-    for (;;) {
-        while (is_ws(*s)) {
-            s++;
-        }
-        if (*s++ != '"') {
-            return false;
-        }
-        /* The member name, decoded (escapes included, so "lat\u0069tude" is
-         * latitude too). Only names up to 15 characters can matter; a longer
-         * one is kept as "too long" and never matches. */
-        char key[16];
-        size_t kn = 0;
-        while (*s && *s != '"') {
-            unsigned c = (unsigned char)*s++;
-            if (c == '\\') {
-                if (!decode_escape(&s, &c)) {
-                    return false;
-                }
-            }
-            if (kn < sizeof key) {
-                key[kn] = (char)c;
-            }
-            kn++;
-        }
-        if (*s != '"') {
-            return false;
-        }
+    while (is_ws(*s)) {
         s++;
-        while (is_ws(*s)) {
-            s++;
-        }
-        if (*s++ != ':') {
-            return false;
-        }
-        while (is_ws(*s)) {
-            s++;
-        }
-        const char *vb, *ve;
-        if (!skip_json_value(&s, &vb, &ve)) {
-            return false;
-        }
-        const bool is_lat = kn == 8 && memcmp(key, "latitude", 8) == 0;
-        const bool is_lon = kn == 9 && memcmp(key, "longitude", 9) == 0;
-        if (is_lat || is_lon) {
-            double v;
-            if ((is_lat ? have_la : have_lo) || !token_number(vb, (size_t)(ve - vb), &v)) {
+    }
+    if (*s == '}') { /* empty */
+        s++;
+    } else {
+        for (;;) {
+            while (is_ws(*s)) {
+                s++;
+            }
+            if (*s++ != '"') {
                 return false;
             }
-            if (is_lat) {
-                la = v;
-                have_la = true;
-            } else {
-                lo = v;
-                have_lo = true;
+            /* The member name, decoded (escapes included, so "latitude" is
+             * latitude too). Only names up to 15 characters can matter; a longer
+             * one is kept as "too long" and never matches. */
+            char key[16];
+            size_t kn = 0;
+            while (*s && *s != '"') {
+                unsigned c = (unsigned char)*s++;
+                if (c < 0x20) {
+                    return false; /* JSON: a control character must be escaped */
+                }
+                if (c == '\\') {
+                    if (!decode_escape(&s, &c)) {
+                        return false;
+                    }
+                }
+                if (kn < sizeof key) {
+                    key[kn] = (char)c;
+                }
+                kn++;
             }
-        }
-        while (is_ws(*s)) {
+            if (*s != '"') {
+                return false;
+            }
             s++;
+            while (is_ws(*s)) {
+                s++;
+            }
+            if (*s++ != ':') {
+                return false;
+            }
+            while (is_ws(*s)) {
+                s++;
+            }
+            const char *vb, *ve;
+            if (!skip_json_value(&s, &vb, &ve, strict) || !fn(key, kn, vb, ve, ctx)) {
+                return false;
+            }
+            while (is_ws(*s)) {
+                s++;
+            }
+            if (*s == ',') {
+                s++;
+                continue;
+            }
+            if (*s++ != '}') {
+                return false;
+            }
+            break;
         }
-        if (*s == ',') {
-            s++;
-            continue;
-        }
-        if (*s++ != '}') {
-            return false;
-        }
-        break;
     }
     while (is_ws(*s)) {
         s++;
     }
-    if (*s != '\0' || !have_la || !have_lo || !isfinite(la) || !isfinite(lo) || fabs(la) > 90.0 || fabs(lo) > 180.0) {
+    return *s == '\0';
+}
+
+typedef struct {
+    double la, lo;
+    bool have_la, have_lo;
+    bool no_mem; /* a coordinate could not be read for lack of memory */
+} pos_ctx_t;
+
+static bool pos_member(const char *key, size_t kn, const char *vb, const char *ve, void *ctx)
+{
+    pos_ctx_t *p = (pos_ctx_t *)ctx;
+    const bool is_lat = kn == 8 && memcmp(key, "latitude", 8) == 0;
+    const bool is_lon = kn == 9 && memcmp(key, "longitude", 9) == 0;
+    if (!is_lat && !is_lon) {
+        return true;
+    }
+    double v;
+    if (is_lat ? p->have_la : p->have_lo) {
         return false;
     }
-    *lat = la;
-    *lon = lo;
+    const token_t t = token_number(vb, (size_t)(ve - vb), &v);
+    if (t != TOKEN_NUMBER) {
+        p->no_mem = t == TOKEN_NO_MEM;
+        return false;
+    }
+    if (is_lat) {
+        p->la = v;
+        p->have_la = true;
+    } else {
+        p->lo = v;
+        p->have_lo = true;
+    }
+    return true;
+}
+
+/* st_sk_parse_position, and *no_mem: it failed for lack of memory (not
+ * because the position is invalid). */
+static bool parse_position(const char *s, double *lat, double *lon, bool *no_mem)
+{
+    pos_ctx_t p = {0};
+    *no_mem = false;
+    if (!s || !lat || !lon || !walk_object(s, false, pos_member, &p)) {
+        *no_mem = p.no_mem;
+        return false;
+    }
+    if (!p.have_la || !p.have_lo || !isfinite(p.la) || !isfinite(p.lo) || fabs(p.la) > 90.0 || fabs(p.lo) > 180.0) {
+        return false;
+    }
+    *lat = p.la;
+    *lon = p.lo;
+    return true;
+}
+
+bool st_sk_parse_position(const char *s, double *lat, double *lon)
+{
+    bool no_mem;
+    return parse_position(s, lat, lon, &no_mem);
+}
+
+/* ---- waypoint names ---- */
+
+typedef struct {
+    char *buf;
+    size_t size, n;
+    bool cut;      /* bytes were dropped at the start */
+    uint32_t hash; /* FNV-1a of every byte put, also those dropped */
+    size_t spaces; /* spaces put but not stored yet: trailing ones never are */
+} text_out_t;
+
+#define FNV_BASIS 2166136261u
+#define FNV_PRIME 16777619u
+
+static uint32_t fnv(uint32_t h, const void *p, size_t n)
+{
+    const unsigned char *b = (const unsigned char *)p;
+    for (size_t i = 0; i < n; i++) {
+        h = (h ^ b[i]) * FNV_PRIME;
+    }
+    return h;
+}
+
+/* Stores one byte, dropping the first one when full: the end is kept. */
+static void text_store(text_out_t *o, unsigned char c)
+{
+    if (o->n + 1 >= o->size) {
+        memmove(o->buf, o->buf + 1, o->n - 1);
+        o->n--;
+        o->cut = true;
+    }
+    o->buf[o->n++] = (char)c;
+}
+
+/* Appends one byte of the text. Every byte counts for the identity; a space
+ * is stored only once something follows it, so trailing spaces never push
+ * the name out of the bytes kept. */
+static void text_put(text_out_t *o, unsigned char c)
+{
+    o->hash = (o->hash ^ c) * FNV_PRIME;
+    if (c == ' ') {
+        o->spaces++;
+        return;
+    }
+    for (; o->spaces > 0; o->spaces--) {
+        text_store(o, ' ');
+    }
+    text_store(o, c);
+}
+
+static void text_put_utf8(text_out_t *o, unsigned v)
+{
+    if (v < 0x80) {
+        text_put(o, (unsigned char)v);
+    } else if (v < 0x800) {
+        text_put(o, (unsigned char)(0xC0 | (v >> 6)));
+        text_put(o, (unsigned char)(0x80 | (v & 0x3F)));
+    } else if (v < 0x10000) {
+        text_put(o, (unsigned char)(0xE0 | (v >> 12)));
+        text_put(o, (unsigned char)(0x80 | ((v >> 6) & 0x3F)));
+        text_put(o, (unsigned char)(0x80 | (v & 0x3F)));
+    } else {
+        text_put(o, (unsigned char)(0xF0 | (v >> 18)));
+        text_put(o, (unsigned char)(0x80 | ((v >> 12) & 0x3F)));
+        text_put(o, (unsigned char)(0x80 | ((v >> 6) & 0x3F)));
+        text_put(o, (unsigned char)(0x80 | (v & 0x3F)));
+    }
+}
+
+/* Four hex digits at *s (at least 4 characters before e): moves past them. */
+static bool hex4(const char **s, const char *e, unsigned *v)
+{
+    if (e - *s < 4) {
+        return false;
+    }
+    *v = 0;
+    for (int i = 0; i < 4; i++) {
+        const char h = *(*s)++;
+        if (!isxdigit((unsigned char)h)) {
+            return false;
+        }
+        *v = *v * 16 + (unsigned)(isdigit((unsigned char)h) ? h - '0' : (tolower((unsigned char)h) - 'a' + 10));
+    }
+    return true;
+}
+
+/* [s, e) as a JSON string or a whole number >= 0 (spaces around allowed).
+ * *id (may be NULL): the identity of the full text (see st_sk_parse_text_id). */
+static bool parse_text_n(const char *s, const char *e, char *buf, size_t size, uint32_t *id)
+{
+    text_out_t o = {buf, size, 0, false, FNV_BASIS, 0};
+    if (!buf || size < 2) {
+        return false;
+    }
+    while (s < e && is_ws(*s)) {
+        s++;
+    }
+    while (e > s && is_ws(e[-1])) {
+        e--;
+    }
+    if (s >= e) {
+        return false;
+    }
+    if (*s != '"') {
+        for (const char *p = s; p < e; p++) {
+            if (!isdigit((unsigned char)*p)) {
+                return false;
+            }
+            text_put(&o, (unsigned char)*p);
+        }
+    } else {
+        bool closed = false;
+        for (s++; s < e;) {
+            unsigned c = (unsigned char)*s++;
+            if (c == '"') {
+                closed = true;
+                break;
+            }
+            if (c < 0x20) {
+                return false;
+            }
+            if (c != '\\') {
+                text_put(&o, (unsigned char)c);
+                continue;
+            }
+            if (s >= e) {
+                return false;
+            }
+            const char x = *s++;
+            const char *f = strchr("\"\\/", x);
+            if (x && f) {
+                text_put(&o, (unsigned char)x);
+            } else if (x && strchr("bfnrt", x)) {
+                text_put(&o, ' '); /* white space in a name: 82 drops or replaces it */
+            } else if (x == 'u') {
+                unsigned v, lo;
+                if (!hex4(&s, e, &v) || v == 0) {
+                    return false;
+                }
+                if (v < 0x20) {
+                    v = ' '; /* a control character: as \t and the like */
+                } else if (v >= 0xD800 && v <= 0xDBFF) {
+                    /* a high surrogate: with a low one after it, one character */
+                    const char *p = s;
+                    if (e - p >= 6 && p[0] == '\\' && p[1] == 'u' && (p += 2, hex4(&p, e, &lo)) && lo >= 0xDC00 &&
+                        lo <= 0xDFFF) {
+                        v = 0x10000 + ((v - 0xD800) << 10) + (lo - 0xDC00);
+                        s = p;
+                    } else {
+                        v = 0xFFFD; /* unpaired: the replacement character */
+                    }
+                } else if (v >= 0xDC00 && v <= 0xDFFF) {
+                    v = 0xFFFD; /* a low surrogate on its own */
+                }
+                text_put_utf8(&o, v);
+            } else {
+                return false;
+            }
+        }
+        if (!closed || s != e) {
+            return false;
+        }
+    }
+    buf[o.n] = '\0';
+    if (id) {
+        *id = o.n == 0 ? 0 : (o.hash ? o.hash : 1);
+    }
+    if (o.cut) { /* never half a UTF-8 character at the start */
+        size_t k = 0;
+        while (k < o.n && ((unsigned char)buf[k] & 0xC0) == 0x80) {
+            k++;
+        }
+        memmove(buf, buf + k, o.n - k + 1);
+    }
+    return true;
+}
+
+bool st_sk_parse_text_id(const char *value_json, char *buf, size_t size, uint32_t *id)
+{
+    if (id) {
+        *id = 0;
+    }
+    if (buf && size > 0) {
+        buf[0] = '\0';
+    }
+    if (!value_json || !buf || size < 2) {
+        return false;
+    }
+    const bool ok = parse_text_n(value_json, value_json + strlen(value_json), buf, size, id);
+    if (!ok) {
+        buf[0] = '\0';
+        if (id) {
+            *id = 0;
+        }
+    }
+    return ok;
+}
+
+bool st_sk_parse_text(const char *value_json, char *buf, size_t size)
+{
+    return st_sk_parse_text_id(value_json, buf, size, NULL);
+}
+
+typedef struct {
+    char *buf;
+    size_t size;
+    bool seen;
+    uint32_t name_id;
+    uint32_t href_id; /* identity of the "href" member (a resource link), 0 = none */
+    bool have_pos;
+    double lat, lon;
+} name_ctx_t;
+
+static bool name_member(const char *key, size_t kn, const char *vb, const char *ve, void *ctx)
+{
+    name_ctx_t *c = (name_ctx_t *)ctx;
+    if (kn == 8 && memcmp(key, "position", 8) == 0) {
+        /* the destination's identity when it has no name */
+        char tmp[128];
+        const size_t n = (size_t)(ve - vb);
+        /* A valid position can be longer than tmp (many digits): take it from
+         * the heap then, so an unnamed point never loses its identity. */
+        char *p = n < sizeof tmp ? tmp : ST_SK_MALLOC(n + 1);
+        if (!p) {
+            return false; /* no identity read: reject the update, never take it as unknown */
+        }
+        memcpy(p, vb, n);
+        p[n] = '\0';
+        bool no_mem;
+        c->have_pos = parse_position(p, &c->lat, &c->lon, &no_mem);
+        if (p != tmp) {
+            free(p);
+        }
+        if (no_mem) {
+            return false; /* the same: a coordinate could not be read */
+        }
+        /* -0 is the same place as 0: one identity for both */
+        if (c->lat == 0.0) {
+            c->lat = 0.0;
+        }
+        if (c->lon == 0.0) {
+            c->lon = 0.0;
+        }
+        return true;
+    }
+    if (kn == 4 && memcmp(key, "href", 4) == 0) {
+        /* a link to the waypoint resource: part of the identity when it is a
+         * JSON string (anything else, a number or null included, is ignored) */
+        char tmp[2];
+        const char *s = vb;
+        while (s < ve && is_ws(*s)) {
+            s++;
+        }
+        if (s >= ve || *s != '"' || !parse_text_n(s, ve, tmp, sizeof tmp, &c->href_id)) {
+            c->href_id = 0;
+        }
+        return true;
+    }
+    if (kn != 4 || memcmp(key, "name", 4) != 0) {
+        return true;
+    }
+    if (c->seen) {
+        return false;
+    }
+    c->seen = true;
+    if ((size_t)(ve - vb) == 4 && memcmp(vb, "null", 4) == 0) {
+        c->buf[0] = '\0';
+        return true;
+    }
+    return parse_text_n(vb, ve, c->buf, c->size, &c->name_id);
+}
+
+bool st_sk_parse_point_id(const char *value_json, char *buf, size_t size, uint32_t *id)
+{
+    if (id) {
+        *id = 0;
+    }
+    if (buf && size > 0) {
+        buf[0] = '\0';
+    }
+    if (!value_json || !buf || size < 2) {
+        return false;
+    }
+    name_ctx_t c = {buf, size, false, 0, 0, false, 0.0, 0.0};
+    buf[0] = '\0';
+    const bool ok = walk_object(value_json, true, name_member, &c);
+    if (!ok) {
+        buf[0] = '\0';
+        return false;
+    }
+    if (id) {
+        if (c.name_id && !c.href_id && !c.have_pos) {
+            *id = c.name_id; /* only a name: as on a text path */
+        } else if (c.name_id || c.href_id || c.have_pos) {
+            /* Each part tagged, "P" first: never the identity of a bare name,
+             * and the same name at another position (or another resource)
+             * is another destination. */
+            uint32_t h = fnv(FNV_BASIS, "P", 1);
+            if (c.href_id) {
+                h = fnv(fnv(h, "H", 1), &c.href_id, sizeof c.href_id);
+            }
+            if (c.name_id) {
+                h = fnv(fnv(h, "N", 1), &c.name_id, sizeof c.name_id);
+            }
+            if (c.have_pos) {
+                h = fnv(fnv(h, "L", 1), &c.lat, sizeof c.lat);
+                h = fnv(h, &c.lon, sizeof c.lon);
+            }
+            *id = h ? h : 1;
+        }
+    }
+    return true;
+}
+
+bool st_sk_parse_point_name(const char *value_json, char *buf, size_t size)
+{
+    return st_sk_parse_point_id(value_json, buf, size, NULL);
+}
+
+static bool is_wp_peer(const st_sk_sub_t *a, const st_sk_sub_t *b)
+{
+    return a != b && a->course == b->course && (b->role == ST_SK_ROLE_WP_NAME || b->role == ST_SK_ROLE_WP_POINT);
+}
+
+st_sk_wp_class_t st_sk_wp_classify(st_sk_wp_t *w, size_t i, uint32_t id, const char *timestamp, int64_t now_ms,
+                                   uint32_t hold_ms)
+{
+    size_t n = 0;
+    const st_sk_sub_t *subs = st_sk_subs(&n);
+    if (!w || i >= n || subs[i].course == ST_SK_COURSE_NONE ||
+        (subs[i].role != ST_SK_ROLE_WP_NAME && subs[i].role != ST_SK_ROLE_WP_POINT)) {
+        return ST_SK_WP_CURRENT;
+    }
+    const size_t f = (size_t)(subs[i].course - 1);
+    uint32_t *gen = &w->gen[f];
+    /* Behind a newer transition that is still reported. */
+    const bool lagging = w->id_gen[i] != *gen && now_ms - w->cur_ms[f] <= (int64_t)hold_ms;
+    if (id == 0) {
+        /* Not remembered. A null older than the family's last change (A, B,
+         * then a delayed null of A's leg) must not clear B's name. */
+        if (lagging || !st_sk_wp_course_fresh(w, (st_sk_course_t)subs[i].course, timestamp, now_ms, hold_ms)) {
+            return ST_SK_WP_STALE;
+        }
+        return ST_SK_WP_CURRENT;
+    }
+    bool known = w->id[i] != 0; /* some destination of this family is known */
+    bool caught_up = false;     /* a peer reported this id in the current transition */
+    for (size_t j = 0; j < n; j++) {
+        if (is_wp_peer(&subs[i], &subs[j]) && w->id[j] != 0) {
+            known = true;
+            caught_up = caught_up || (w->id[j] == id && w->id_gen[j] == *gen);
+        }
+    }
+    st_sk_wp_class_t c;
+    if (w->id[i] == id) { /* a repeat */
+        if (w->id_gen[i] == *gen || caught_up) {
+            c = ST_SK_WP_CURRENT;
+        } else if (lagging) {
+            return ST_SK_WP_STALE; /* the previous destination: nothing changes */
+        } else {
+            c = ST_SK_WP_NEW; /* the newer transition went silent: this one is left */
+        }
+    } else {
+        c = known && !caught_up ? ST_SK_WP_NEW : ST_SK_WP_CURRENT;
+    }
+    /* A change to a destination older than the family's last change is a
+     * delayed copy of an earlier one (A, B, then a late A): nothing changes. */
+    if (c == ST_SK_WP_NEW && !st_sk_wp_course_fresh(w, (st_sk_course_t)subs[i].course, timestamp, now_ms, hold_ms)) {
+        return ST_SK_WP_STALE;
+    }
+    if (c == ST_SK_WP_NEW) {
+        (*gen)++; /* a new transition: older peer reports no longer count */
+        int64_t ts;
+        w->trans[f] = true;
+        w->trans_ts[f] = st_sk_parse_time(timestamp, &ts) ? ts : ST_SK_NEVER;
+        w->trans_ms[f] = now_ms;
+        w->pre_seen[f] = w->num_seen[f]; /* the last number of the old leg */
+        w->pre_ts[f] = w->num_ts[f];
+    }
+    w->id[i] = id;
+    w->id_gen[i] = *gen;
+    w->cur_ms[f] = now_ms;
+    return c;
+}
+
+bool st_sk_wp_course_fresh(const st_sk_wp_t *w, st_sk_course_t f, const char *timestamp, int64_t now_ms,
+                           uint32_t hold_ms)
+{
+    if (!w || f <= ST_SK_COURSE_NONE || (int)f > ST_SK_N_COURSE || !w->trans[f - 1] ||
+        w->trans_ts[f - 1] == ST_SK_NEVER || now_ms - w->trans_ms[f - 1] > (int64_t)hold_ms) {
+        return true;
+    }
+    int64_t ts;
+    return !st_sk_parse_time(timestamp, &ts) || ts >= w->trans_ts[f - 1];
+}
+
+void st_sk_wp_number_used(st_sk_wp_t *w, st_sk_course_t f, const char *timestamp)
+{
+    int64_t ts;
+    if (!w || f <= ST_SK_COURSE_NONE || (int)f > ST_SK_N_COURSE || !st_sk_parse_time(timestamp, &ts)) {
+        return;
+    }
+    if (!w->num_seen[f - 1] || ts > w->num_ts[f - 1]) {
+        w->num_seen[f - 1] = true;
+        w->num_ts[f - 1] = ts;
+    }
+}
+
+bool st_sk_wp_number_fresh(const st_sk_wp_t *w, st_sk_course_t f, const char *timestamp, int64_t now_ms,
+                           uint32_t hold_ms)
+{
+    if (!st_sk_wp_course_fresh(w, f, timestamp, now_ms, hold_ms)) {
+        return false;
+    }
+    if (!w || f <= ST_SK_COURSE_NONE || (int)f > ST_SK_N_COURSE || !w->trans[f - 1] || !w->pre_seen[f - 1]) {
+        return true;
+    }
+    const int64_t since = now_ms - w->trans_ms[f - 1];
+    if ((w->trans_ts[f - 1] != ST_SK_NEVER && since <= (int64_t)hold_ms) || since > ST_SK_WP_NAME_MAX_AGE_MS) {
+        return true; /* judged by st_sk_wp_course_fresh, or the rule has ended */
+    }
+    int64_t ts;
+    return !st_sk_parse_time(timestamp, &ts) || ts > w->pre_ts[f - 1];
+}
+
+void st_sk_wp_name_put(st_sk_wp_t *w, st_sk_course_t f, const char *text, int64_t now_ms)
+{
+    if (!w || f <= ST_SK_COURSE_NONE || (int)f > ST_SK_N_COURSE) {
+        return;
+    }
+    char *name = w->name[f - 1];
+    if (!text || !text[0]) {
+        name[0] = '\0';
+        return;
+    }
+    /* parsed names fit; a longer text keeps its end, as the text store does */
+    size_t len = strlen(text);
+    if (len > ST_SK_WP_NAME_MAX) {
+        text += len - ST_SK_WP_NAME_MAX;
+        len = ST_SK_WP_NAME_MAX;
+        while (len > 0 && ((unsigned char)*text & 0xC0) == 0x80) {
+            text++;
+            len--;
+        }
+    }
+    memcpy(name, text, len);
+    name[len] = '\0';
+    w->name_ms[f - 1] = now_ms;
+}
+
+const char *st_sk_wp_name_get(const st_sk_wp_t *w, st_sk_course_t f, int64_t now_ms, int64_t *rx_ms)
+{
+    if (!w || f <= ST_SK_COURSE_NONE || (int)f > ST_SK_N_COURSE || !w->name[f - 1][0]) {
+        return NULL;
+    }
+    const int64_t age = now_ms - w->name_ms[f - 1];
+    if (age < 0 || age > ST_SK_WP_NAME_MAX_AGE_MS) {
+        return NULL;
+    }
+    if (rx_ms) {
+        *rx_ms = w->name_ms[f - 1];
+    }
+    return w->name[f - 1];
+}
+
+bool st_sk_course_pick(st_sk_course_sel_t *c, st_sk_course_t f, bool has_data, int64_t now_ms, uint32_t hold_ms,
+                       bool *switched)
+{
+    if (switched) {
+        *switched = false;
+    }
+    if (!c || f <= ST_SK_COURSE_NONE || (int)f > ST_SK_N_COURSE) {
+        return false;
+    }
+    if (!has_data) {
+        /* a null clears its field in the family in use, never makes a family live */
+        return c->active == (uint8_t)f;
+    }
+    c->seen[f - 1] = true;
+    c->seen_ms[f - 1] = now_ms;
+    for (int g = 0; g < (int)f - 1; g++) {
+        if (c->seen[g] && now_ms - c->seen_ms[g] <= (int64_t)hold_ms) {
+            return false; /* a preferred family is live */
+        }
+    }
+    if (switched) {
+        *switched = c->active != (uint8_t)f;
+    }
+    c->active = (uint8_t)f;
     return true;
 }
 

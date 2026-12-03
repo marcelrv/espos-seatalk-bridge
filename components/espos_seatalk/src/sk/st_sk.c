@@ -96,7 +96,7 @@ typedef struct {
 } mag_state_t;
 static mag_state_t s_mag[2] = {{0, ST_SK_NEVER, ST_SK_NEVER}, {0, ST_SK_NEVER, ST_SK_NEVER}};
 /* Age of what arrives, per subscription. Stream task only. */
-static st_sk_age_t s_age[ST_SK_N_SUBS];
+static st_sk_age_t s_age[ST_SK_N_AGE];
 static int64_t s_newest_off = ST_SK_NEVER;
 
 static double s_var;
@@ -112,6 +112,12 @@ static int64_t s_hdg_native_ms = ST_SK_NEVER; /* heading last set (direct or der
 /* Position and date/time pairing. st_task only (on_rx), so no lock. */
 static st_sk_pair_t s_pair;
 static st_sk_dt_t s_dt;
+
+/* Which course family feeds 85 and 82, and the waypoint identity and last
+ * name of every family (also those not in use). Stream task only. */
+static st_sk_course_sel_t s_course;
+static st_sk_wp_t s_wp;
+_Static_assert(ST_SK_WP_NAME_MAX == ST_SCHED_TEXT_MAX, "a parsed name must fit the text store");
 
 /* ------------------------------------------------------------ bus -> SK */
 
@@ -269,19 +275,140 @@ static void substitute(st_quantity_t from, double v, int64_t now_ms)
     }
 }
 
-/* The value of an update: a number (position: two numbers, date and time:
- * unix seconds) or null. Anything else is bad. */
-static st_sk_val_t parse_update(st_sk_role_t role, const char *json, double *v, double *v2)
+static bool is_text_role(st_sk_role_t role)
 {
-    if (role != ST_SK_ROLE_POSITION && role != ST_SK_ROLE_DATETIME) {
+    return role == ST_SK_ROLE_WP_NAME || role == ST_SK_ROLE_WP_POINT;
+}
+
+/* The value of an update: a number (position: two numbers, date and time:
+ * unix seconds; a waypoint name: text, NUMBER means "text in *text") or
+ * null. Anything else is bad. */
+static st_sk_val_t parse_update(st_sk_role_t role, const char *json, double *v, double *v2, char *text, size_t text_size,
+                                uint32_t *id)
+{
+    if (role != ST_SK_ROLE_POSITION && role != ST_SK_ROLE_DATETIME && !is_text_role(role)) {
         return st_sk_parse_value(json, v);
     }
     double dummy;
     if (st_sk_parse_value(json, &dummy) == ST_SK_VAL_NULL) {
         return ST_SK_VAL_NULL;
     }
-    const bool ok = role == ST_SK_ROLE_POSITION ? st_sk_parse_position(json, v, v2) : st_sk_parse_datetime(json, v);
+    bool ok;
+    if (role == ST_SK_ROLE_WP_NAME) {
+        ok = st_sk_parse_text_id(json, text, text_size, id);
+    } else if (role == ST_SK_ROLE_WP_POINT) {
+        ok = st_sk_parse_point_id(json, text, text_size, id);
+    } else {
+        ok = role == ST_SK_ROLE_POSITION ? st_sk_parse_position(json, v, v2) : st_sk_parse_datetime(json, v);
+    }
     return ok ? ST_SK_VAL_NUMBER : ST_SK_VAL_BAD;
+}
+
+/* The course numbers of 85, and the update timestamp (Unix ms, ST_SK_NEVER
+ * = none readable or not held) of the one held for each. Stream task only. */
+static const st_quantity_t k_course_q[] = {ST_Q_CROSS_TRACK_ERROR, ST_Q_WAYPOINT_BEARING_TRUE,
+                                           ST_Q_WAYPOINT_BEARING_MAGNETIC, ST_Q_WAYPOINT_DISTANCE};
+#define N_COURSE_Q (sizeof k_course_q / sizeof k_course_q[0])
+static int64_t s_course_ts[N_COURSE_Q] = {ST_SK_NEVER, ST_SK_NEVER, ST_SK_NEVER, ST_SK_NEVER};
+
+/* A course number set (NaN clears it), remembering its update timestamp. */
+static void set_course_q(st_quantity_t q, double v, const char *timestamp)
+{
+    int64_t ts;
+    for (size_t i = 0; i < N_COURSE_Q; i++) {
+        if (k_course_q[i] == q) {
+            s_course_ts[i] = isfinite(v) && st_sk_parse_time(timestamp, &ts) ? ts : ST_SK_NEVER;
+        }
+    }
+    set_q(q, v);
+}
+
+/* A change of leg in one st_core step (the bus task never sees a part of
+ * it): the course numbers are cleared, except those that carry keep_ts (the
+ * timestamp of the update with the new destination, ST_SK_NEVER = none:
+ * those came in the same delta, before the destination, so they are of the
+ * new leg), and the waypoint name becomes name (NULL clears it; always a
+ * change), received at name_ms. */
+static esp_err_t change_leg(int64_t keep_ts, const char *name, int64_t name_ms)
+{
+    st_quantity_t clear[N_COURSE_Q];
+    size_t n = 0;
+    for (size_t i = 0; i < N_COURSE_Q; i++) {
+        if (keep_ts == ST_SK_NEVER || s_course_ts[i] != keep_ts) {
+            clear[n++] = k_course_q[i];
+            s_course_ts[i] = ST_SK_NEVER;
+        }
+    }
+    return st_core_change_leg(clear, n, ST_Q_WAYPOINT_NAME, name, name_ms);
+}
+
+/* What on_course() did with an update, for the per-path counters. */
+typedef enum { COURSE_USED, COURSE_FILTERED, COURSE_STALE } course_use_t;
+
+/* A course value (85) or waypoint name (82): only from the course family in
+ * use; when it changes, what the previous one left is cleared first, so 85
+ * never mixes families. A lower family held back counts as filtered
+ * (COURSE_FILTERED, so on_sk() counts the path as filtered, not used). text "" or
+ * NULL clears the name. The identity and name of a family are tracked also
+ * while it is not in use, so a family used again starts from what it last
+ * said (its name restored while younger than ST_SK_WP_NAME_MAX_AGE_MS). A
+ * name path lagging behind a newer change of destination (st_sk_wp_classify
+ * STALE) touches neither name store and counts as stale. */
+static course_use_t on_course(const st_sk_sub_t *sub, double v, const char *text, uint32_t id, const char *timestamp,
+                              int64_t now_ms)
+{
+    const st_sk_course_t f = (st_sk_course_t)sub->course;
+    /* Data: a number, a name, or a nextPoint object (named or not). A null or
+     * an empty name only clears its field in the family in use. */
+    const bool has_data = sub->role == ST_SK_ROLE_COURSE ? isfinite(v)
+                          : sub->role == ST_SK_ROLE_WP_POINT ? text != NULL
+                                                              : text && text[0];
+    const char *name = text && text[0] ? text : NULL;
+    bool is_new = false;
+    if (sub->role != ST_SK_ROLE_COURSE) {
+        const st_sk_wp_class_t wc =
+            st_sk_wp_classify(&s_wp, (size_t)(sub - st_sk_subs(NULL)), id, timestamp, now_ms, s_stale_ms);
+        if (wc == ST_SK_WP_STALE) {
+            s_st.stale++; /* the previous waypoint, from a path that has not seen the change yet */
+            return COURSE_STALE;
+        }
+        is_new = wc == ST_SK_WP_NEW;
+        st_sk_wp_name_put(&s_wp, f, text, now_ms);
+    } else if (has_data) {
+        st_sk_wp_number_used(&s_wp, f, timestamp); /* for st_sk_wp_number_fresh after a change */
+    }
+    bool switched = false;
+    esp_err_t name_err = ESP_FAIL; /* the name stored by change_leg(), if called */
+    if (!st_sk_course_pick(&s_course, f, has_data, now_ms, s_stale_ms, &switched)) {
+        s_st.filtered++;
+        return COURSE_FILTERED;
+    }
+    if (switched) {
+        /* Nothing of the previous family stays. This family's name comes
+         * back (Signal K server v2 sends nextPoint only when it changes), with
+         * the time it was received: as a change, so 82 waits for an 85 with
+         * fresh numbers of this family. A name update brings its own. */
+        int64_t name_ms = now_ms;
+        if (sub->role == ST_SK_ROLE_COURSE) {
+            name = st_sk_wp_name_get(&s_wp, f, now_ms, &name_ms);
+        }
+        name_err = change_leg(ST_SK_NEVER, name, name_ms);
+    } else if (is_new) {
+        /* A new waypoint: the numbers held are the old one's (except those of
+         * the same update, listed before the destination). 85 (and so 82)
+         * waits for fresh ones: 85 with them, then 82 with the new name. The
+         * name is replaced in the same step, and always counts as a change
+         * (it asks for the 85 lead) even when the new name stores the same
+         * text as the old one (the store keeps only the last 16 bytes). */
+        int64_t ts;
+        name_err = change_leg(st_sk_parse_time(timestamp, &ts) ? ts : ST_SK_NEVER, name, now_ms);
+    }
+    if (sub->role == ST_SK_ROLE_COURSE) {
+        set_course_q(sub->q, v, timestamp);
+    } else if ((switched || is_new ? name_err : st_core_set_text(ST_Q_WAYPOINT_NAME, name)) == ESP_OK) {
+        s_st.received++; /* the name of this update, set alone or with the change of leg */
+    }
+    return COURSE_USED;
 }
 
 static void on_sk(const espos_sk_update_t *u, void *arg)
@@ -304,7 +431,9 @@ static void on_sk(const espos_sk_update_t *u, void *arg)
         return;
     }
     double v = 0, v2 = 0;
-    const st_sk_val_t kind = parse_update(sub->role, u->value_json, &v, &v2);
+    char text[ST_SK_WP_NAME_MAX + 1] = "";
+    uint32_t id = 0;
+    const st_sk_val_t kind = parse_update(sub->role, u->value_json, &v, &v2, text, sizeof text, &id);
     if (kind == ST_SK_VAL_BAD) {
         s_st.bad_value++;
         c->bad++;
@@ -318,12 +447,25 @@ static void on_sk(const espos_sk_update_t *u, void *arg)
     }
     const int64_t now_ms = esp_timer_get_time() / 1000;
     const uint32_t limit_ms = sub->role == ST_SK_ROLE_VARIATION ? ST_SK_VARIATION_MAX_AGE_MS : s_stale_ms;
-    if (!st_sk_age_fresh(&s_age[idx], &s_newest_off, u->source, u->timestamp, now_ms, limit_ms)) {
+    /* A course number older than the family's last change of destination is
+     * of the previous leg (and would release the new name with 82). */
+    if (sub->role == ST_SK_ROLE_COURSE &&
+        !st_sk_wp_number_fresh(&s_wp, (st_sk_course_t)sub->course, u->timestamp, now_ms, s_stale_ms)) {
         s_st.stale++;
         c->stale++;
         return;
     }
-    c->used++;
+    if (st_sk_age_checked(sub->role) &&
+        !st_sk_age_fresh(&s_age[st_sk_age_index(sub)], &s_newest_off, u->source, u->timestamp, now_ms, limit_ms)) {
+        s_st.stale++;
+        c->stale++;
+        return;
+    }
+    const bool course = sub->role == ST_SK_ROLE_COURSE || sub->role == ST_SK_ROLE_WP_NAME ||
+                        sub->role == ST_SK_ROLE_WP_POINT;
+    if (!course) {
+        c->used++; /* course paths: counted by on_course()'s family choice below */
+    }
     const bool is_null = kind == ST_SK_VAL_NULL;
 
     switch (sub->role) {
@@ -358,6 +500,21 @@ static void on_sk(const espos_sk_update_t *u, void *arg)
     case ST_SK_ROLE_DATETIME: /* unix seconds in both, see st_codec.h */
         set_q(ST_Q_TIME, is_null ? NAN : v);
         set_q(ST_Q_DATE, is_null ? NAN : v);
+        break;
+    case ST_SK_ROLE_COURSE:
+    case ST_SK_ROLE_WP_NAME:
+    case ST_SK_ROLE_WP_POINT:
+        switch (on_course(sub, is_null ? NAN : v, is_null ? NULL : text, is_null ? 0 : id, u->timestamp, now_ms)) {
+        case COURSE_USED:
+            c->used++;
+            break;
+        case COURSE_FILTERED:
+            c->filtered++;
+            break;
+        case COURSE_STALE:
+            c->stale++;
+            break;
+        }
         break;
     case ST_SK_ROLE_TRUE_HDG:
     case ST_SK_ROLE_TRUE_COG: {
@@ -435,6 +592,8 @@ static void apply_config(void)
             /* Signal K sends variation only when it changes, which can be
              * minutes apart: hold it as long as the magnetic fallback does. */
             c.stale_ms = ST_SK_VARIATION_MAX_AGE_MS;
+        } else if (t->cmd == 0x82) {
+            c.stale_ms = ST_SK_WP_NAME_MAX_AGE_MS; /* the v2 nextPoint comes only on a change */
         }
 
         snprintf(key, sizeof key, "m_%02x", t->cmd);

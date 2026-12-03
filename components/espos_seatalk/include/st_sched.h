@@ -24,6 +24,24 @@
  *
  * Values to send come from the value store (st_sched_set_value), fed by an
  * adapter (Signal K, NMEA 0183, bench). Encoding uses st_codec.
+ *
+ * Text values (the waypoint name of 82) have a small store of their own
+ * (st_sched_set_text): ST_SCHED_TEXT_SLOTS slots of ST_SCHED_TEXT_MAX bytes,
+ * claimed by quantity on first use, with the same stale_ms rule as numbers.
+ * A text that changes marks its slot "changed": a datagram that carries it
+ * and has a lead (st_codec_lead: 82 after 85) then waits until the lead
+ * datagram has been sent once, if the lead can be sent at all. The lead is
+ * pulled forward once per change; if that attempt fails, the lead keeps its
+ * own retry and period rules and the follower waits for it, until the text
+ * changes again: then the follower is due at once and asks for a lead of
+ * its own. A follower sent on its own (no lead could go) delivers the text
+ * only when that send succeeds; after a failure the next attempt checks the
+ * lead again. A lead encoded
+ * before a further text change does not release the newer text (the bus is
+ * sent outside st_core's lock, so the text can change in between). A datagram
+ * with a lead is only encoded while the lead's own values would encode too
+ * (fresh under the lead slot's stale_ms, whatever its mode): no 82 without
+ * course data for 85.
  */
 #pragma once
 
@@ -80,6 +98,8 @@ typedef struct {
     int64_t due_ms;         /* next transmit time */
     int64_t native_seen_ms; /* last foreign datagram of this type; INT64_MIN = never */
     uint8_t retries;        /* collisions in a row for the current datagram */
+    uint32_t text_gen;      /* st_sched_t.text_gen when this slot's datagram was last encoded for sending */
+    bool lead_wait;         /* due_ms was put back to wait for the lead (not its own period) */
     st_slot_stats_t st;
 } st_slot_t;
 
@@ -89,10 +109,24 @@ typedef struct {
     int64_t t_ms;
 } st_value_slot_t;
 
+#define ST_SCHED_TEXT_MAX 16 /* bytes kept of a text value: its end (UTF-8 is kept whole) */
+#define ST_SCHED_TEXT_SLOTS 1 /* text quantities in use: ST_Q_WAYPOINT_NAME */
+
+typedef struct {
+    st_quantity_t q; /* ST_Q_NONE = free */
+    bool has;
+    bool changed; /* new text: a datagram with a lead waits for it (see above) */
+    bool lead_requested; /* the lead was already pulled forward once for this change */
+    int64_t t_ms;
+    char text[ST_SCHED_TEXT_MAX + 1];
+} st_text_slot_t;
+
 typedef struct {
     st_slot_t slot[ST_SCHED_MAX_SLOTS];
     uint8_t n_slots;
     st_value_slot_t val[ST_Q_COUNT];
+    st_text_slot_t txt[ST_SCHED_TEXT_SLOTS];
+    uint32_t text_gen; /* counts text changes: a lead sent for an older text does not release a newer one */
     int64_t now_ms; /* time of the current st_sched_next() call, for the getter */
 } st_sched_t;
 
@@ -103,13 +137,23 @@ void st_sched_init(st_sched_t *s, int64_t now_ms);
 
 /* Per-type config. Returns false for an unknown cmd, a cmd that can't be
  * encoded with mode TO_BUS/BOTH/AUTO and period > 0, or an invalid mode.
- * Changing the period reschedules the slot within one new period. */
+ * Changing the period reschedules the slot within one new period. A slot
+ * that can no longer send releases a slot waiting for it as its lead (82
+ * for 85): that one is due at once. */
 bool st_sched_set_cfg(st_sched_t *s, uint8_t cmd, const st_dgram_cfg_t *cfg, int64_t now_ms);
 bool st_sched_get_cfg(const st_sched_t *s, uint8_t cmd, st_dgram_cfg_t *cfg);
 
 /* Value store for the bus direction. */
 void st_sched_set_value(st_sched_t *s, st_quantity_t q, double value, int64_t now_ms);
 void st_sched_clear_value(st_sched_t *s, st_quantity_t q);
+
+/* Text store for the bus direction. A text longer than ST_SCHED_TEXT_MAX
+ * keeps its last bytes (never half a UTF-8 character at the start). A text
+ * that differs from the one held (or follows none) marks the slot changed.
+ * False for q <= ST_Q_NONE or >= ST_Q_COUNT, a NULL text, or when every slot
+ * is taken by other quantities. Clearing keeps the slot's quantity. */
+bool st_sched_set_text(st_sched_t *s, st_quantity_t q, const char *text, int64_t now_ms);
+void st_sched_clear_text(st_sched_t *s, st_quantity_t q);
 
 /* Call for every VALID foreign datagram (never our echo, never flagged).
  * Records the native talker for AUTO and counts it. Returns true when the
@@ -121,7 +165,7 @@ bool st_sched_on_foreign(st_sched_t *s, uint8_t cmd, int64_t now_ms);
 bool st_sched_native_active(const st_sched_t *s, uint8_t cmd, int64_t now_ms);
 
 /* True when cmd's datagram could be encoded at now_ms: every value it needs
- * is present and younger than the slot's stale_ms (the same check
+ * (and, for a datagram with a lead, the lead's) is present and younger than the slot's stale_ms (the same check
  * st_sched_next() makes; a slot that fails it is counted in stale_skips).
  * False for an unknown cmd or one that cannot be encoded. Changes nothing. */
 #define ST_SCHED_ENCODE_MAX 18 /* st_codec_encode()'s output buffer */
@@ -134,12 +178,31 @@ bool st_sched_has_value(const st_sched_t *s, uint8_t cmd, int64_t now_ms);
  *  - an AUTO slot held back is counted (native_pauses) and its due moves one
  *    period on; a slot whose values are missing or older than stale_ms is
  *    counted (stale_skips) and its due moves one period on; both are skipped
- *    and the search continues.
+ *    and the search continues;
+ *  - a slot whose text changed and whose lead slot could send now (sendable,
+ *    not held for a native talker, values fresh) is put back by 1 ms and the
+ *    lead is made due now, so the lead goes first; when the lead cannot send,
+ *    the slot goes on its own (its text stays changed until st_sched_done
+ *    reports it sent). Either way nothing is counted.
  * Returns the encoded length (out >= 18 bytes) and the slot's cmd, or 0 when
  * nothing is due. *next_due_ms (may be NULL) gets the earliest due time of
  * any sendable slot after this call (INT64_MAX when there is none), so the
  * caller can sleep until then. The slot stays due until st_sched_done(). */
 uint8_t st_sched_next(st_sched_t *s, int64_t now_ms, uint8_t *out, uint8_t *cmd, int64_t *next_due_ms);
+
+/* Just before cmd's datagram (from st_sched_next) goes to the PHY, after
+ * st_core's quiet-bus wait, during which Signal K can change the course: a
+ * datagram with a lead, or one that leads another (82, 85), is encoded again
+ * from what is held now into out, and its new length returned. 0 when it can
+ * no longer go: its values went stale or were cleared (a new destination),
+ * the text it carries changed after it was encoded (that text needs its
+ * own lead first), or, in AUTO mode, a native sender of cmd was seen
+ * (st_sched_on_foreign) and holds it. Then the caller drops the frame and
+ * does not call st_sched_done(): the slot stays due and st_sched_next()
+ * decides again (nothing counted, no lead released). A re-encoded lead counts as encoded
+ * now (it releases the text held now). Any other datagram: len, out
+ * untouched. */
+uint8_t st_sched_recheck(st_sched_t *s, uint8_t cmd, int64_t now_ms, uint8_t *out, uint8_t len);
 
 /* Retries already made for cmd's current datagram (0 on the first attempt);
  * st_core uses it to choose the back-off. */
@@ -148,7 +211,10 @@ uint8_t st_sched_retries(const st_sched_t *s, uint8_t cmd);
 /* Outcome of an attempt for cmd (from st_sched_next):
  *  ST_TX_OK        sent++ (retried_ok++ if retries > 0), retries = 0,
  *                  due += period; if that is already in the past,
- *                  due = now + period (no catch-up burst).
+ *                  due = now + period (no catch-up burst). The texts of the
+ *                  slots that cmd leads, and those cmd carries itself, are
+ *                  no longer "changed", unless a text changed after cmd's
+ *                  datagram was encoded.
  *  ST_TX_COLLISION collisions++, retries++; stays due (st_core backs off
  *                  first); after ST_SCHED_MAX_RETRIES retries: dropped++,
  *                  retries = 0, next period.

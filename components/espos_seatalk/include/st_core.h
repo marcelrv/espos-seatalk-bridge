@@ -72,6 +72,22 @@ esp_err_t st_core_add_rx(st_rx_cb_t cb, void *arg);
 /* Value for the bus direction, timestamped now. NaN clears it. */
 esp_err_t st_core_set_value(st_quantity_t q, double value);
 
+/* Text for the bus direction (the waypoint name), timestamped now. NULL
+ * clears it. See st_sched_set_text(); ESP_ERR_NO_MEM when no text slot is
+ * free for q. */
+esp_err_t st_core_set_text(st_quantity_t q, const char *text);
+/* A change of leg as ONE step for the bus task (under one lock): the values
+ * clear[0..n_clear) are cleared and the text q is cleared, then set to text
+ * (NULL leaves it cleared; so a text is always a change, even the same one),
+ * received at text_ms (esp_timer_get_time() / 1000; the name of a
+ * course family used again keeps its original receipt time and goes stale
+ * from then; one in the future counts as now). The scheduler sees all of
+ * the old leg or all of the new one, never the old numbers with the new name
+ * or a half-cleared course. ESP_ERR_NO_MEM as st_core_set_text (the values
+ * are cleared anyway). */
+esp_err_t st_core_change_leg(const st_quantity_t *clear, size_t n_clear, st_quantity_t q, const char *text,
+                             int64_t text_ms);
+
 esp_err_t st_core_set_dgram_cfg(uint8_t cmd, const st_dgram_cfg_t *cfg);
 esp_err_t st_core_get_dgram_cfg(uint8_t cmd, st_dgram_cfg_t *cfg);
 /* Copy of one slot (config, state, per-type stats). */

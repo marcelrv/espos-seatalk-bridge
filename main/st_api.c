@@ -197,8 +197,8 @@ static esp_err_t handle_get_datagrams(httpd_req_t *req)
     return err;
 }
 
-/* ~40 rows of up to ~200 bytes: chunked like the datagram list, one row per
- * chunk. The row arrays (~640 bytes) fit the server task's stack. */
+/* ~55 rows of up to ~200 bytes: chunked like the datagram list, one row per
+ * chunk. The row arrays (~1.2 KB) fit the server task's stack. */
 static esp_err_t handle_get_sk(httpd_req_t *req)
 {
     const st_api_ctx_t *ctx = (const st_api_ctx_t *)req->user_ctx;

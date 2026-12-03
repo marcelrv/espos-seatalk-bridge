@@ -48,6 +48,8 @@ target_link_libraries(test_st_sched PRIVATE st_sched)
 add_library(st_sk_map STATIC ${ST_COMP}/src/sk/st_sk_map.c)
 target_include_directories(st_sk_map PUBLIC ${ST_COMP}/src/sk ${ST_COMP}/include)
 target_link_libraries(st_sk_map PUBLIC st_codec)
+# allocations go through the test's st_sk_test_malloc(), which can fail on request
+target_compile_definitions(st_sk_map PRIVATE ST_SK_MALLOC=st_sk_test_malloc)
 
 st_add_host_test(test_st_sk_map test_st_sk_map.c)
 target_link_libraries(test_st_sk_map PRIVATE st_sk_map)

@@ -209,7 +209,8 @@ static void test_echo_never_datagram(void)
     CHECK_EQ_INT(feed1(&c, 0x00, (uint8_t)(ST_F_ECHO | ST_F_ECHO_BAD | ST_F_CMD), 0), ST_LINK_NONE);
     CHECK_EQ_INT(c.l.st.echo_bytes, 6);
     /* the bridge's own 99 (variation) never comes back as a received datagram: the bus
-     * variation used by the magnetic fallback cannot be our own value (protocol.md 7.2) */
+     * variation used by the magnetic fallback cannot be our own value
+     * (docs/architecture.md, "Magnetic fallback") */
     {
         static const uint8_t v[] = {0x99, 0x00, 0x03};
         ctx_init(&c, 1000);

@@ -27,6 +27,55 @@ static bool value_get(st_quantity_t q, double *value, void *arg)
     return true;
 }
 
+static st_text_slot_t *find_text(const st_sched_t *s, st_quantity_t q)
+{
+    uint8_t i;
+    for (i = 0; i < ST_SCHED_TEXT_SLOTS; i++) {
+        if (s->txt[i].q == q) return (st_text_slot_t *)&s->txt[i];
+    }
+    return NULL;
+}
+
+static bool text_get(st_quantity_t q, const char **text, void *arg)
+{
+    const get_ctx_t *c = (const get_ctx_t *)arg;
+    const st_text_slot_t *t;
+    if ((int)q <= 0 || q >= ST_Q_COUNT) return false;
+    t = find_text(c->s, q);
+    if (!t || !t->has) return false;
+    if ((c->now_ms - t->t_ms) > (int64_t)c->stale_ms) return false;
+    *text = t->text;
+    return true;
+}
+
+static uint8_t encode_slot(const st_sched_t *s, const st_slot_t *sl, int64_t now_ms, uint8_t *out)
+{
+    get_ctx_t ctx;
+    uint8_t lead_cmd = 0;
+    if (st_codec_lead(sl->cmd, &lead_cmd)) {
+        /* Only together with its lead's data: no waypoint name without a course. */
+        const st_slot_t *lead = st_sched_slot(s, lead_cmd);
+        if (!lead || encode_slot(s, lead, now_ms, out) == 0) return 0;
+    }
+    ctx.s = s;
+    ctx.stale_ms = sl->cfg.stale_ms;
+    ctx.now_ms = now_ms;
+    return st_codec_encode_ex(sl->cmd, value_get, text_get, &ctx, out);
+}
+
+/* The changed text sl carries, or NULL. */
+static st_text_slot_t *changed_text(st_sched_t *s, const st_slot_t *sl)
+{
+    uint8_t k;
+    for (k = 0; k < ST_DGRAM_MAX_Q; k++) {
+        st_text_slot_t *t;
+        if (sl->info->q[k] == ST_Q_NONE) continue;
+        t = find_text(s, sl->info->q[k]);
+        if (t && t->changed) return t;
+    }
+    return NULL;
+}
+
 static st_prio_t prio_for(uint32_t period_ms)
 {
     return period_ms >= PRIO_LOW_PERIOD_MS ? ST_PRIO_LOW : ST_PRIO_NORMAL;
@@ -62,6 +111,12 @@ static bool native_active_slot(const st_slot_t *sl, int64_t now_ms)
     if (sl->native_seen_ms == INT64_MIN) return false;
     if (now_ms < sl->native_seen_ms) return true;
     return (now_ms - sl->native_seen_ms) < (int64_t)ST_SCHED_NATIVE_HOLD_MS;
+}
+
+/* AUTO mode yields to a native sender: the slot is not sent while held. */
+static bool native_holds(const st_slot_t *sl, int64_t now_ms)
+{
+    return sl->cfg.mode == ST_MODE_AUTO && native_active_slot(sl, now_ms);
 }
 
 /* Move due one period on; never leave it in the past (no catch-up burst). */
@@ -108,6 +163,17 @@ bool st_sched_set_cfg(st_sched_t *s, uint8_t cmd, const st_dgram_cfg_t *cfg, int
         sl->prio = prio_for(cfg->period_ms);
     }
     sl->cfg = *cfg;
+    if (!slot_sendable(sl)) {
+        /* No lead to wait for any more: a slot waiting for this one (82 for
+         * 85) is due again now, and goes on its own. */
+        uint8_t i, lead_cmd;
+        for (i = 0; i < s->n_slots; i++) {
+            st_slot_t *d = &s->slot[i];
+            if (!d->lead_wait || !st_codec_lead(d->cmd, &lead_cmd) || lead_cmd != cmd) continue;
+            d->lead_wait = false;
+            if (d->due_ms > now_ms) d->due_ms = now_ms;
+        }
+    }
     return true;
 }
 
@@ -133,6 +199,63 @@ void st_sched_clear_value(st_sched_t *s, st_quantity_t q)
     memset(&s->val[q], 0, sizeof(s->val[q]));
 }
 
+bool st_sched_set_text(st_sched_t *s, st_quantity_t q, const char *text, int64_t now_ms)
+{
+    st_text_slot_t *t;
+    size_t n;
+    if ((int)q <= 0 || q >= ST_Q_COUNT || !text) return false;
+    t = find_text(s, q);
+    if (!t) t = find_text(s, ST_Q_NONE);
+    if (!t) return false;
+    n = strlen(text);
+    if (n > ST_SCHED_TEXT_MAX) {
+        text += n - ST_SCHED_TEXT_MAX;
+        n = ST_SCHED_TEXT_MAX;
+        while (n > 0 && ((unsigned char)*text & 0xC0) == 0x80) { /* no half character at the start */
+            text++;
+            n--;
+        }
+    }
+    if (!t->has || t->q != q || strlen(t->text) != n || memcmp(t->text, text, n) != 0) {
+        uint8_t i, k;
+        t->changed = true;
+        t->lead_requested = false; /* a new change asks for its lead at once */
+        s->text_gen++;
+        /* A slot carrying q that waits for a lead sent for the old text (at
+         * the lead's pace after a failed attempt) is due again now: the new
+         * text asks for its own lead. */
+        for (i = 0; i < s->n_slots; i++) {
+            st_slot_t *sl = &s->slot[i];
+            if (!sl->lead_wait) continue;
+            for (k = 0; k < ST_DGRAM_MAX_Q; k++) {
+                if (sl->info->q[k] == q) {
+                    sl->lead_wait = false;
+                    if (sl->due_ms > now_ms) sl->due_ms = now_ms;
+                    break;
+                }
+            }
+        }
+    }
+    t->q = q;
+    t->has = true;
+    t->t_ms = now_ms;
+    memcpy(t->text, text, n);
+    t->text[n] = '\0';
+    return true;
+}
+
+void st_sched_clear_text(st_sched_t *s, st_quantity_t q)
+{
+    st_text_slot_t *t;
+    if ((int)q <= 0 || q >= ST_Q_COUNT) return;
+    t = find_text(s, q);
+    if (!t) return;
+    t->has = false;
+    t->changed = false;
+    t->lead_requested = false;
+    t->text[0] = '\0';
+}
+
 bool st_sched_on_foreign(st_sched_t *s, uint8_t cmd, int64_t now_ms)
 {
     st_slot_t *sl = find_slot(s, cmd);
@@ -156,7 +279,7 @@ uint8_t st_sched_next(st_sched_t *s, int64_t now_ms, uint8_t *out, uint8_t *cmd,
     s->now_ms = now_ms;
     for (;;) {
         st_slot_t *best = NULL;
-        get_ctx_t ctx;
+        st_text_slot_t *txt;
         uint8_t len;
 
         for (i = 0; i < s->n_slots; i++) {
@@ -165,22 +288,45 @@ uint8_t st_sched_next(st_sched_t *s, int64_t now_ms, uint8_t *out, uint8_t *cmd,
             if (!best || sl->prio > best->prio || (sl->prio == best->prio && sl->due_ms < best->due_ms)) best = sl;
         }
         if (!best) break;
+        best->lead_wait = false; /* due now: any wait for a lead is over */
 
-        if (best->cfg.mode == ST_MODE_AUTO && native_active_slot(best, now_ms)) {
+        if (native_holds(best, now_ms)) {
             best->st.native_pauses++;
             next_period(best, now_ms);
             continue;
         }
 
-        ctx.s = s;
-        ctx.stale_ms = best->cfg.stale_ms;
-        ctx.now_ms = now_ms;
-        len = st_codec_encode(best->cmd, value_get, &ctx, out);
+        len = encode_slot(s, best, now_ms, out);
         if (len == 0) {
             best->st.stale_skips++;
             next_period(best, now_ms);
             continue;
         }
+        txt = changed_text(s, best);
+        if (txt) {
+            /* A new text (waypoint) goes after its lead (82 after 85). */
+            uint8_t lead_cmd = 0;
+            st_slot_t *lead = st_codec_lead(best->cmd, &lead_cmd) ? find_slot(s, lead_cmd) : NULL;
+            if (lead && lead != best && slot_sendable(lead) &&
+                !native_holds(lead, now_ms) &&
+                encode_slot(s, lead, now_ms, out) > 0) {
+                if (!txt->lead_requested) {
+                    /* once per change: the lead goes now */
+                    txt->lead_requested = true;
+                    lead->due_ms = now_ms;
+                }
+                /* wait for the lead (after a failed attempt: at its own pace) */
+                best->due_ms = (lead->due_ms > now_ms ? lead->due_ms : now_ms) + 1;
+                best->lead_wait = true;
+                continue;
+            }
+            /* No lead to wait for: go on its own. The text stays changed
+             * until this datagram is sent (st_sched_done), so after a failed
+             * attempt the next one checks again whether the lead can go
+             * first. */
+            len = encode_slot(s, best, now_ms, out);
+        }
+        best->text_gen = s->text_gen;
         if (cmd) *cmd = best->cmd;
         result = len;
         break;
@@ -200,13 +346,30 @@ uint8_t st_sched_next(st_sched_t *s, int64_t now_ms, uint8_t *out, uint8_t *cmd,
 bool st_sched_has_value(const st_sched_t *s, uint8_t cmd, int64_t now_ms)
 {
     const st_slot_t *sl = st_sched_slot(s, cmd);
-    get_ctx_t ctx;
     uint8_t scratch[ST_SCHED_ENCODE_MAX];
     if (!sl || !sl->info->can_encode) return false;
-    ctx.s = s;
-    ctx.stale_ms = sl->cfg.stale_ms;
-    ctx.now_ms = now_ms;
-    return st_codec_encode(cmd, value_get, &ctx, scratch) > 0;
+    return encode_slot(s, sl, now_ms, scratch) > 0;
+}
+
+uint8_t st_sched_recheck(st_sched_t *s, uint8_t cmd, int64_t now_ms, uint8_t *out, uint8_t len)
+{
+    st_slot_t *sl = find_slot(s, cmd);
+    uint8_t i, lead_cmd = 0, n;
+    bool is_lead = false;
+    const bool has_lead = st_codec_lead(cmd, &lead_cmd);
+    if (!sl) return len;
+    for (i = 0; i < s->n_slots && !is_lead; i++) {
+        is_lead = st_codec_lead(s->slot[i].cmd, &lead_cmd) && lead_cmd == cmd;
+    }
+    if (!has_lead && !is_lead) return len;
+    /* A native sender appeared during the wait: st_sched_next() pauses the
+     * slot. Only this slot's own hold counts: a native 85 does not hold an
+     * 82, which then goes on its own (as st_sched_next() decides). */
+    if (native_holds(sl, now_ms)) return 0;
+    if (has_lead && sl->text_gen != s->text_gen) return 0; /* a newer text: its lead goes first */
+    n = encode_slot(s, sl, now_ms, out);
+    if (n > 0) sl->text_gen = s->text_gen; /* the frame is what is held now */
+    return n;
 }
 
 uint8_t st_sched_retries(const st_sched_t *s, uint8_t cmd)
@@ -221,12 +384,32 @@ void st_sched_done(st_sched_t *s, uint8_t cmd, st_tx_result_t r, int64_t now_ms)
     if (!sl) return;
 
     switch (r) {
-    case ST_TX_OK:
+    case ST_TX_OK: {
+        uint8_t i, lead;
         sl->st.sent++;
         if (sl->retries > 0) sl->st.retried_ok++;
         sl->retries = 0;
         next_period(sl, now_ms);
+        /* The lead went out: the texts it leads may follow, unless a text
+         * changed after it was encoded (that change needs its own lead). A
+         * datagram that carries a text and was sent without its lead (none
+         * could go) delivered that text: it is no longer changed either. A
+         * text slot waiting for this lead (parked at the lead's pace after a
+         * failed attempt) follows at once. */
+        for (i = 0; i < s->n_slots && sl->text_gen == s->text_gen; i++) {
+            st_slot_t *d = &s->slot[i];
+            st_text_slot_t *t;
+            const bool led = st_codec_lead(d->cmd, &lead) && lead == cmd;
+            if (d == sl || led) {
+                while ((t = changed_text(s, d)) != NULL) t->changed = false;
+            }
+            if (led && d->lead_wait) {
+                d->lead_wait = false;
+                if (d->due_ms > now_ms) d->due_ms = now_ms;
+            }
+        }
         break;
+    }
     case ST_TX_COLLISION:
         sl->st.collisions++;
         if (sl->retries >= ST_SCHED_MAX_RETRIES) {

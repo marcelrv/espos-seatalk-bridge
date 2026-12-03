@@ -17,6 +17,14 @@
 
 #define PI 3.14159265358979323846
 
+/* st_sk_map.c allocates through this (see CMakeLists.txt): fails while set. */
+static bool g_malloc_fails;
+void *st_sk_test_malloc(size_t n);
+void *st_sk_test_malloc(size_t n)
+{
+    return g_malloc_fails ? NULL : malloc(n);
+}
+
 #define CHECK_NEAR(a, b, eps)                                                    \
     do {                                                                         \
         const double va_ = (double)(a);                                          \
@@ -107,11 +115,50 @@ static void test_subs(void)
 {
     size_t n = 0;
     const st_sk_sub_t *s = st_sk_subs(&n);
-    CHECK_EQ_INT(n, 16);
+    CHECK_EQ_INT(n, 32);
     CHECK_EQ_INT(n, ST_SK_N_SUBS);
-    int direct = 0, hdg = 0, cog = 0, var = 0, pos = 0, dt = 0;
+    int direct = 0, hdg = 0, cog = 0, var = 0, pos = 0, dt = 0, course = 0, name = 0, point = 0;
+    int per_family[ST_SK_N_COURSE + 1][ST_Q_COUNT] = {{0}};
     for (size_t i = 0; i < n; i++) {
+        for (size_t j = i + 1; j < n; j++) {
+            CHECK(strcmp(s[i].path, s[j].path) != 0);
+        }
+        const bool is_course = s[i].role == ST_SK_ROLE_COURSE || s[i].role == ST_SK_ROLE_WP_NAME ||
+                               s[i].role == ST_SK_ROLE_WP_POINT;
+        CHECK_EQ_INT(s[i].course != ST_SK_COURSE_NONE, is_course);
+        CHECK(s[i].course <= ST_SK_N_COURSE);
+        if (is_course) {
+            static const char *const prefix[] = {"", "navigation.courseRhumbline.", "navigation.courseGreatCircle.",
+                                                 "navigation.course."};
+            if (s[i].course <= ST_SK_N_COURSE) {
+                CHECK(strncmp(s[i].path, prefix[s[i].course], strlen(prefix[s[i].course])) == 0);
+                if (s[i].q < ST_Q_COUNT) per_family[s[i].course][s[i].q]++;
+            }
+        }
         switch (s[i].role) {
+        case ST_SK_ROLE_COURSE:
+            course++;
+            CHECK(s[i].q == ST_Q_CROSS_TRACK_ERROR || s[i].q == ST_Q_WAYPOINT_BEARING_TRUE ||
+                  s[i].q == ST_Q_WAYPOINT_BEARING_MAGNETIC || s[i].q == ST_Q_WAYPOINT_DISTANCE);
+            if (s[i].course == ST_SK_COURSE_RHUMBLINE) {
+                /* the paths the decoder publishes on */
+                CHECK(strcmp(s[i].path, st_sk_path_of(s[i].q)) == 0);
+            }
+            break;
+        case ST_SK_ROLE_WP_NAME: {
+            name++;
+            CHECK_EQ_INT(s[i].q, ST_Q_WAYPOINT_NAME);
+            const size_t len = strlen(s[i].path);
+            CHECK((len > 13 && strcmp(s[i].path + len - 13, ".nextPoint.ID") == 0) ||
+                  (len > 15 && strcmp(s[i].path + len - 15, ".nextPoint.name") == 0));
+            break;
+        }
+        case ST_SK_ROLE_WP_POINT:
+            point++;
+            CHECK_EQ_INT(s[i].q, ST_Q_WAYPOINT_NAME);
+            CHECK_EQ_INT(s[i].course, ST_SK_COURSE_CALC);
+            CHECK(strcmp(s[i].path, "navigation.course.nextPoint") == 0);
+            break;
         case ST_SK_ROLE_DIRECT:
             direct++;
             CHECK(strcmp(s[i].path, st_sk_path_of(s[i].q)) == 0);
@@ -150,6 +197,765 @@ static void test_subs(void)
     CHECK_EQ_INT(var, 1);
     CHECK_EQ_INT(pos, 1);
     CHECK_EQ_INT(dt, 1);
+    CHECK_EQ_INT(course, 12);
+    CHECK_EQ_INT(name, 3);
+    CHECK_EQ_INT(point, 1);
+    /* every family has each number of 85 once */
+    for (int f = 1; f <= ST_SK_N_COURSE; f++) {
+        CHECK_EQ_INT(per_family[f][ST_Q_CROSS_TRACK_ERROR], 1);
+        CHECK_EQ_INT(per_family[f][ST_Q_WAYPOINT_BEARING_TRUE], 1);
+        CHECK_EQ_INT(per_family[f][ST_Q_WAYPOINT_BEARING_MAGNETIC], 1);
+        CHECK_EQ_INT(per_family[f][ST_Q_WAYPOINT_DISTANCE], 1);
+        CHECK(per_family[f][ST_Q_WAYPOINT_NAME] >= 1);
+    }
+    CHECK(strcmp(st_sk_path_of(ST_Q_WAYPOINT_NAME), "navigation.courseRhumbline.nextPoint.ID") == 0);
+
+    /* The name paths skip the timestamp age check; every other role has it. */
+    for (size_t i = 0; i < n; i++) {
+        CHECK_EQ_INT(st_sk_age_checked(s[i].role), s[i].role != ST_SK_ROLE_WP_NAME && s[i].role != ST_SK_ROLE_WP_POINT);
+    }
+    CHECK(!st_sk_age_checked(ST_SK_ROLE_WP_NAME) && !st_sk_age_checked(ST_SK_ROLE_WP_POINT));
+    CHECK(st_sk_age_checked(ST_SK_ROLE_COURSE) && st_sk_age_checked(ST_SK_ROLE_DIRECT) &&
+          st_sk_age_checked(ST_SK_ROLE_VARIATION));
+
+    /* Age states: one per row, one per course family; the course rows come last. */
+    CHECK_EQ_INT(course + name + point, ST_SK_N_COURSE_SUBS);
+    CHECK_EQ_INT(ST_SK_N_AGE, 16 + 3);
+    for (size_t i = 0; i < n; i++) {
+        const size_t a = st_sk_age_index(&s[i]);
+        CHECK(a < ST_SK_N_AGE);
+        if (s[i].course == ST_SK_COURSE_NONE) {
+            CHECK_EQ_INT(a, i);
+            CHECK(i < ST_SK_N_SUBS - ST_SK_N_COURSE_SUBS);
+        } else {
+            CHECK_EQ_INT(a, ST_SK_N_SUBS - ST_SK_N_COURSE_SUBS + s[i].course - 1);
+        }
+    }
+}
+
+/* ---- waypoint names and the course family ---- */
+
+static void test_parse_text(void)
+{
+    char b[ST_SK_WP_NAME_MAX + 1];
+    CHECK(st_sk_parse_text("\"WP1\"", b, sizeof b) && strcmp(b, "WP1") == 0);
+    CHECK(st_sk_parse_text(" \"Route 1 - WP 12\" ", b, sizeof b) && strcmp(b, "Route 1 - WP 12") == 0);
+    CHECK(st_sk_parse_text("\"\"", b, sizeof b) && strcmp(b, "") == 0);
+    CHECK(st_sk_parse_text("12", b, sizeof b) && strcmp(b, "12") == 0); /* a numeric ID */
+    CHECK(st_sk_parse_text("007", b, sizeof b) && strcmp(b, "007") == 0);
+    /* escapes: \" \\ \/ as themselves, white space as a space, \u to UTF-8 */
+    CHECK(st_sk_parse_text("\"a\\\"b\\\\c\\/d\"", b, sizeof b) && strcmp(b, "a\"b\\c/d") == 0);
+    CHECK(st_sk_parse_text("\"a\\tb\\nc\"", b, sizeof b) && strcmp(b, "a b c") == 0);
+    /* \u control characters: the same as the short escapes; NUL refused (below) */
+    CHECK(st_sk_parse_text("\"a\\u0009b\\u000Ac\\u0001d\\u001fe\"", b, sizeof b) && strcmp(b, "a b c d e") == 0);
+    CHECK(st_sk_parse_text("\"pl\\u00e4tz\\u0041\"", b, sizeof b) && strcmp(b, "pl\xC3\xA4tzA") == 0);
+    CHECK(st_sk_parse_text("\"\\u20AC\"", b, sizeof b) && strcmp(b, "\xE2\x82\xAC") == 0);
+    /* raw UTF-8 is kept */
+    CHECK(st_sk_parse_text("\"\xC3\xA4\"", b, sizeof b) && strcmp(b, "\xC3\xA4") == 0);
+    /* longer than the buffer: the end is kept, never half a character */
+    CHECK(st_sk_parse_text("\"0123456789abcdefWXYZ\"", b, sizeof b) && strcmp(b, "456789abcdefWXYZ") == 0);
+    CHECK(st_sk_parse_text("\"0123\xC3\xA4" "56789abcdefWXYZ\"", b, sizeof b) && strcmp(b, "56789abcdefWXYZ") == 0);
+    CHECK(st_sk_parse_text("123456789012345678901", b, sizeof b) && strcmp(b, "6789012345678901") == 0);
+    {
+        char small[3];
+        CHECK(st_sk_parse_text("\"WP12\"", small, sizeof small) && strcmp(small, "12") == 0);
+    }
+    {
+        static const char *const bad[] = {
+            "", " ", "\"", "\"abc", "abc", "1.5", "-1", "1e3", "true", "{}", "[\"a\"]", "\"a\" x", "\"a\"\"b\"",
+            "\"a\\q\"", "\"a\\u00\"", "\"a\\u00g1\"", "\"\\u0000\"", "\"a\\u0000b\"", "\"a\x01\"", "\"a\\\"",
+        };
+        for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+            strcpy(b, "x");
+            if (st_sk_parse_text(bad[i], b, sizeof b) || b[0] != '\0') {
+                printf("  accepted: %s\n", bad[i]);
+                CHECK(0);
+            }
+        }
+    }
+    /* surrogates: a pair is one 4-byte character, an unpaired one U+FFFD */
+    CHECK(st_sk_parse_text("\"W\\ud83d\\ude00\"", b, sizeof b) && strcmp(b, "W\xF0\x9F\x98\x80") == 0);
+    CHECK(st_sk_parse_text("\"\\uD83D\\uDE00\\ud800\"", b, sizeof b) && strcmp(b, "\xF0\x9F\x98\x80\xEF\xBF\xBD") == 0);
+    CHECK(st_sk_parse_text("\"\\ud83dA\"", b, sizeof b) && strcmp(b, "\xEF\xBF\xBD" "A") == 0);
+    CHECK(st_sk_parse_text("\"\\ude00\"", b, sizeof b) && strcmp(b, "\xEF\xBF\xBD") == 0);
+    CHECK(st_sk_parse_text("\"\\ud83d\\u0041\"", b, sizeof b) && strcmp(b, "\xEF\xBF\xBD" "A") == 0);
+    CHECK(!st_sk_parse_text("\"\\ud83d\\ude0\"", b, sizeof b)); /* bad hex after a high surrogate */
+    {
+        /* so a non-BMP character is one substitute in 82 */
+        char c4[5];
+        CHECK(st_sk_parse_text("\"WP\\ud83d\\ude001\"", b, sizeof b));
+        CHECK(st_codec_name4(b, c4) && strcmp(c4, "WP_1") == 0);
+        /* and a cut keeps it whole or drops it */
+        CHECK(st_sk_parse_text("\"0123456789abcd\\ud83d\\ude00XY\"", b, sizeof b) &&
+              strcmp(b, "456789abcd\xF0\x9F\x98\x80XY") == 0);
+        CHECK(st_sk_parse_text("\"0123456789abcde\\ud83d\\ude00XY\"", b, sizeof b) &&
+              strcmp(b, "56789abcde\xF0\x9F\x98\x80XY") == 0);
+        CHECK(st_sk_parse_text("\"a\\ud83d\\ude000123456789abc\"", b, sizeof b) &&
+              strcmp(b, "0123456789abc") == 0); /* the cut fell inside it: dropped */
+    }
+    CHECK(!st_sk_parse_text(NULL, b, sizeof b));
+    CHECK(!st_sk_parse_text("\"a\"", NULL, 10));
+    CHECK(!st_sk_parse_text("\"a\"", b, 1));
+    /* a failure clears even a buffer too small to parse into */
+    {
+        char one[1] = {'x'};
+        CHECK(!st_sk_parse_text("\"a\"", one, sizeof one) && one[0] == '\0');
+        one[0] = 'x';
+        CHECK(!st_sk_parse_text(NULL, one, sizeof one) && one[0] == '\0');
+        one[0] = 'x';
+        CHECK(!st_sk_parse_point_name("{\"name\":\"a\"}", one, sizeof one) && one[0] == '\0');
+        one[0] = 'x';
+        CHECK(!st_sk_parse_point_name(NULL, one, sizeof one) && one[0] == '\0');
+    }
+    /* trailing spaces are dropped before the end is kept */
+    {
+        char c4[5];
+        uint32_t i1 = 0, i2 = 0;
+        CHECK(st_sk_parse_text("\"WP01                \"", b, sizeof b) && strcmp(b, "WP01") == 0);
+        CHECK(st_codec_name4(b, c4) && strcmp(c4, "WP01") == 0);
+        CHECK(st_sk_parse_text("\"WP01\\t\\n \\u0009\"", b, sizeof b) && strcmp(b, "WP01") == 0);
+        CHECK(st_sk_parse_text("\"0123456789abcdefWX  YZ   \"", b, sizeof b) && strcmp(b, "6789abcdefWX  YZ") == 0);
+        CHECK(st_sk_parse_text("\"   \"", b, sizeof b) && b[0] == '\0'); /* only spaces: empty */
+        CHECK(st_sk_parse_text("\" WP\"", b, sizeof b) && strcmp(b, " WP") == 0); /* leading ones stay */
+        /* the identity is of the full text, spaces included */
+        CHECK(st_sk_parse_text_id("\"WP01\"", b, sizeof b, &i1) && st_sk_parse_text_id("\"WP01 \"", b, sizeof b, &i2));
+        CHECK(i1 != 0 && i2 != 0 && i1 != i2);
+        CHECK(st_sk_parse_text_id("\"   \"", b, sizeof b, &i1) && i1 == 0);
+    }
+}
+
+static void test_parse_point_name(void)
+{
+    char b[ST_SK_WP_NAME_MAX + 1];
+    CHECK(st_sk_parse_point_name("{\"type\":\"RoutePoint\",\"position\":{\"latitude\":52.1,\"longitude\":4.2},"
+                                 "\"href\":\"/resources/routes/x\",\"name\":\"WP 7\"}",
+                                 b, sizeof b) &&
+          strcmp(b, "WP 7") == 0);
+    CHECK(st_sk_parse_point_name(" { \"name\" : \"A\" } ", b, sizeof b) && strcmp(b, "A") == 0);
+    /* no name, a null one or an empty object: true, "" */
+    strcpy(b, "x");
+    CHECK(st_sk_parse_point_name("{\"type\":\"Location\",\"position\":{\"latitude\":1,\"longitude\":2}}", b, sizeof b) &&
+          b[0] == '\0');
+    strcpy(b, "x");
+    CHECK(st_sk_parse_point_name("{\"name\":null}", b, sizeof b) && b[0] == '\0');
+    strcpy(b, "x");
+    CHECK(st_sk_parse_point_name("{}", b, sizeof b) && b[0] == '\0');
+    /* an escaped member name matches; a longer name keeps its end */
+    CHECK(st_sk_parse_point_name("{\"n\\u0061me\":\"B\"}", b, sizeof b) && strcmp(b, "B") == 0);
+    /* a control character in a member name must be escaped (RFC 8259) */
+    CHECK(!st_sk_parse_point_name("{\"a\tb\":1,\"name\":\"WP1\"}", b, sizeof b) && b[0] == '\0');
+    CHECK(!st_sk_parse_point_name("{\"name\":\"WP1\",\"x\ny\":1}", b, sizeof b) && b[0] == '\0');
+    CHECK(!st_sk_parse_point_name("{\"\x01\":1,\"name\":\"WP1\"}", b, sizeof b) && b[0] == '\0');
+    CHECK(!st_sk_parse_position("{\"lat\titude\":1,\"longitude\":2}", &(double){0}, &(double){0}));
+    CHECK(st_sk_parse_point_name("{\"a\\tb\":1,\"name\":\"WP1\"}", b, sizeof b) && strcmp(b, "WP1") == 0);
+    CHECK(st_sk_parse_point_name("{\"a\\u0001b\":1,\"name\":\"WP1\"}", b, sizeof b) && strcmp(b, "WP1") == 0);
+    CHECK(st_sk_parse_point_name("{\"name\":\"0123456789abcdefWXYZ\"}", b, sizeof b) && strcmp(b, "456789abcdefWXYZ") == 0);
+    {
+        static const char *const bad[] = {
+            "", "null", "\"WP\"", "[]", "{", "{\"name\":}", "{\"name\":true}", "{\"name\":{\"a\":1}}",
+            "{\"name\":\"a\",\"name\":\"b\"}", "{\"name\":\"a\"} x", "{\"name\":\"a\",}", "{\"name\":1.5}",
+            /* invalid JSON in a member that is otherwise ignored */
+            "{\"name\":\"WP1\",\"extra\":oops}", "{\"name\":\"WP1\",\"extra\":tru}", "{\"name\":\"WP1\",\"extra\":nul}",
+            "{\"name\":\"WP1\",\"extra\":01}", "{\"name\":\"WP1\",\"extra\":1.}", "{\"name\":\"WP1\",\"extra\":-}",
+            "{\"name\":\"WP1\",\"extra\":1e}", "{\"name\":\"WP1\",\"extra\":+1}", "{\"name\":\"WP1\",\"extra\":.5}",
+            "{\"name\":\"WP1\",\"extra\":\"a\\q\"}", "{\"name\":\"WP1\",\"extra\":\"\\u12\"}",
+            "{\"name\":\"WP1\",\"extra\":\"a\x01\"}", "{\"name\":\"WP1\",\"extra\":[1,]}", "{\"name\":\"WP1\",\"extra\":[1 2]}",
+            "{\"name\":\"WP1\",\"extra\":{\"a\"}}", "{\"name\":\"WP1\",\"extra\":{\"a\":}}", "{\"name\":\"WP1\",\"extra\":{1:2}}",
+            "{\"name\":\"WP1\",\"extra\":{\"a\":1,}}", "{\"name\":\"WP1\",\"extra\":[}", "{\"name\":\"WP1\",\"extra\":{]}",
+            "{\"name\":\"WP1\",\"extra\":[[[[[[[[1]]]]]]]]}", /* deeper than 8 */
+            "{\"name\":\"WP1\",\"position\":{\"latitude\":1,\"longitude\":2,\"x\":bad}}",
+        };
+        for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+            strcpy(b, "x");
+            if (st_sk_parse_point_name(bad[i], b, sizeof b) || b[0] != '\0') {
+                printf("  accepted: %s\n", bad[i]);
+                CHECK(0);
+            }
+        }
+    }
+    CHECK(!st_sk_parse_point_name(NULL, b, sizeof b));
+    /* valid extra members of every kind, nested too, are still ignored */
+    CHECK(st_sk_parse_point_name("{\"a\":true,\"b\":false,\"c\":null,\"d\":-0.5e+3,\"e\":0,\"f\":12E-2,"
+                                 "\"g\":\"x\\\"y\\u00e4\\n\",\"h\":[],\"i\":{},\"j\":[1,{\"k\":[true,null]}, \"s\" ],"
+                                 "\"name\":\"WP1\", \"l\" : { \"m\" : [ [ [ [ [ [ 1 ] ] ] ] ] ] } }", /* 8 deep */
+                                 b, sizeof b) &&
+          strcmp(b, "WP1") == 0);
+    /* position parsing still rejects the empty object */
+    {
+        double la, lo;
+        CHECK(!st_sk_parse_position("{}", &la, &lo));
+        CHECK(!st_sk_parse_position(" { } ", &la, &lo));
+        /* the nextPoint depth limit is not one for navigation.position: a
+         * deeply nested member it ignores is skipped as before */
+        la = lo = 0;
+        CHECK(st_sk_parse_position("{\"latitude\":52.5,\"longitude\":4.9,\"extra\":[[[[[[[[0]]]]]]]]}", &la, &lo) &&
+              la == 52.5 && lo == 4.9);
+        CHECK(st_sk_parse_position("{\"extra\":[[[[[[[[[[[[[[[[[[[[{\"a\":[0]}]]]]]]]]]]]]]]]]]]]],\"latitude\":1,"
+                                   "\"longitude\":2}",
+                                   &la, &lo) &&
+              la == 1 && lo == 2);
+        CHECK(!st_sk_parse_position("{\"latitude\":1,\"longitude\":2,\"extra\":[[[0]]}", &la, &lo)); /* unbalanced */
+    }
+}
+
+static size_t sub_index(const char *path)
+{
+    size_t n = 0;
+    const st_sk_sub_t *s = st_sk_subs(&n);
+    for (size_t i = 0; i < n; i++) {
+        if (strcmp(s[i].path, path) == 0) {
+            return i;
+        }
+    }
+    CHECK(false);
+    return 0;
+}
+
+/* st_sk_wp_classify without timestamps, all at one moment (the paths of the
+ * current transition count as reporting). */
+#define WP_HOLD_MS 5000
+static st_sk_wp_class_t wpc(st_sk_wp_t *w, size_t i, uint32_t id)
+{
+    return st_sk_wp_classify(w, i, id, NULL, 0, WP_HOLD_MS);
+}
+
+static void test_wp_identity(void)
+{
+    char b[ST_SK_WP_NAME_MAX + 1];
+    uint32_t a = 0, a2 = 0, z = 0;
+    static st_sk_wp_t w;
+    memset(&w, 0, sizeof w);
+    const size_t gc = sub_index("navigation.courseGreatCircle.nextPoint.name"); /* the family's only name path */
+
+    /* names: the identity is of the full text */
+    CHECK(st_sk_parse_text_id("\"WP1\"", b, sizeof b, &a) && a != 0);
+    CHECK(st_sk_parse_text_id("\"WP1\"", b, sizeof b, &a2) && a2 == a);
+    CHECK(st_sk_parse_text_id("\"WP2\"", b, sizeof b, &z) && z != a);
+    CHECK(st_sk_parse_text_id("12", b, sizeof b, &z) && z != 0);
+    /* two long names with the same last 16 bytes: same text kept, different identity */
+    CHECK(st_sk_parse_text_id("\"Harbour A 0123456789abcdef\"", b, sizeof b, &a));
+    CHECK(strcmp(b, "0123456789abcdef") == 0);
+    CHECK(st_sk_parse_text_id("\"Harbour B 0123456789abcdef\"", b, sizeof b, &a2));
+    CHECK(strcmp(b, "0123456789abcdef") == 0);
+    CHECK(a != 0 && a2 != 0 && a != a2);
+    /* empty or failed: 0 */
+    z = 5;
+    CHECK(st_sk_parse_text_id("\"\"", b, sizeof b, &z) && z == 0);
+    z = 5;
+    CHECK(!st_sk_parse_text_id("\"a", b, sizeof b, &z) && z == 0);
+
+    /* a position token longer than the parser's stack buffer keeps its identity */
+    {
+        uint32_t s1 = 0, l1 = 0, l2 = 0;
+        CHECK(st_sk_parse_point_id("{\"position\":{\"latitude\":52.1,\"longitude\":4.2}}", b, sizeof b, &s1) && s1 != 0);
+        CHECK(st_sk_parse_point_id("{\"position\":{\"latitude\":52.1000000000000000000000000000000000000000000000000000000000,"
+                                   "\"longitude\":4.20000000000000000000000000000000000000000000000000000000000000000}}",
+                                   b, sizeof b, &l1) &&
+              l1 == s1);
+        CHECK(st_sk_parse_point_id("{\"position\":{\"latitude\":53.1000000000000000000000000000000000000000000000000000000000,"
+                                   "\"longitude\":4.20000000000000000000000000000000000000000000000000000000000000000}}",
+                                   b, sizeof b, &l2) &&
+              l2 != 0 && l2 != l1);
+    }
+    /* nextPoint: a name alone has the name's identity */
+    CHECK(st_sk_parse_point_id("{\"name\":\"WP1\"}", b, sizeof b, &z) && strcmp(b, "WP1") == 0);
+    CHECK(st_sk_parse_text_id("\"WP1\"", b, sizeof b, &a) && z == a);
+    /* a named point with a position: the same name elsewhere is another destination */
+    {
+        uint32_t p1 = 0, p1b = 0, p2 = 0, h1 = 0, h2 = 0, h1b = 0, hn = 0;
+        CHECK(st_sk_parse_point_id("{\"name\":\"WP1\",\"position\":{\"latitude\":1,\"longitude\":2}}", b, sizeof b,
+                                   &p1) &&
+              strcmp(b, "WP1") == 0 && p1 != 0 && p1 != a);
+        CHECK(st_sk_parse_point_id("{\"position\":{\"longitude\":2,\"latitude\":1},\"name\":\"WP1\"}", b, sizeof b,
+                                   &p1b) &&
+              p1b == p1); /* a repeat, members in another order */
+        CHECK(st_sk_parse_point_id("{\"name\":\"WP1\",\"position\":{\"latitude\":1,\"longitude\":3}}", b, sizeof b,
+                                   &p2) &&
+              strcmp(b, "WP1") == 0 && p2 != 0 && p2 != p1);
+        /* the same position unnamed: not the named point */
+        CHECK(st_sk_parse_point_id("{\"position\":{\"latitude\":1,\"longitude\":2}}", b, sizeof b, &z) && z != p1);
+        /* an href is part of it too; a non-text href is ignored */
+        CHECK(st_sk_parse_point_id("{\"href\":\"/resources/waypoints/aa\",\"name\":\"WP1\",\"position\":{\"latitude\":1,"
+                                   "\"longitude\":2}}",
+                                   b, sizeof b, &h1) &&
+              strcmp(b, "WP1") == 0 && h1 != 0 && h1 != p1);
+        CHECK(st_sk_parse_point_id("{\"href\":\"/resources/waypoints/bb\",\"name\":\"WP1\",\"position\":{\"latitude\":1,"
+                                   "\"longitude\":2}}",
+                                   b, sizeof b, &h2) &&
+              h2 != 0 && h2 != h1);
+        CHECK(st_sk_parse_point_id("{\"name\":\"WP1\",\"href\":\"/resources/waypoints/aa\",\"position\":{\"latitude\":1,"
+                                   "\"longitude\":2}}",
+                                   b, sizeof b, &h1b) &&
+              h1b == h1);
+        CHECK(st_sk_parse_point_id("{\"href\":null,\"name\":\"WP1\",\"position\":{\"latitude\":1,\"longitude\":2}}", b,
+                                   sizeof b, &hn) &&
+              hn == p1);
+        /* a numeric href is no resource link: ignored */
+        CHECK(st_sk_parse_point_id("{\"name\":\"WP1\",\"href\":12}", b, sizeof b, &z) && z == a);
+        CHECK(st_sk_parse_point_id("{\"href\": 12,\"name\":\"WP1\",\"position\":{\"latitude\":1,\"longitude\":2}}", b,
+                                   sizeof b, &z) &&
+              z == p1);
+        CHECK(st_sk_parse_point_id("{\"href\": \"/resources/waypoints/aa\",\"name\":\"WP1\","
+                                   "\"position\":{\"latitude\":1,\"longitude\":2}}",
+                                   b, sizeof b, &z) &&
+              z == h1); /* a string after white space still counts */
+        /* an href alone identifies the destination */
+        CHECK(st_sk_parse_point_id("{\"href\":\"/resources/waypoints/aa\"}", b, sizeof b, &z) && b[0] == '\0' && z != 0);
+    }
+    CHECK(st_sk_parse_point_id("{\"type\":\"Location\",\"position\":{\"latitude\":52.1,\"longitude\":4.2}}", b, sizeof b,
+                               &a) &&
+          b[0] == '\0' && a != 0);
+    CHECK(st_sk_parse_point_id("{\"position\":{\"longitude\":4.2,\"latitude\":52.1},\"type\":\"Location\"}", b, sizeof b,
+                               &a2) &&
+          a2 == a); /* the same point again */
+    CHECK(st_sk_parse_point_id("{\"type\":\"Location\",\"position\":{\"latitude\":52.2,\"longitude\":4.2}}", b, sizeof b,
+                               &a2) &&
+          a2 != 0 && a2 != a); /* another unnamed point */
+    CHECK(st_sk_parse_point_id("{\"type\":\"Location\"}", b, sizeof b, &z) && z == 0); /* nothing to tell it by */
+    {
+        /* -0 and 0 are the same place */
+        uint32_t p0 = 0, n0 = 0;
+        CHECK(st_sk_parse_point_id("{\"position\":{\"latitude\":0,\"longitude\":0}}", b, sizeof b, &p0) && p0 != 0);
+        CHECK(st_sk_parse_point_id("{\"position\":{\"latitude\":-0.0,\"longitude\":-0}}", b, sizeof b, &n0) &&
+              n0 == p0);
+    }
+    CHECK(st_sk_parse_point_id("{\"name\":null,\"position\":{\"latitude\":52.1,\"longitude\":4.2}}", b, sizeof b, &z) &&
+          z == a);
+    z = 5;
+    CHECK(!st_sk_parse_point_id("[1]", b, sizeof b, &z) && z == 0);
+    CHECK(st_sk_parse_point_id("{}", b, sizeof b, NULL));
+
+    /* newness, one name path */
+    CHECK(wpc(&w, gc, a) == ST_SK_WP_CURRENT); /* the first: the numbers stay */
+    CHECK(w.id[gc] == a);
+    CHECK(wpc(&w, gc, a) == ST_SK_WP_CURRENT); /* a repeat */
+    CHECK(wpc(&w, gc, a2) == ST_SK_WP_NEW); /* another destination: clear the numbers */
+    CHECK(wpc(&w, gc, 0) == ST_SK_WP_CURRENT); /* unknown (cleared name): not remembered */
+    CHECK(w.id[gc] == a2);
+    CHECK(wpc(&w, gc, a) == ST_SK_WP_NEW);
+    CHECK(wpc(NULL, gc, a) == ST_SK_WP_CURRENT);
+    CHECK(wpc(&w, ST_SK_N_SUBS, a) == ST_SK_WP_CURRENT);
+}
+
+/* Several name paths in one course family. */
+static void test_wp_new_across_paths(void)
+{
+    const size_t x = sub_index("navigation.courseRhumbline.nextPoint.ID");
+    const size_t y = sub_index("navigation.courseRhumbline.nextPoint.name");
+    const size_t gc = sub_index("navigation.courseGreatCircle.nextPoint.name");
+    const uint32_t A = 0x1111, B = 0x2222, A_obj = 0x3333, B_obj = 0x4444; /* *_obj: hashed differently */
+    static st_sk_wp_t w;
+    memset(&w, 0, sizeof w);
+
+    /* X established A; Y's first word names B: new (the held numbers are A's) */
+    CHECK(wpc(&w, x, A) == ST_SK_WP_CURRENT);
+    CHECK(wpc(&w, y, B) == ST_SK_WP_NEW);
+    /* X catches up with B: Y saw the change already, no second clear */
+    CHECK(wpc(&w, x, B) == ST_SK_WP_CURRENT);
+    /* both steadily report B */
+    for (int i = 0; i < 5; i++) {
+        CHECK(wpc(&w, x, B) == ST_SK_WP_CURRENT);
+        CHECK(wpc(&w, y, B) == ST_SK_WP_CURRENT);
+    }
+
+    /* Y's first word agrees with X: not new */
+    memset(&w, 0, sizeof w);
+    CHECK(wpc(&w, x, A) == ST_SK_WP_CURRENT);
+    CHECK(wpc(&w, y, A) == ST_SK_WP_CURRENT);
+    /* a change seen first on Y, then on X: one clear */
+    CHECK(wpc(&w, y, B) == ST_SK_WP_NEW);
+    CHECK(wpc(&w, x, B) == ST_SK_WP_CURRENT);
+
+    /* the same waypoint hashed differently on two paths: one conservative
+     * clear when the second path starts, then steady (no flip-flop): the
+     * path that reported the change last is used, the other one ignored */
+    memset(&w, 0, sizeof w);
+    CHECK(wpc(&w, x, A) == ST_SK_WP_CURRENT);
+    CHECK(wpc(&w, y, A_obj) == ST_SK_WP_NEW);
+    for (int i = 0; i < 5; i++) {
+        CHECK(wpc(&w, x, A) == ST_SK_WP_STALE);
+        CHECK(wpc(&w, y, A_obj) == ST_SK_WP_CURRENT);
+    }
+    /* a change: at most one clear per path */
+    CHECK(wpc(&w, x, B) == ST_SK_WP_NEW);
+    CHECK(wpc(&w, y, B_obj) == ST_SK_WP_NEW);
+    CHECK(wpc(&w, x, B) == ST_SK_WP_STALE);
+    CHECK(wpc(&w, y, B_obj) == ST_SK_WP_CURRENT);
+
+    /* a cleared name (0) on one path does not make the other's next word new */
+    memset(&w, 0, sizeof w);
+    CHECK(wpc(&w, x, A) == ST_SK_WP_CURRENT);
+    CHECK(wpc(&w, y, 0) == ST_SK_WP_CURRENT);
+    CHECK(w.id[y] == 0);
+    CHECK(wpc(&w, x, A) == ST_SK_WP_CURRENT);
+
+    /* another family's name path is not a peer */
+    memset(&w, 0, sizeof w);
+    CHECK(wpc(&w, x, A) == ST_SK_WP_CURRENT);
+    CHECK(wpc(&w, gc, B) == ST_SK_WP_CURRENT);
+
+    /* A -> B -> A on one path while the other stays at A: the peer's A is
+     * from before the change to B, so the return to A clears B's numbers */
+    memset(&w, 0, sizeof w);
+    CHECK(wpc(&w, x, A) == ST_SK_WP_CURRENT);
+    CHECK(wpc(&w, y, A) == ST_SK_WP_CURRENT);
+    CHECK(wpc(&w, x, B) == ST_SK_WP_NEW);   /* clears A's numbers */
+    CHECK(wpc(&w, y, A) == ST_SK_WP_STALE); /* Y lags: no clear, and its name is not used */
+    CHECK(w.id_gen[y] != w.gen[ST_SK_COURSE_RHUMBLINE - 1]); /* and it stays old */
+    CHECK(wpc(&w, x, A) == ST_SK_WP_NEW);     /* B's numbers are held: clear */
+    CHECK(wpc(&w, y, A) == ST_SK_WP_CURRENT); /* A is the destination again: Y joins */
+    CHECK(wpc(&w, x, A) == ST_SK_WP_CURRENT);
+    CHECK(wpc(&w, y, A) == ST_SK_WP_CURRENT);
+
+    /* the same, the other path catching up in between */
+    memset(&w, 0, sizeof w);
+    CHECK(wpc(&w, x, A) == ST_SK_WP_CURRENT);
+    CHECK(wpc(&w, y, A) == ST_SK_WP_CURRENT);
+    CHECK(wpc(&w, x, B) == ST_SK_WP_NEW);
+    CHECK(wpc(&w, y, B) == ST_SK_WP_CURRENT); /* caught up: no second clear */
+    CHECK(wpc(&w, x, A) == ST_SK_WP_NEW);
+    CHECK(wpc(&w, y, A) == ST_SK_WP_CURRENT); /* caught up again */
+
+    /* a peer catching up to an id it reported two transitions ago is new */
+    memset(&w, 0, sizeof w);
+    CHECK(wpc(&w, x, A) == ST_SK_WP_CURRENT);
+    CHECK(wpc(&w, y, A) == ST_SK_WP_CURRENT);
+    CHECK(wpc(&w, x, B) == ST_SK_WP_NEW);
+    CHECK(wpc(&w, x, A) == ST_SK_WP_NEW); /* X: A, current transition */
+    CHECK(wpc(&w, y, B) == ST_SK_WP_NEW); /* Y: B, which X left: new */
+    CHECK(wpc(&w, x, B) == ST_SK_WP_CURRENT); /* X agrees now with Y's current B */
+
+    /* Y's first word, after X already changed: counts only X's current id */
+    memset(&w, 0, sizeof w);
+    CHECK(wpc(&w, x, A) == ST_SK_WP_CURRENT);
+    CHECK(wpc(&w, x, B) == ST_SK_WP_NEW);
+    CHECK(wpc(&w, y, B) == ST_SK_WP_CURRENT);
+    memset(&w, 0, sizeof w);
+    CHECK(wpc(&w, x, A) == ST_SK_WP_CURRENT);
+    CHECK(wpc(&w, x, B) == ST_SK_WP_NEW);
+    CHECK(wpc(&w, y, A) == ST_SK_WP_NEW); /* A is the old leg */
+
+    /* not a name path */
+    memset(&w, 0, sizeof w);
+    CHECK(wpc(&w, sub_index("navigation.courseRhumbline.crossTrackError"), A) == ST_SK_WP_CURRENT);
+    CHECK(wpc(&w, sub_index("navigation.headingTrue"), A) == ST_SK_WP_CURRENT);
+}
+
+/* A name path that lags behind a change on its peer. */
+static void test_wp_lagging_path(void)
+{
+    const size_t x = sub_index("navigation.courseRhumbline.nextPoint.ID");
+    const size_t y = sub_index("navigation.courseRhumbline.nextPoint.name");
+    const uint32_t A = 0x1111, B = 0x2222;
+    static st_sk_wp_t w;
+
+    /* X=A,Y=A; X->B: Y's repeats of A are stale while X keeps reporting */
+    memset(&w, 0, sizeof w);
+    CHECK(st_sk_wp_classify(&w, x, A, NULL, 0, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    CHECK(st_sk_wp_classify(&w, y, A, NULL, 0, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    CHECK(st_sk_wp_classify(&w, x, B, NULL, 1000, WP_HOLD_MS) == ST_SK_WP_NEW);
+    CHECK(st_sk_wp_classify(&w, y, A, NULL, 1100, WP_HOLD_MS) == ST_SK_WP_STALE);
+    CHECK(st_sk_wp_classify(&w, x, B, NULL, 2000, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    /* a cleared name on the lagging path does not clear B's either */
+    CHECK(st_sk_wp_classify(&w, y, 0, NULL, 2100, WP_HOLD_MS) == ST_SK_WP_STALE);
+    CHECK(w.id[y] == A);
+    CHECK(st_sk_wp_classify(&w, y, A, NULL, 2000 + WP_HOLD_MS, WP_HOLD_MS) == ST_SK_WP_STALE); /* exactly hold */
+    /* Y catches up to B: accepted, no second clear */
+    CHECK(st_sk_wp_classify(&w, y, B, NULL, 7100, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    CHECK(st_sk_wp_classify(&w, y, B, NULL, 7200, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    CHECK(st_sk_wp_classify(&w, y, 0, NULL, 7300, WP_HOLD_MS) == ST_SK_WP_CURRENT); /* a real clear */
+
+    /* X->B, then X goes silent while Y keeps saying A: after hold_ms Y is all
+     * that is left, and A is another destination than B */
+    memset(&w, 0, sizeof w);
+    CHECK(st_sk_wp_classify(&w, x, A, NULL, 0, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    CHECK(st_sk_wp_classify(&w, y, A, NULL, 0, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    CHECK(st_sk_wp_classify(&w, x, B, NULL, 1000, WP_HOLD_MS) == ST_SK_WP_NEW);
+    CHECK(st_sk_wp_classify(&w, y, A, NULL, 1000 + WP_HOLD_MS, WP_HOLD_MS) == ST_SK_WP_STALE);
+    CHECK(st_sk_wp_classify(&w, y, A, NULL, 1001 + WP_HOLD_MS, WP_HOLD_MS) == ST_SK_WP_NEW);
+    CHECK(st_sk_wp_classify(&w, y, A, NULL, 1002 + WP_HOLD_MS, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    /* X comes back with B: B is not the current destination any more */
+    CHECK(st_sk_wp_classify(&w, x, B, NULL, 1003 + WP_HOLD_MS, WP_HOLD_MS) == ST_SK_WP_STALE);
+}
+
+/* Course numbers of the previous leg after a change of destination. */
+static void test_wp_course_fresh(void)
+{
+    const size_t x = sub_index("navigation.courseRhumbline.nextPoint.ID");
+    const size_t gc = sub_index("navigation.courseGreatCircle.nextPoint.name");
+    const st_sk_course_t rl = ST_SK_COURSE_RHUMBLINE;
+    static st_sk_wp_t w;
+    memset(&w, 0, sizeof w);
+
+    /* no change yet: anything goes */
+    CHECK(st_sk_wp_course_fresh(&w, rl, "2026-06-01T10:00:00.000Z", 0, WP_HOLD_MS));
+    CHECK(st_sk_wp_course_fresh(NULL, rl, "2026-06-01T10:00:00.000Z", 0, WP_HOLD_MS));
+    /* the first destination is no change */
+    CHECK(st_sk_wp_classify(&w, x, 0x1111, "2026-06-01T10:00:05.000Z", 0, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    CHECK(st_sk_wp_course_fresh(&w, rl, "2026-06-01T10:00:00.000Z", 0, WP_HOLD_MS));
+    /* a change at 10:00:10 */
+    CHECK(st_sk_wp_classify(&w, x, 0x2222, "2026-06-01T10:00:10.000Z", 1000, WP_HOLD_MS) == ST_SK_WP_NEW);
+    CHECK(!st_sk_wp_course_fresh(&w, rl, "2026-06-01T10:00:09.999Z", 1100, WP_HOLD_MS)); /* the old leg */
+    CHECK(!st_sk_wp_course_fresh(&w, rl, "2026-06-01T12:00:09.999+02:00", 1100, WP_HOLD_MS)); /* any offset */
+    CHECK(st_sk_wp_course_fresh(&w, rl, "2026-06-01T10:00:10.000Z", 1100, WP_HOLD_MS)); /* the same update */
+    CHECK(st_sk_wp_course_fresh(&w, rl, "2026-06-01T10:00:11.000Z", 1100, WP_HOLD_MS));
+    CHECK(st_sk_wp_course_fresh(&w, rl, NULL, 1100, WP_HOLD_MS));       /* no timestamp: not judged */
+    CHECK(st_sk_wp_course_fresh(&w, rl, "yesterday", 1100, WP_HOLD_MS)); /* unreadable: not judged */
+    /* other families are not affected */
+    CHECK(st_sk_wp_course_fresh(&w, ST_SK_COURSE_GREAT_CIRCLE, "2026-06-01T10:00:09.000Z", 1100, WP_HOLD_MS));
+    CHECK(st_sk_wp_course_fresh(&w, ST_SK_COURSE_NONE, "2026-06-01T10:00:09.000Z", 1100, WP_HOLD_MS));
+    /* only for hold_ms after the change arrived (exactly that still counts) */
+    CHECK(!st_sk_wp_course_fresh(&w, rl, "2026-06-01T10:00:09.000Z", 1000 + WP_HOLD_MS, WP_HOLD_MS));
+    CHECK(st_sk_wp_course_fresh(&w, rl, "2026-06-01T10:00:09.000Z", 1001 + WP_HOLD_MS, WP_HOLD_MS));
+    /* a repeat or a catching-up peer is no new change */
+    CHECK(st_sk_wp_classify(&w, x, 0x2222, "2026-06-01T10:00:20.000Z", 2000, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    CHECK(!st_sk_wp_course_fresh(&w, rl, "2026-06-01T10:00:09.000Z", 2000, WP_HOLD_MS));
+    CHECK(st_sk_wp_course_fresh(&w, rl, "2026-06-01T10:00:15.000Z", 2000, WP_HOLD_MS));
+    /* a change without a readable timestamp: nothing to compare with */
+    CHECK(st_sk_wp_classify(&w, x, 0x3333, NULL, 3000, WP_HOLD_MS) == ST_SK_WP_NEW);
+    CHECK(st_sk_wp_course_fresh(&w, rl, "2026-06-01T09:00:00.000Z", 3000, WP_HOLD_MS));
+    /* a change in another family */
+    CHECK(st_sk_wp_classify(&w, gc, 0x1111, "2026-06-01T10:00:00.000Z", 3000, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    CHECK(st_sk_wp_classify(&w, gc, 0x2222, "2026-06-01T10:00:30.000Z", 3000, WP_HOLD_MS) == ST_SK_WP_NEW);
+    CHECK(!st_sk_wp_course_fresh(&w, ST_SK_COURSE_GREAT_CIRCLE, "2026-06-01T10:00:29.000Z", 3000, WP_HOLD_MS));
+    CHECK(st_sk_wp_course_fresh(&w, rl, "2026-06-01T10:00:29.000Z", 3000, WP_HOLD_MS));
+}
+
+/* A course number of the old leg never comes with the new name, also after
+ * the hold: it must be newer than every number used before the change. */
+static void test_wp_number_fresh(void)
+{
+    const size_t x = sub_index("navigation.courseRhumbline.nextPoint.ID");
+    const st_sk_course_t rl = ST_SK_COURSE_RHUMBLINE;
+    const int64_t after = 1001 + WP_HOLD_MS;
+    static st_sk_wp_t w;
+    memset(&w, 0, sizeof w);
+    CHECK(st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:00.000Z", 0, WP_HOLD_MS)); /* no change yet */
+    CHECK(st_sk_wp_classify(&w, x, 0xAAAA, "2026-06-01T10:00:05.000Z", 0, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    st_sk_wp_number_used(&w, rl, "2026-06-01T10:00:08.000Z");
+    st_sk_wp_number_used(&w, rl, "2026-06-01T10:00:06.000Z"); /* older: the newest stays */
+    st_sk_wp_number_used(&w, rl, "yesterday");                /* unreadable: ignored */
+    st_sk_wp_number_used(&w, rl, NULL);
+    st_sk_wp_number_used(NULL, rl, "2026-06-01T10:00:09.000Z");
+    st_sk_wp_number_used(&w, ST_SK_COURSE_NONE, "2026-06-01T10:00:09.000Z");
+    CHECK(st_sk_wp_classify(&w, x, 0xBBBB, "2026-06-01T10:00:10.000Z", 1000, WP_HOLD_MS) == ST_SK_WP_NEW);
+    /* within the hold: as st_sk_wp_course_fresh */
+    CHECK(!st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:09.000Z", 1100, WP_HOLD_MS));
+    CHECK(st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:10.000Z", 1100, WP_HOLD_MS));
+    /* after it: a late number of the old leg is still refused... */
+    CHECK(st_sk_wp_course_fresh(&w, rl, "2026-06-01T10:00:07.000Z", after, WP_HOLD_MS));
+    CHECK(!st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:07.000Z", after, WP_HOLD_MS));
+    CHECK(!st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:08.000Z", after, WP_HOLD_MS));
+    /* ...one newer than all of them is taken (another clock than the change's) */
+    CHECK(st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:08.001Z", after, WP_HOLD_MS));
+    CHECK(st_sk_wp_number_fresh(&w, rl, NULL, after, WP_HOLD_MS));
+    CHECK(st_sk_wp_number_fresh(&w, ST_SK_COURSE_GREAT_CIRCLE, "2026-06-01T10:00:07.000Z", after, WP_HOLD_MS));
+    /* the rule ends ST_SK_WP_NAME_MAX_AGE_MS after the change */
+    CHECK(!st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:07.000Z", 1000 + ST_SK_WP_NAME_MAX_AGE_MS, WP_HOLD_MS));
+    CHECK(st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:07.000Z", 1001 + ST_SK_WP_NAME_MAX_AGE_MS, WP_HOLD_MS));
+
+    /* A number of the new leg listed before its destination in the same
+     * update (same timestamp): its peers that follow the destination are
+     * taken in the hold; after it only newer ones. */
+    memset(&w, 0, sizeof w);
+    CHECK(st_sk_wp_classify(&w, x, 0xAAAA, "2026-06-01T10:00:00.000Z", 0, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    st_sk_wp_number_used(&w, rl, "2026-06-01T10:00:10.000Z");
+    CHECK(st_sk_wp_classify(&w, x, 0xBBBB, "2026-06-01T10:00:10.000Z", 1000, WP_HOLD_MS) == ST_SK_WP_NEW);
+    CHECK(st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:10.000Z", 1000, WP_HOLD_MS));
+    CHECK(!st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:10.000Z", after, WP_HOLD_MS));
+    CHECK(st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:11.000Z", after, WP_HOLD_MS));
+
+    /* A change without a readable timestamp: only the old numbers to compare with. */
+    memset(&w, 0, sizeof w);
+    CHECK(st_sk_wp_classify(&w, x, 0xAAAA, NULL, 0, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    st_sk_wp_number_used(&w, rl, "2026-06-01T10:00:08.000Z");
+    CHECK(st_sk_wp_classify(&w, x, 0xBBBB, NULL, 1000, WP_HOLD_MS) == ST_SK_WP_NEW);
+    CHECK(!st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:08.000Z", 1000, WP_HOLD_MS));
+    CHECK(st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:09.000Z", 1000, WP_HOLD_MS));
+
+    /* No number before the change: nothing to compare with after the hold. */
+    memset(&w, 0, sizeof w);
+    CHECK(st_sk_wp_classify(&w, x, 0xAAAA, "2026-06-01T10:00:00.000Z", 0, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    CHECK(st_sk_wp_classify(&w, x, 0xBBBB, "2026-06-01T10:00:10.000Z", 1000, WP_HOLD_MS) == ST_SK_WP_NEW);
+    CHECK(st_sk_wp_number_fresh(&w, rl, "2026-06-01T10:00:01.000Z", after, WP_HOLD_MS));
+}
+
+/* A late copy of an earlier destination (A, B, then an A older than B's
+ * update) changes nothing; a real return to A does. */
+static void test_wp_late_copy(void)
+{
+    const size_t x = sub_index("navigation.courseRhumbline.nextPoint.ID");
+    const st_sk_course_t rl = ST_SK_COURSE_RHUMBLINE;
+    static st_sk_wp_t w;
+    memset(&w, 0, sizeof w);
+    /* the cached snapshot (old timestamp) is taken */
+    CHECK(st_sk_wp_classify(&w, x, 0xAAAA, "2026-06-01T09:00:00.000Z", 0, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    CHECK(st_sk_wp_classify(&w, x, 0xBBBB, "2026-06-01T10:00:10.000Z", 1000, WP_HOLD_MS) == ST_SK_WP_NEW);
+    /* a delayed A: stale, B and its transition stay */
+    CHECK(st_sk_wp_classify(&w, x, 0xAAAA, "2026-06-01T10:00:05.000Z", 1100, WP_HOLD_MS) == ST_SK_WP_STALE);
+    CHECK(w.id[x] == 0xBBBB);
+    CHECK(!st_sk_wp_course_fresh(&w, rl, "2026-06-01T10:00:09.000Z", 1200, WP_HOLD_MS));
+    CHECK(st_sk_wp_classify(&w, x, 0xBBBB, "2026-06-01T10:00:11.000Z", 1200, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    /* no or an unreadable timestamp: not judged */
+    CHECK(st_sk_wp_classify(&w, x, 0xAAAA, NULL, 1300, WP_HOLD_MS) == ST_SK_WP_NEW);
+    CHECK(st_sk_wp_classify(&w, x, 0xBBBB, "yesterday", 1400, WP_HOLD_MS) == ST_SK_WP_NEW);
+    /* a return to A: same timestamp as the change, or newer */
+    CHECK(st_sk_wp_classify(&w, x, 0xCCCC, "2026-06-01T10:00:20.000Z", 1500, WP_HOLD_MS) == ST_SK_WP_NEW);
+    CHECK(st_sk_wp_classify(&w, x, 0xAAAA, "2026-06-01T10:00:20.000Z", 1600, WP_HOLD_MS) == ST_SK_WP_NEW);
+    CHECK(st_sk_wp_classify(&w, x, 0xBBBB, "2026-06-01T10:00:30.000Z", 1700, WP_HOLD_MS) == ST_SK_WP_NEW);
+    CHECK(w.id[x] == 0xBBBB);
+    /* once hold_ms have passed since the change, timestamps are not compared */
+    CHECK(st_sk_wp_classify(&w, x, 0xAAAA, "2026-06-01T10:00:00.000Z", 1701 + WP_HOLD_MS, WP_HOLD_MS) ==
+          ST_SK_WP_NEW);
+}
+
+/* A null (id 0) older than the family's last change is a delayed one of the
+ * previous leg: STALE, so the new waypoint's name stays. At or after the
+ * change it clears the name (CURRENT). The identity is kept either way. */
+static void test_wp_late_null(void)
+{
+    const size_t x = sub_index("navigation.courseRhumbline.nextPoint.ID");
+    static st_sk_wp_t w;
+    memset(&w, 0, sizeof w);
+    CHECK(st_sk_wp_classify(&w, x, 0xAAAA, "2026-06-01T10:00:00.000Z", 0, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    CHECK(st_sk_wp_classify(&w, x, 0xBBBB, "2026-06-01T10:00:10.000Z", 1000, WP_HOLD_MS) == ST_SK_WP_NEW);
+    const uint32_t gen = w.gen[ST_SK_COURSE_RHUMBLINE - 1];
+    const int64_t trans_ts = w.trans_ts[ST_SK_COURSE_RHUMBLINE - 1];
+    /* older than B's update: stale */
+    CHECK(st_sk_wp_classify(&w, x, 0, "2026-06-01T10:00:09.999Z", 1100, WP_HOLD_MS) == ST_SK_WP_STALE);
+    CHECK(w.id[x] == 0xBBBB && w.gen[ST_SK_COURSE_RHUMBLINE - 1] == gen &&
+          w.trans_ts[ST_SK_COURSE_RHUMBLINE - 1] == trans_ts);
+    /* the same timestamp as the change, or newer: a real clear */
+    CHECK(st_sk_wp_classify(&w, x, 0, "2026-06-01T10:00:10.000Z", 1200, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    CHECK(st_sk_wp_classify(&w, x, 0, "2026-06-01T10:00:11.000Z", 1300, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    CHECK(w.id[x] == 0xBBBB && w.gen[ST_SK_COURSE_RHUMBLINE - 1] == gen);
+    /* no readable timestamp: not judged */
+    CHECK(st_sk_wp_classify(&w, x, 0, NULL, 1400, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    CHECK(st_sk_wp_classify(&w, x, 0, "yesterday", 1400, WP_HOLD_MS) == ST_SK_WP_CURRENT);
+    /* once hold_ms have passed since the change, timestamps are not compared */
+    CHECK(st_sk_wp_classify(&w, x, 0, "2026-06-01T10:00:00.000Z", 1000 + WP_HOLD_MS, WP_HOLD_MS) ==
+          ST_SK_WP_STALE);
+    CHECK(st_sk_wp_classify(&w, x, 0, "2026-06-01T10:00:00.000Z", 1001 + WP_HOLD_MS, WP_HOLD_MS) ==
+          ST_SK_WP_CURRENT);
+    CHECK(w.id[x] == 0xBBBB && w.gen[ST_SK_COURSE_RHUMBLINE - 1] == gen);
+    /* the next change still clears */
+    CHECK(st_sk_wp_classify(&w, x, 0xCCCC, "2026-06-01T10:00:30.000Z", 7000, WP_HOLD_MS) == ST_SK_WP_NEW);
+}
+
+/* Out of memory while reading an unnamed point's position: the update is
+ * refused, never taken as a point without a position (identity 0). */
+static void test_point_no_mem(void)
+{
+    /* a latitude token of 35 bytes (heap), the position object under 128 (stack) */
+    static const char *const pt = "{\"type\":\"Location\",\"position\":{\"latitude\":52.50000000000000000000000000000000,"
+                                  "\"longitude\":4.9}}";
+    static const char *const big = "{\"position\":{\"latitude\":52.5,\"longitude\":4.9,\"pad\":\""
+                                   "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567"
+                                   "890123456789\"}}"; /* the position object itself on the heap */
+    char b[ST_SK_WP_NAME_MAX + 1];
+    uint32_t id = 0, id2 = 0;
+    double la = 0, lo = 0;
+    CHECK(st_sk_parse_point_id(pt, b, sizeof b, &id) && id != 0 && b[0] == '\0');
+    CHECK(st_sk_parse_point_id(big, b, sizeof b, &id2) && id2 != 0);
+    g_malloc_fails = true;
+    id = 7;
+    CHECK(!st_sk_parse_point_id(pt, b, sizeof b, &id) && id == 0);
+    id2 = 7;
+    CHECK(!st_sk_parse_point_id(big, b, sizeof b, &id2) && id2 == 0);
+    CHECK(!st_sk_parse_position("{\"latitude\":52.50000000000000000000000000000000,\"longitude\":4.9}", &la, &lo));
+    /* a short position needs no heap */
+    CHECK(st_sk_parse_point_id("{\"position\":{\"latitude\":52.5,\"longitude\":4.9}}", b, sizeof b, &id) && id != 0);
+    g_malloc_fails = false;
+}
+
+/* The last name per course family, for restoring it when a family is used
+ * again. */
+static void test_wp_names(void)
+{
+    static st_sk_wp_t w;
+    int64_t rx = -1;
+    const char *name;
+    memset(&w, 0, sizeof w);
+    CHECK(st_sk_wp_name_get(&w, ST_SK_COURSE_CALC, 0, &rx) == NULL); /* zeroed: none */
+    st_sk_wp_name_put(&w, ST_SK_COURSE_CALC, "WP1", 1000);
+    st_sk_wp_name_put(&w, ST_SK_COURSE_RHUMBLINE, "R7", 2000);
+    /* each family its own */
+    name = st_sk_wp_name_get(&w, ST_SK_COURSE_CALC, 3000, &rx);
+    CHECK(name && strcmp(name, "WP1") == 0 && rx == 1000); /* when it was received */
+    name = st_sk_wp_name_get(&w, ST_SK_COURSE_RHUMBLINE, 3000, NULL);
+    CHECK(name && strcmp(name, "R7") == 0);
+    CHECK(st_sk_wp_name_get(&w, ST_SK_COURSE_GREAT_CIRCLE, 3000, NULL) == NULL);
+    /* held for ST_SK_WP_NAME_MAX_AGE_MS from receipt, that age included */
+    rx = -1;
+    CHECK(st_sk_wp_name_get(&w, ST_SK_COURSE_CALC, 1000 + ST_SK_WP_NAME_MAX_AGE_MS, &rx) && rx == 1000);
+    CHECK(st_sk_wp_name_get(&w, ST_SK_COURSE_CALC, 1001 + ST_SK_WP_NAME_MAX_AGE_MS, NULL) == NULL);
+    CHECK(st_sk_wp_name_get(&w, ST_SK_COURSE_CALC, 999, NULL) == NULL); /* before it */
+    /* a newer name restarts the hold; NULL or "" clears */
+    st_sk_wp_name_put(&w, ST_SK_COURSE_CALC, "WP2", 5000);
+    name = st_sk_wp_name_get(&w, ST_SK_COURSE_CALC, 6000, &rx);
+    CHECK(name && strcmp(name, "WP2") == 0 && rx == 5000);
+    st_sk_wp_name_put(&w, ST_SK_COURSE_CALC, "", 7000);
+    CHECK(st_sk_wp_name_get(&w, ST_SK_COURSE_CALC, 7000, NULL) == NULL);
+    st_sk_wp_name_put(&w, ST_SK_COURSE_RHUMBLINE, NULL, 7000);
+    CHECK(st_sk_wp_name_get(&w, ST_SK_COURSE_RHUMBLINE, 7000, NULL) == NULL);
+    /* a longer text keeps its end, whole characters only */
+    st_sk_wp_name_put(&w, ST_SK_COURSE_CALC, "0123456789abcdefWXYZ", 8000);
+    name = st_sk_wp_name_get(&w, ST_SK_COURSE_CALC, 8000, NULL);
+    CHECK(name && strcmp(name, "456789abcdefWXYZ") == 0);
+    st_sk_wp_name_put(&w, ST_SK_COURSE_CALC, "0123\xC3\xA4" "56789abcdefWXYZ", 8000);
+    name = st_sk_wp_name_get(&w, ST_SK_COURSE_CALC, 8000, NULL);
+    CHECK(name && strcmp(name, "56789abcdefWXYZ") == 0);
+    /* bad arguments */
+    st_sk_wp_name_put(NULL, ST_SK_COURSE_CALC, "X", 0);
+    st_sk_wp_name_put(&w, ST_SK_COURSE_NONE, "X", 0);
+    st_sk_wp_name_put(&w, (st_sk_course_t)(ST_SK_N_COURSE + 1), "X", 0);
+    CHECK(st_sk_wp_name_get(NULL, ST_SK_COURSE_CALC, 8000, NULL) == NULL);
+    CHECK(st_sk_wp_name_get(&w, ST_SK_COURSE_NONE, 8000, NULL) == NULL);
+}
+
+static void test_course_pick(void)
+{
+    st_sk_course_sel_t c;
+    bool sw = false;
+    const uint32_t hold = 5000;
+    memset(&c, 0, sizeof c);
+
+    /* first family: used, a switch from none */
+    CHECK(st_sk_course_pick(&c, ST_SK_COURSE_CALC, true, 1000, hold, &sw) && sw);
+    CHECK(st_sk_course_pick(&c, ST_SK_COURSE_CALC, true, 1500, hold, &sw) && !sw);
+    /* a preferred family takes over at once */
+    CHECK(st_sk_course_pick(&c, ST_SK_COURSE_RHUMBLINE, true, 2000, hold, &sw) && sw);
+    /* the others are held back while it is live (hold itself still counts) */
+    CHECK(!st_sk_course_pick(&c, ST_SK_COURSE_CALC, true, 2100, hold, &sw) && !sw);
+    CHECK(!st_sk_course_pick(&c, ST_SK_COURSE_GREAT_CIRCLE, true, 7000, hold, &sw) && !sw);
+    CHECK(st_sk_course_pick(&c, ST_SK_COURSE_RHUMBLINE, true, 7000, hold, &sw) && !sw);
+    /* rhumbline goes quiet: great circle after the hold, and calc stays behind it */
+    CHECK(!st_sk_course_pick(&c, ST_SK_COURSE_GREAT_CIRCLE, true, 12000, hold, &sw));
+    CHECK(st_sk_course_pick(&c, ST_SK_COURSE_GREAT_CIRCLE, true, 12001, hold, &sw) && sw);
+    CHECK(!st_sk_course_pick(&c, ST_SK_COURSE_CALC, true, 12002, hold, &sw));
+    CHECK(st_sk_course_pick(&c, ST_SK_COURSE_GREAT_CIRCLE, true, 13000, hold, &sw) && !sw);
+    CHECK(st_sk_course_pick(&c, ST_SK_COURSE_CALC, true, 18001, hold, &sw) && sw);
+    /* not a family */
+    CHECK(!st_sk_course_pick(&c, ST_SK_COURSE_NONE, true, 20000, hold, &sw) && !sw);
+    CHECK(!st_sk_course_pick(&c, (st_sk_course_t)(ST_SK_N_COURSE + 1), true, 20000, hold, &sw));
+    CHECK(!st_sk_course_pick(NULL, ST_SK_COURSE_CALC, true, 20000, hold, &sw));
+    CHECK(st_sk_course_pick(&c, ST_SK_COURSE_CALC, true, 20000, hold, NULL));
+
+    /* A null (no data) clears its field only in the family in use; it never
+     * makes a family live nor holds another back. */
+    memset(&c, 0, sizeof c);
+    CHECK(!st_sk_course_pick(&c, ST_SK_COURSE_CALC, false, 1000, hold, &sw) && !sw); /* none in use yet */
+    CHECK(st_sk_course_pick(&c, ST_SK_COURSE_CALC, true, 1000, hold, &sw) && sw);
+    CHECK(st_sk_course_pick(&c, ST_SK_COURSE_CALC, false, 1100, hold, &sw) && !sw);  /* clears in calc */
+    CHECK(!st_sk_course_pick(&c, ST_SK_COURSE_RHUMBLINE, false, 1200, hold, &sw) && !sw);
+    CHECK(!c.seen[ST_SK_COURSE_RHUMBLINE - 1]);
+    CHECK(st_sk_course_pick(&c, ST_SK_COURSE_CALC, true, 1300, hold, &sw) && !sw);   /* calc stays */
+    /* a preferred family with data still takes over at once */
+    CHECK(st_sk_course_pick(&c, ST_SK_COURSE_RHUMBLINE, true, 1400, hold, &sw) && sw);
+    CHECK(!st_sk_course_pick(&c, ST_SK_COURSE_CALC, false, 1500, hold, &sw));        /* a calc null is no longer in use */
+    CHECK(st_sk_course_pick(&c, ST_SK_COURSE_RHUMBLINE, false, 1600, hold, &sw) && !sw);
+    CHECK(c.seen_ms[ST_SK_COURSE_RHUMBLINE - 1] == 1400); /* nulls keep nothing alive */
+    CHECK(st_sk_course_pick(&c, ST_SK_COURSE_CALC, true, 1400 + hold + 1, hold, &sw) && sw);
 }
 
 static void test_parse_position(void)
@@ -253,10 +1059,11 @@ static void test_parse_datetime(void)
     CHECK(!st_sk_parse_datetime("\"2026-12-02T17:05:15Z\"", NULL));
 }
 
-/* Variation and the magnetic fallback (protocol.md 7.2): a 99 that the bridge
- * sends is never read back as the bus variation, because st_link drops the
- * echo of our own bytes (see test_st_link). What is left is the pick rule:
- * the bus value only counts when no Signal K value is known. */
+/* Variation and the magnetic fallback (docs/architecture.md, "Magnetic
+ * fallback"): a 99 that the bridge sends is never read back as the bus
+ * variation, because st_link drops the echo of our own bytes (see
+ * test_st_link). What is left is the pick rule: the bus value only counts
+ * when no Signal K value is known. */
 static void test_variation_loop(void)
 {
     double v = 0;
@@ -1790,12 +2597,12 @@ static void test_descriptor_matches_codec(void)
               line_has(k, "\"enum\": [\"off\", \"fallback\", \"replace\"]"));
     }
 
-    /* Key count: 4 general + 2 substitutes + 27 modes + 14 periods + 11 sources. */
+    /* Key count: 4 general + 2 substitutes + 27 modes + 21 periods + 11 sources. */
     int keys = 0;
     for (const char *p = s_json; (p = strstr(p, "{\"name\": \"")) != NULL; p++) {
         keys++;
     }
-    CHECK_EQ_INT(keys, 4 + 2 + 27 + 19 + 11);
+    CHECK_EQ_INT(keys, 4 + 2 + 27 + 21 + 11);
     free(s_json);
 }
 
@@ -1803,6 +2610,18 @@ int main(void)
 {
     RUN(test_path_table);
     RUN(test_subs);
+    RUN(test_parse_text);
+    RUN(test_parse_point_name);
+    RUN(test_course_pick);
+    RUN(test_wp_identity);
+    RUN(test_wp_new_across_paths);
+    RUN(test_wp_lagging_path);
+    RUN(test_wp_course_fresh);
+    RUN(test_wp_late_copy);
+    RUN(test_wp_late_null);
+    RUN(test_wp_names);
+    RUN(test_point_no_mem);
+    RUN(test_wp_number_fresh);
     RUN(test_parse_position);
     RUN(test_parse_datetime);
     RUN(test_variation_loop);
