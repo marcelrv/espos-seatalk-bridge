@@ -195,10 +195,11 @@ uint8_t st_sched_next(st_sched_t *s, int64_t now_ms, uint8_t *out, uint8_t *cmd,
  * datagram with a lead, or one that leads another (82, 85), is encoded again
  * from what is held now into out, and its new length returned. 0 when it can
  * no longer go: its values went stale or were cleared (a new destination),
- * or the text it carries changed after it was encoded (that text needs its
- * own lead first). Then the caller drops the frame and does not call
- * st_sched_done(): the slot stays due and st_sched_next() decides again
- * (nothing counted, no lead released). A re-encoded lead counts as encoded
+ * the text it carries changed after it was encoded (that text needs its
+ * own lead first), or, in AUTO mode, a native sender of cmd was seen
+ * (st_sched_on_foreign) and holds it. Then the caller drops the frame and
+ * does not call st_sched_done(): the slot stays due and st_sched_next()
+ * decides again (nothing counted, no lead released). A re-encoded lead counts as encoded
  * now (it releases the text held now). Any other datagram: len, out
  * untouched. */
 uint8_t st_sched_recheck(st_sched_t *s, uint8_t cmd, int64_t now_ms, uint8_t *out, uint8_t len);

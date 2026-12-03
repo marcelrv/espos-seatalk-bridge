@@ -826,6 +826,47 @@ static void test_waypoint_recheck(void)
     CHECK_EQ_INT(st_sched_recheck(&s, 0xEE, t, buf, 4), 4); /* unknown */
 }
 
+/* AUTO mode: a native 85 seen during the quiet-bus wait holds the bridge's
+ * 85 at the recheck. A native 85 does not hold the 82, which goes alone. */
+static void test_waypoint_recheck_native(void)
+{
+    st_sched_t s;
+    uint8_t buf[24], cmd = 0;
+    int64_t t;
+    st_dgram_cfg_t c;
+    wp_setup(&s);
+    c = st_sched_slot(&s, 0x85)->cfg;
+    c.mode = ST_MODE_AUTO;
+    CHECK(st_sched_set_cfg(&s, 0x85, &c, 0));
+    c = st_sched_slot(&s, 0x82)->cfg;
+    c.mode = ST_MODE_AUTO;
+    CHECK(st_sched_set_cfg(&s, 0x82, &c, 0));
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "A", 0));
+    t = st_sched_slot(&s, 0x82)->due_ms;
+
+    CHECK(st_sched_next(&s, t, buf, &cmd, NULL) == 9 && cmd == 0x85);
+    CHECK(st_sched_on_foreign(&s, 0x85, t + 10)); /* native 85 during the wait */
+    CHECK_EQ_INT(st_sched_recheck(&s, 0x85, t + 30, buf, 9), 0);
+    CHECK_EQ_INT(st_sched_slot(&s, 0x85)->st.sent, 0);
+    CHECK(s.txt[0].changed); /* nothing released */
+    /* the 82 goes on its own; st_sched_next() pauses the 85 */
+    CHECK(st_sched_next(&s, t + 31, buf, &cmd, NULL) == 8 && cmd == 0x82);
+    CHECK_EQ_INT(st_sched_recheck(&s, 0x82, t + 40, buf, 8), 8);
+    CHECK_EQ_INT(buf[0], 0x82);
+    st_sched_done(&s, 0x82, ST_TX_OK, t + 40);
+    CHECK_EQ_INT(st_sched_slot(&s, 0x82)->st.sent, 1);
+    CHECK(st_sched_next(&s, t + 41, buf, &cmd, NULL) == 0);
+    CHECK(st_sched_slot(&s, 0x85)->st.native_pauses > 0);
+    CHECK_EQ_INT(st_sched_slot(&s, 0x85)->st.sent, 0);
+
+    /* a native 82 during the wait holds the 82 */
+    t = st_sched_slot(&s, 0x82)->due_ms;
+    CHECK(st_sched_next(&s, t, buf, &cmd, NULL) == 8 && cmd == 0x82);
+    CHECK(st_sched_on_foreign(&s, 0x82, t + 10));
+    CHECK_EQ_INT(st_sched_recheck(&s, 0x82, t + 30, buf, 8), 0);
+    CHECK_EQ_INT(st_sched_slot(&s, 0x82)->st.sent, 1);
+}
+
 /* A pulled-forward 85 that fails keeps its own failure policy: no storm of
  * 85s from the waiting 82. 82 follows the next successful 85. */
 static void test_waypoint_lead_fails(void)
@@ -1083,6 +1124,7 @@ int main(void)
     RUN(test_waypoint_order);
     RUN(test_waypoint_change_in_flight);
     RUN(test_waypoint_recheck);
+    RUN(test_waypoint_recheck_native);
     RUN(test_waypoint_lead_fails);
     RUN(test_waypoint_new_name_waits_for_numbers);
     RUN(test_waypoint_new_same_stored_name);

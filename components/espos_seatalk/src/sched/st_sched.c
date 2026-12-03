@@ -113,6 +113,12 @@ static bool native_active_slot(const st_slot_t *sl, int64_t now_ms)
     return (now_ms - sl->native_seen_ms) < (int64_t)ST_SCHED_NATIVE_HOLD_MS;
 }
 
+/* AUTO mode yields to a native sender: the slot is not sent while held. */
+static bool native_holds(const st_slot_t *sl, int64_t now_ms)
+{
+    return sl->cfg.mode == ST_MODE_AUTO && native_active_slot(sl, now_ms);
+}
+
 /* Move due one period on; never leave it in the past (no catch-up burst). */
 static void next_period(st_slot_t *sl, int64_t now_ms)
 {
@@ -284,7 +290,7 @@ uint8_t st_sched_next(st_sched_t *s, int64_t now_ms, uint8_t *out, uint8_t *cmd,
         if (!best) break;
         best->lead_wait = false; /* due now: any wait for a lead is over */
 
-        if (best->cfg.mode == ST_MODE_AUTO && native_active_slot(best, now_ms)) {
+        if (native_holds(best, now_ms)) {
             best->st.native_pauses++;
             next_period(best, now_ms);
             continue;
@@ -302,7 +308,7 @@ uint8_t st_sched_next(st_sched_t *s, int64_t now_ms, uint8_t *out, uint8_t *cmd,
             uint8_t lead_cmd = 0;
             st_slot_t *lead = st_codec_lead(best->cmd, &lead_cmd) ? find_slot(s, lead_cmd) : NULL;
             if (lead && lead != best && slot_sendable(lead) &&
-                !(lead->cfg.mode == ST_MODE_AUTO && native_active_slot(lead, now_ms)) &&
+                !native_holds(lead, now_ms) &&
                 encode_slot(s, lead, now_ms, out) > 0) {
                 if (!txt->lead_requested) {
                     /* once per change: the lead goes now */
@@ -356,6 +362,10 @@ uint8_t st_sched_recheck(st_sched_t *s, uint8_t cmd, int64_t now_ms, uint8_t *ou
         is_lead = st_codec_lead(s->slot[i].cmd, &lead_cmd) && lead_cmd == cmd;
     }
     if (!has_lead && !is_lead) return len;
+    /* A native sender appeared during the wait: st_sched_next() pauses the
+     * slot. Only this slot's own hold counts: a native 85 does not hold an
+     * 82, which then goes on its own (as st_sched_next() decides). */
+    if (native_holds(sl, now_ms)) return 0;
     if (has_lead && sl->text_gen != s->text_gen) return 0; /* a newer text: its lead goes first */
     n = encode_slot(s, sl, now_ms, out);
     if (n > 0) sl->text_gen = s->text_gen; /* the frame is what is held now */
