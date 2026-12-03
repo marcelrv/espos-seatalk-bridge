@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Marcel Verpaalen
 # SPDX-License-Identifier: Apache-2.0
 # SeaTalk 1 <-> Signal K bridge (espOS, ESP-IDF 6).
-# Design: docs/protocol.md   Hardware: docs/hardware.md
+# Architecture: docs/architecture.md   Hardware: docs/hardware.md
 #
 # espOS is the `espos/` git submodule. Its prologue sets the IDF version pin,
 # sdkconfig defaults, partition table, component dirs and the signing key.
