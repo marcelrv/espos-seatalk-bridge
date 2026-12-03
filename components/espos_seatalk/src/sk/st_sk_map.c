@@ -11,27 +11,26 @@
 #include <string.h>
 
 static const st_sk_qpath_t k_qpaths[] = {
-    {ST_Q_DEPTH_BELOW_TRANSDUCER, "environment.depth.belowTransducer", "depth"},
-    {ST_Q_WIND_ANGLE_APPARENT, "environment.wind.angleApparent", "awa"},
-    {ST_Q_WIND_SPEED_APPARENT, "environment.wind.speedApparent", "aws"},
-    {ST_Q_SPEED_THROUGH_WATER, "navigation.speedThroughWater", "stw"},
-    {ST_Q_TRIP_LOG, "navigation.trip.log", "trip"},
-    {ST_Q_TOTAL_LOG, "navigation.log", "log"},
-    {ST_Q_WATER_TEMPERATURE, "environment.water.temperature", "wtemp"},
-    {ST_Q_SPEED_OVER_GROUND, "navigation.speedOverGround", "sog"},
-    {ST_Q_COURSE_OVER_GROUND_MAGNETIC, "navigation.courseOverGroundMagnetic", "cog"},
-    {ST_Q_HEADING_MAGNETIC, "navigation.headingMagnetic", "hdg"},
-    {ST_Q_RUDDER_ANGLE, "steering.rudderAngle", "rudder"},
-    /* Decode-only: no source to choose, no config key. */
-    {ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC, "steering.autopilot.target.headingMagnetic", NULL},
-    {ST_Q_AUTOPILOT_STATE, "steering.autopilot.state", NULL},
-    {ST_Q_MAGNETIC_VARIATION, "navigation.magneticVariation", NULL},
-    {ST_Q_CROSS_TRACK_ERROR, "navigation.courseRhumbline.crossTrackError", NULL},
-    {ST_Q_WAYPOINT_BEARING_TRUE, "navigation.courseRhumbline.nextPoint.bearingTrue", NULL},
-    {ST_Q_WAYPOINT_BEARING_MAGNETIC, "navigation.courseRhumbline.nextPoint.bearingMagnetic", NULL},
-    {ST_Q_WAYPOINT_DISTANCE, "navigation.courseRhumbline.nextPoint.distance", NULL},
-    {ST_Q_WAYPOINT_NAME, "navigation.courseRhumbline.nextPoint.ID", NULL},
-    {ST_Q_SATELLITES, "navigation.gnss.satellites", NULL},
+    {ST_Q_DEPTH_BELOW_TRANSDUCER, "environment.depth.belowTransducer"},
+    {ST_Q_WIND_ANGLE_APPARENT, "environment.wind.angleApparent"},
+    {ST_Q_WIND_SPEED_APPARENT, "environment.wind.speedApparent"},
+    {ST_Q_SPEED_THROUGH_WATER, "navigation.speedThroughWater"},
+    {ST_Q_TRIP_LOG, "navigation.trip.log"},
+    {ST_Q_TOTAL_LOG, "navigation.log"},
+    {ST_Q_WATER_TEMPERATURE, "environment.water.temperature"},
+    {ST_Q_SPEED_OVER_GROUND, "navigation.speedOverGround"},
+    {ST_Q_COURSE_OVER_GROUND_MAGNETIC, "navigation.courseOverGroundMagnetic"},
+    {ST_Q_HEADING_MAGNETIC, "navigation.headingMagnetic"},
+    {ST_Q_RUDDER_ANGLE, "steering.rudderAngle"},
+    {ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC, "steering.autopilot.target.headingMagnetic"},
+    {ST_Q_AUTOPILOT_STATE, "steering.autopilot.state"},
+    {ST_Q_MAGNETIC_VARIATION, "navigation.magneticVariation"},
+    {ST_Q_CROSS_TRACK_ERROR, "navigation.courseRhumbline.crossTrackError"},
+    {ST_Q_WAYPOINT_BEARING_TRUE, "navigation.courseRhumbline.nextPoint.bearingTrue"},
+    {ST_Q_WAYPOINT_BEARING_MAGNETIC, "navigation.courseRhumbline.nextPoint.bearingMagnetic"},
+    {ST_Q_WAYPOINT_DISTANCE, "navigation.courseRhumbline.nextPoint.distance"},
+    {ST_Q_WAYPOINT_NAME, "navigation.courseRhumbline.nextPoint.ID"},
+    {ST_Q_SATELLITES, "navigation.gnss.satellites"},
 };
 #define N_QPATHS (sizeof k_qpaths / sizeof k_qpaths[0])
 _Static_assert(N_QPATHS == ST_SK_N_QPATHS, "update ST_SK_N_QPATHS");
@@ -119,10 +118,63 @@ const char *st_sk_path_of(st_quantity_t q)
     return p ? p->path : NULL;
 }
 
-const char *st_sk_src_name_of(st_quantity_t q)
+/* Signal K source filters (config key "src_<name>"). The index is the
+ * filter's slot: the first eleven are the original ones, in their original
+ * order; new ones go at the end. */
+enum { F_DEPTH, F_AWA, F_AWS, F_STW, F_TRIP, F_LOG, F_WTEMP, F_SOG, F_COG, F_HDG, F_RUDDER,
+       F_POSITION, F_DATETIME, F_VARIATION, F_COURSE, F_COUNT };
+_Static_assert(F_COUNT == ST_SK_N_SRC, "update ST_SK_N_SRC");
+
+static const char *const k_src_names[ST_SK_N_SRC] = {
+    [F_DEPTH] = "depth",
+    [F_AWA] = "awa",
+    [F_AWS] = "aws",
+    [F_STW] = "stw",
+    [F_TRIP] = "trip",
+    [F_LOG] = "log",
+    [F_WTEMP] = "wtemp",
+    [F_SOG] = "sog",
+    [F_COG] = "cog",
+    [F_HDG] = "hdg",
+    [F_RUDDER] = "rudder",
+    [F_POSITION] = "position",
+    [F_DATETIME] = "datetime",
+    [F_VARIATION] = "variation",
+    [F_COURSE] = "course",
+};
+
+/* The quantities each filter feeds. A quantity that only goes bus -> Signal
+ * K has none: there is no Signal K source to choose. */
+static const struct {
+    st_quantity_t q;
+    uint8_t f;
+} k_src_q[] = {
+    {ST_Q_DEPTH_BELOW_TRANSDUCER, F_DEPTH},
+    {ST_Q_WIND_ANGLE_APPARENT, F_AWA},
+    {ST_Q_WIND_SPEED_APPARENT, F_AWS},
+    {ST_Q_SPEED_THROUGH_WATER, F_STW},
+    {ST_Q_TRIP_LOG, F_TRIP},
+    {ST_Q_TOTAL_LOG, F_LOG},
+    {ST_Q_WATER_TEMPERATURE, F_WTEMP},
+    {ST_Q_SPEED_OVER_GROUND, F_SOG},
+    {ST_Q_COURSE_OVER_GROUND_MAGNETIC, F_COG},
+    {ST_Q_HEADING_MAGNETIC, F_HDG},
+    {ST_Q_RUDDER_ANGLE, F_RUDDER},
+    {ST_Q_LATITUDE, F_POSITION},
+    {ST_Q_LONGITUDE, F_POSITION},
+    {ST_Q_TIME, F_DATETIME},
+    {ST_Q_DATE, F_DATETIME},
+    {ST_Q_MAGNETIC_VARIATION, F_VARIATION},
+    {ST_Q_CROSS_TRACK_ERROR, F_COURSE},
+    {ST_Q_WAYPOINT_BEARING_TRUE, F_COURSE},
+    {ST_Q_WAYPOINT_BEARING_MAGNETIC, F_COURSE},
+    {ST_Q_WAYPOINT_DISTANCE, F_COURSE},
+    {ST_Q_WAYPOINT_NAME, F_COURSE},
+};
+
+const char *st_sk_src_name_at(int f)
 {
-    const st_sk_qpath_t *p = find_q(q);
-    return p ? p->src : NULL;
+    return f >= 0 && f < ST_SK_N_SRC ? k_src_names[f] : NULL;
 }
 
 const char *st_sk_out_path(size_t i)
@@ -155,17 +207,43 @@ int st_sk_out_index(const char *path)
 
 int st_sk_src_index(st_quantity_t q)
 {
-    int idx = 0;
-    for (size_t i = 0; i < N_QPATHS; i++) {
-        if (!k_qpaths[i].src) {
-            continue;
+    for (size_t i = 0; i < sizeof k_src_q / sizeof k_src_q[0]; i++) {
+        if (k_src_q[i].q == q) {
+            return k_src_q[i].f;
         }
-        if (k_qpaths[i].q == q) {
-            return idx < ST_SK_N_SRC ? idx : -1;
-        }
-        idx++;
     }
     return -1;
+}
+
+const char *st_sk_src_name_of(st_quantity_t q)
+{
+    return st_sk_src_name_at(st_sk_src_index(q));
+}
+
+int st_sk_sub_src_index(const st_sk_sub_t *sub)
+{
+    if (!sub) {
+        return -1;
+    }
+    if (sub->role == ST_SK_ROLE_VARIATION) { /* q is ST_Q_NONE: it feeds 99 and the magnetic fallback */
+        return F_VARIATION;
+    }
+    if (sub->course != ST_SK_COURSE_NONE) { /* all three families, numbers and name */
+        return F_COURSE;
+    }
+    return st_sk_src_index(sub->q); /* the true paths: the filter of the magnetic quantity they stand in for */
+}
+
+unsigned st_sk_src_drop_on_change(int f, const char *old_val, const char *new_val)
+{
+    if (strcmp(old_val ? old_val : "", new_val ? new_val : "") == 0) {
+        return ST_SK_SRC_DROP_NONE;
+    }
+    switch (f) {
+    case F_VARIATION: return ST_SK_SRC_DROP_VARIATION;
+    case F_COURSE: return ST_SK_SRC_DROP_COURSE;
+    default: return ST_SK_SRC_DROP_NONE; /* held stale_ms only */
+    }
 }
 
 const char *st_sk_code_name(st_quantity_t q, int32_t code)
@@ -1292,6 +1370,19 @@ static uint32_t hash_source(const char *s) /* FNV-1a */
         h = (h ^ (uint8_t)*s) * 16777619u;
     }
     return h;
+}
+
+void st_sk_age_drop(st_sk_age_t *age, unsigned d)
+{
+    if (!age) {
+        return;
+    }
+    for (size_t i = 0; i < N_SUBS; i++) {
+        const int f = st_sk_sub_src_index(&k_subs[i]);
+        if ((f == F_VARIATION && (d & ST_SK_SRC_DROP_VARIATION)) || (f == F_COURSE && (d & ST_SK_SRC_DROP_COURSE))) {
+            memset(&age[st_sk_age_index(&k_subs[i])], 0, sizeof age[0]);
+        }
+    }
 }
 
 bool st_sk_age_fresh(st_sk_age_t *a, int64_t *newest_off, const char *source, const char *timestamp, int64_t now_ms,

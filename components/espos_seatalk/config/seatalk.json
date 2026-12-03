@@ -68,6 +68,10 @@
     {"name": "src_sog", "type": "string", "default": "", "maxLength": 64, "group": "Sources", "title": "Source for speed over ground"},
     {"name": "src_cog", "type": "string", "default": "", "maxLength": 64, "group": "Sources", "title": "Source for course over ground (magnetic)"},
     {"name": "src_hdg", "type": "string", "default": "", "maxLength": 64, "group": "Sources", "title": "Source for heading (magnetic)"},
-    {"name": "src_rudder", "type": "string", "default": "", "maxLength": 64, "group": "Sources", "title": "Source for rudder angle"}
+    {"name": "src_rudder", "type": "string", "default": "", "maxLength": 64, "group": "Sources", "title": "Source for rudder angle"},
+    {"name": "src_position", "type": "string", "default": "", "maxLength": 64, "group": "Sources", "title": "Source for position", "description": "navigation.position, for latitude and longitude (50, 51)."},
+    {"name": "src_datetime", "type": "string", "default": "", "maxLength": 64, "group": "Sources", "title": "Source for date and time", "description": "navigation.datetime, for time and date (54, 56)."},
+    {"name": "src_variation", "type": "string", "default": "", "maxLength": 64, "group": "Sources", "title": "Source for magnetic variation", "description": "navigation.magneticVariation, for 99 and the magnetic fallback."},
+    {"name": "src_course", "type": "string", "default": "", "maxLength": 64, "group": "Sources", "title": "Source for course to waypoint", "description": "All course paths (rhumb line, great circle and the course API), numbers and waypoint name, for 85 and 82."}
   ]
 }

@@ -123,6 +123,24 @@ Bridging a shared bus bidirectionally to Signal K can easily cause feedback loop
 
 ## 7. Signal K adapter (`st_sk`) data quality rules
 
+### Source filters (`src_*`)
+
+A source filter takes one Signal K input from a single `$source`: when set, only updates whose `$source` is exactly this label are used, the others count as `filtered` (`sk_filtered`). Empty (the default) accepts any source except the bridge itself. The filter belongs to a Signal K input, not to one datagram, and is checked before the value is parsed and before the age check:
+
+| Key | Signal K paths | Feeds |
+|---|---|---|
+| `src_depth`, `src_awa`, `src_aws`, `src_stw`, `src_trip`, `src_log`, `src_wtemp`, `src_sog`, `src_rudder` | The path of that value | Its datagrams |
+| `src_hdg`, `src_cog` | The magnetic path, and the true path of the [magnetic fallback](#magnetic-fallback-mag_fallback) | Heading (`89`, `9C`), COG (`53`) |
+| `src_position` | `navigation.position` | `50`, `51` (one value, both halves) |
+| `src_datetime` | `navigation.datetime` | `54`, `56` (one value, both halves) |
+| `src_variation` | `navigation.magneticVariation` | `99` and the magnetic fallback (a filtered `null` does not clear it) |
+| `src_course` | All 16 paths of the three [course families](#waypoint-navigation-85-82), numbers and names | `85`, `82` |
+
+- One filter per input, so the two halves of position or of date and time never come from different sources.
+- One `src_course` covers all three course families. A filtered update does not count as seen for the family choice and does not touch the waypoint identity, so the filter also picks the family: set it to the plotter and the server's own course API is ignored, or the other way round.
+- The variation from the bus (`99` of another device) is not affected: the filters are about Signal K sources.
+- **Changing a filter:** updates from the old source are filtered from then on, so they can neither refresh nor clear what they left. Values held only `stale_ms` (position, date and time, the numeric values) simply run out. Those held for minutes are dropped at once, but only when the filter's value actually changes (saving another key keeps them, as Signal K sends them only on a change): a new `src_variation` clears the variation (`99` and the magnetic fallback, otherwise held 10 minutes), a new `src_course` clears the course numbers and the waypoint name (`82`, otherwise held 10 minutes) and forgets the family choice, the waypoint identities and the last name of every family. Either change also forgets the timestamp age state of the paths that filter feeds, so sources of the old filter cannot keep the new one out while they hold all four per-path source slots.
+
 ### Stale-value detection without a wall clock
 
 SeaTalk displays should blank rather than freeze on an old number when a sensor drops out. Even without NTP or a synced wall clock, `st_sk` tracks whether incoming Signal K timestamps keep pace with the ESP32's monotonic clock:
@@ -165,5 +183,5 @@ Sent only when `m_85` / `m_82` allow it **and** `p_85` / `p_82` are non-zero (de
   - After a change, a course number older than the update that carried the new destination is refused as `stale` for `stale_ms`, so a late distance of the old leg cannot send `85` (and the new name in `82`) early. After that (the sources may use different clocks), and when the change had no readable timestamp, a number must be newer than every number of the family used before the change, for up to 10 minutes. A delayed copy of an earlier destination is ignored the same way, and so is a delayed `null` name: older than the change, it does not clear the new name.
 - **Name timing:** the server sends `navigation.course.nextPoint` only when it changes, and on reconnect with the time the course was set. The name paths are therefore **exempt from the timestamp age check** and the name is held for **10 minutes** from receipt (the `82` slot's `stale_ms`). The last name of every family is kept, so switching back to a family within those 10 minutes restores it (as a change: `82` still waits for a fresh `85`).
 - **No name without a course:** `82` is only sent while `85` could be encoded (a fresh cross-track error; Knauf: `85` without it causes data errors), whatever the `85` mode or period (counted as a stale skip of `82`).
-- **Loop prevention and filters:** the bridge's own `85`/`82`, published on the rhumb line paths, are ignored when they come back. The paths of one family share one age state. No `$source` filter (`src_*`), as for position.
+- **Loop prevention and filters:** the bridge's own `85`/`82`, published on the rhumb line paths, are ignored when they come back. The paths of one family share one age state. One `$source` filter, `src_course`, for all of them (see [source filters](#source-filters-src_)).
 - **Budget:** 32 Signal K subscriptions in all, of the 48 espOS allows (`ESPOS_SK_MAX_SUBS`).
