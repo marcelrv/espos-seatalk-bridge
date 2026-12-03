@@ -23,6 +23,12 @@
  *    per key) and publishes the diagnostics every 10 s while the Signal K
  *    stream is connected (never into the offline buffer). It is the only task
  *    that reads the config store.
+ *  - the per-path counters (s_in, s_out) are written by one task each (s_in:
+ *    the stream task; s_out: st_task) and read by the HTTP server task through
+ *    st_sk_get_in_stats() / st_sk_get_out_stats() without a lock: aligned
+ *    32-bit loads and stores are atomic on Xtensa and RISC-V, so a reader sees
+ *    an old or a new count, never a torn one. Like s_st, no lock on the hot
+ *    paths.
  */
 #include "st_sk.h"
 
@@ -60,6 +66,14 @@ static TaskHandle_t s_task;
 /* Written by one task each (published: st_task; the rest: the stream task);
  * read racily by st_sk_get_stats(), which is fine for 32-bit counters. */
 static volatile st_sk_stats_t s_st;
+
+/* Per subscription (index as s_age) and per published path (st_sk_out_index());
+ * see the threading note at the top. */
+typedef struct {
+    uint32_t received, used, own, filtered, stale, bad;
+} in_count_t;
+static volatile in_count_t s_in[ST_SK_N_SUBS];
+static volatile uint32_t s_out[ST_SK_N_OUT];
 
 /* Config the stream task reads. */
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -118,10 +132,20 @@ static esp_err_t publish_value(const char *path, const st_value_t *v)
     return ESP_ERR_NOT_SUPPORTED;
 }
 
+/* One value published on path: the total and the path's own count. st_task only. */
+static void count_published(const char *path)
+{
+    s_st.published++;
+    const int i = st_sk_out_index(path);
+    if (i >= 0) {
+        s_out[i]++;
+    }
+}
+
 static bool publish_json_counted(const char *path, const char *json)
 {
     if (espos_sk_publish_json(path, json) == ESP_OK) {
-        s_st.published++;
+        count_published(path);
         return true;
     }
     return false;
@@ -181,14 +205,14 @@ static void on_rx(st_link_event_t ev, const st_datagram_t *dg, st_dec_status_t d
         }
         const char *path = st_sk_path_of(dec->v[i].q);
         if (path && publish_value(path, &dec->v[i]) == ESP_OK) {
-            s_st.published++;
+            count_published(path);
         }
     }
     on_gnss(dec);
     if (dec->flags & ST_DF_SENSOR_DEFECTIVE) {
         const char *path = st_sk_defective_path(dg->b[0]);
-        if (path && espos_sk_publish_json(path, "null") == ESP_OK) {
-            s_st.published++;
+        if (path) {
+            (void)publish_json_counted(path, "null");
         }
     }
 }
@@ -266,31 +290,40 @@ static void on_sk(const espos_sk_update_t *u, void *arg)
     if (!u || !u->value_json || !sub) { /* meta item */
         return;
     }
+    const size_t idx = (size_t)(sub - st_sk_subs(NULL));
+    volatile in_count_t *c = &s_in[idx];
+    c->received++;
     if (st_sk_is_own_source(u->source, s_host)) {
         s_st.own_ignored++;
+        c->own++;
         return;
     }
     if (sub->q != ST_Q_NONE && !filter_allows(sub->q, u->source)) {
         s_st.filtered++;
+        c->filtered++;
         return;
     }
     double v = 0, v2 = 0;
     const st_sk_val_t kind = parse_update(sub->role, u->value_json, &v, &v2);
     if (kind == ST_SK_VAL_BAD) {
         s_st.bad_value++;
+        c->bad++;
         return;
     }
     if (kind == ST_SK_VAL_NULL && sub->role == ST_SK_ROLE_VARIATION) {
+        c->used++;
         s_var_ms = ST_SK_NEVER; /* clearing is always safe: not held to the age check */
         set_q(ST_Q_MAGNETIC_VARIATION, NAN);
         return;
     }
     const int64_t now_ms = esp_timer_get_time() / 1000;
     const uint32_t limit_ms = sub->role == ST_SK_ROLE_VARIATION ? ST_SK_VARIATION_MAX_AGE_MS : s_stale_ms;
-    if (!st_sk_age_fresh(&s_age[sub - st_sk_subs(NULL)], &s_newest_off, u->source, u->timestamp, now_ms, limit_ms)) {
+    if (!st_sk_age_fresh(&s_age[idx], &s_newest_off, u->source, u->timestamp, now_ms, limit_ms)) {
         s_st.stale++;
+        c->stale++;
         return;
     }
+    c->used++;
     const bool is_null = kind == ST_SK_VAL_NULL;
 
     switch (sub->role) {
@@ -715,6 +748,43 @@ void st_sk_get_stats(st_sk_stats_t *out)
     out->stale = s_st.stale;
 }
 
+size_t st_sk_get_in_stats(st_sk_in_stats_t *out, size_t max)
+{
+    size_t n = 0;
+    const st_sk_sub_t *subs = st_sk_subs(&n);
+    if (!out) {
+        return 0;
+    }
+    if (n > max) {
+        n = max;
+    }
+    for (size_t i = 0; i < n; i++) {
+        const volatile in_count_t *c = &s_in[i];
+        out[i] = (st_sk_in_stats_t){
+            .path = subs[i].path,
+            .received = c->received,
+            .used = c->used,
+            .own = c->own,
+            .filtered = c->filtered,
+            .stale = c->stale,
+            .bad = c->bad,
+        };
+    }
+    return n;
+}
+
+size_t st_sk_get_out_stats(st_sk_out_stats_t *out, size_t max)
+{
+    if (!out) {
+        return 0;
+    }
+    const size_t n = ST_SK_N_OUT < max ? ST_SK_N_OUT : max;
+    for (size_t i = 0; i < n; i++) {
+        out[i] = (st_sk_out_stats_t){.path = st_sk_out_path(i), .published = s_out[i]};
+    }
+    return n;
+}
+
 const char *st_sk_own_label(void)
 {
     return s_host;
@@ -736,6 +806,20 @@ void st_sk_get_stats(st_sk_stats_t *out)
     }
 }
 
+size_t st_sk_get_in_stats(st_sk_in_stats_t *out, size_t max)
+{
+    (void)out;
+    (void)max;
+    return 0;
+}
+
+size_t st_sk_get_out_stats(st_sk_out_stats_t *out, size_t max)
+{
+    (void)out;
+    (void)max;
+    return 0;
+}
+
 const char *st_sk_own_label(void)
 {
     return "";
@@ -745,6 +829,9 @@ const char *st_sk_own_label(void)
 
 /* Outside the #ifdef: the table lives in st_sk_map.c, which every build has. */
 #include "st_sk_map.h"
+
+_Static_assert(ST_SK_N_SUBS == ST_SK_MAX_IN_PATHS, "update ST_SK_MAX_IN_PATHS in st_sk.h");
+_Static_assert(ST_SK_N_OUT == ST_SK_MAX_OUT_PATHS, "update ST_SK_MAX_OUT_PATHS in st_sk.h");
 
 const char *st_sk_src_name(st_quantity_t q)
 {

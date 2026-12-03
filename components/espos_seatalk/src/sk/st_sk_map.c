@@ -34,6 +34,7 @@ static const st_sk_qpath_t k_qpaths[] = {
     {ST_Q_SATELLITES, "navigation.gnss.satellites", NULL},
 };
 #define N_QPATHS (sizeof k_qpaths / sizeof k_qpaths[0])
+_Static_assert(N_QPATHS == ST_SK_N_QPATHS, "update ST_SK_N_QPATHS");
 
 static const st_sk_sub_t k_subs[] = {
     {"environment.depth.belowTransducer", ST_Q_DEPTH_BELOW_TRANSDUCER, ST_SK_ROLE_DIRECT, 1000},
@@ -92,6 +93,34 @@ const char *st_sk_src_name_of(st_quantity_t q)
 {
     const st_sk_qpath_t *p = find_q(q);
     return p ? p->src : NULL;
+}
+
+const char *st_sk_out_path(size_t i)
+{
+    if (i < N_QPATHS) {
+        return k_qpaths[i].path;
+    }
+    if (i == N_QPATHS) {
+        return ST_SK_PATH_POSITION;
+    }
+    if (i == N_QPATHS + 1) {
+        return ST_SK_PATH_DATETIME;
+    }
+    return NULL;
+}
+
+int st_sk_out_index(const char *path)
+{
+    if (!path) {
+        return -1;
+    }
+    for (size_t i = 0; i < ST_SK_N_OUT; i++) {
+        const char *p = st_sk_out_path(i);
+        if (p == path || strcmp(p, path) == 0) { /* the callers pass table pointers: usually the first test */
+            return (int)i;
+        }
+    }
+    return -1;
 }
 
 int st_sk_src_index(st_quantity_t q)

@@ -9,7 +9,9 @@
 // Nothing about the datagram types is written down here. The rows come from
 // the config schema (a group named "<hex> <name>" is one type) and from
 // GET /api/v1/seatalk/datagrams (the codec's table), so a type or a setting
-// added to the firmware shows up without a change to this file.
+// added to the firmware shows up without a change to this file. The Signal K
+// section lists per path what came in and what went out, from
+// GET /api/v1/seatalk/sk, so it shows why a value never reaches the bus.
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import {
@@ -49,6 +51,12 @@ interface BusStatus {
   running: boolean; sk_running: boolean; bus_held_low: boolean; no_echo_pause: boolean; paused: boolean;
   rx_datagrams: number; rx_errors: number; tx_ok: number; tx_collisions: number; tx_dropped: number;
 }
+
+/** GET /api/v1/seatalk/sk (main/st_api.c): per subscribed path, every update
+ *  received counts once as used or as one of the ignore reasons. */
+interface SkIn { path: string; received: number; used: number; own: number; filtered: number; stale: number; bad: number }
+interface SkOut { path: string; published: number }
+interface SkDoc { sk_running: boolean; in: SkIn[]; out: SkOut[] }
 
 interface Setting { ns: string; key: string; p: JsonSchemaProp }
 interface TypeRow {
@@ -106,48 +114,62 @@ export function SeatalkPage() {
           )}
         </>
       )}
+      <SkCounts sk={live.sk} error={live.skError} />
     </>
   );
 }
 
-/* ---- live state: both endpoints every POLL_MS while the page is visible */
+/* ---- live state: the three endpoints every POLL_MS while the page is visible */
 
 function useLive() {
   const [dgrams, setDgrams] = useState<DgramDoc>();
   const [bus, setBus] = useState<BusStatus>();
   const [dgramError, setDgramError] = useState("");
   const [busError, setBusError] = useState("");
+  const [sk, setSk] = useState<SkDoc>();
+  const [skError, setSkError] = useState("");
   useEffect(() => {
     let alive = true;
-    let busy = false;
-    const poll = async () => {
-      if (busy || document.hidden) return;
-      busy = true;
-      // Each answer lands on its own, so a slow one never holds the other back.
-      const d = get<DgramDoc>("/seatalk/datagrams").then(
+    // One in-flight guard per endpoint: a slow answer never holds back the
+    // refresh of the others, and no endpoint gets a second request stacked on
+    // one still running.
+    const busy = new Set<string>();
+    const track = (path: string, req: () => Promise<void>) => {
+      if (busy.has(path)) return;
+      busy.add(path);
+      void req().finally(() => busy.delete(path));
+    };
+    const poll = () => {
+      if (document.hidden) return;
+      track("/seatalk/datagrams", () => get<DgramDoc>("/seatalk/datagrams").then(
         (v) => {
           if (!alive) return;
           if (v && Array.isArray(v.types)) { setDgrams(v); setDgramError(""); } else setDgramError("unexpected answer");
         },
         (e: unknown) => { if (alive) setDgramError(failText(e, "/seatalk/datagrams")); },
-      );
-      const b = get<BusStatus>("/seatalk").then(
+      ));
+      track("/seatalk", () => get<BusStatus>("/seatalk").then(
         (v) => {
           if (!alive) return;
           if (v) { setBus(v); setBusError(""); } else setBusError("unexpected answer");
         },
         (e: unknown) => { if (alive) setBusError(failText(e, "/seatalk")); },
-      );
-      await Promise.allSettled([d, b]);
-      busy = false;
+      ));
+      track("/seatalk/sk", () => get<SkDoc>("/seatalk/sk").then(
+        (v) => {
+          if (!alive) return;
+          if (v && Array.isArray(v.in) && Array.isArray(v.out)) { setSk(v); setSkError(""); } else setSkError("unexpected answer");
+        },
+        (e: unknown) => { if (alive) setSkError(failText(e, "/seatalk/sk")); },
+      ));
     };
-    void poll();
-    const t = setInterval(() => void poll(), POLL_MS);
-    const onVis = () => { if (!document.hidden) void poll(); };
+    poll();
+    const t = setInterval(poll, POLL_MS);
+    const onVis = () => { if (!document.hidden) poll(); };
     document.addEventListener("visibilitychange", onVis);
     return () => { alive = false; clearInterval(t); document.removeEventListener("visibilitychange", onVis); };
   }, []);
-  return { dgrams, bus, dgramError, busError };
+  return { dgrams, bus, dgramError, busError, sk, skError };
 }
 
 function failText(e: unknown, path: string): string {
@@ -468,5 +490,77 @@ function ToBus({ d }: { d: DgramLive | undefined }) {
         </div>
       ) : null}
     </span>
+  );
+}
+
+/* ---- Signal K counts per path */
+
+/** A counter; 0 dimmed so the reasons that matter stand out. */
+function Num({ n }: { n: number }) {
+  return n ? <>{n}</> : <span class="muted">0</span>;
+}
+
+/** From the latest /seatalk/sk answer; after a failed refresh the last good
+ *  one stays, marked as old like the other live parts. */
+function SkCounts({ sk, error }: { sk: SkDoc | undefined; error: string }) {
+  if (!sk) return error ? <Msg kind="warn" text={`Signal K counts: ${error}`} /> : null;
+  const oldTip = error ? "last known counts, not current" : undefined;
+  return (
+    <section class="card wide st-sk">
+      <h2>
+        <span>Signal K</span>
+        {error && <Badge kind="muted">stale</Badge>}
+      </h2>
+      {error && <Msg kind="warn" text={`Signal K counts: ${error} (showing the last known counts)`} />}
+      {!sk.sk_running && <p class="muted small">The Signal K adapter is not running: nothing is counted.</p>}
+      {sk.sk_running && (
+        <div class={`st-sk-tables${error ? " st-stale" : ""}`} title={oldTip}>
+          <div>
+            <h3>From Signal K, to the bus</h3>
+            <p class="muted small">
+              Updates per subscribed path since start. Only <b>used</b> ones can reach the bus; the rest were
+              ignored: <b>own</b> came from this device (loop prevention), <b>filtered</b> from another source
+              than the source filter takes, <b>stale</b> had an old or frozen timestamp, <b>bad</b> was not a
+              valid value for its path (a number, or a position object or date string for those paths) or null.
+            </p>
+            <table>
+              <thead>
+                <tr><th>Path</th><th>Received</th><th>Used</th><th>Own</th><th>Filtered</th><th>Stale</th><th>Bad</th></tr>
+              </thead>
+              <tbody>
+                {sk.in.map((r) => (
+                  <tr key={r.path}>
+                    <td class="mono">{r.path}</td>
+                    <td><Num n={r.received} /></td>
+                    <td><Num n={r.used} /></td>
+                    <td><Num n={r.own} /></td>
+                    <td><Num n={r.filtered} /></td>
+                    <td><Num n={r.stale} /></td>
+                    <td><Num n={r.bad} /></td>
+                  </tr>
+                ))}
+                {!sk.in.length && <tr><td colSpan={7} class="muted">No subscriptions.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+          <div>
+            <h3>From the bus, to Signal K</h3>
+            <p class="muted small">Values published per path since start.</p>
+            <table>
+              <thead><tr><th>Path</th><th>Published</th></tr></thead>
+              <tbody>
+                {sk.out.map((r) => (
+                  <tr key={r.path}>
+                    <td class="mono">{r.path}</td>
+                    <td><Num n={r.published} /></td>
+                  </tr>
+                ))}
+                {!sk.out.length && <tr><td colSpan={2} class="muted">No paths.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </section>
   );
 }

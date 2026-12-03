@@ -96,6 +96,24 @@ sends, a period above 0, no other sender in `auto`, and `ready`; `src` names the
 filter settings (`src_<name>`). With the bus stopped, `running` and `live`
 are false and only the static fields are given.
 
+The page's **Signal K** section shows per Signal K path how many updates came
+in and what became of them, and how many values went out, so it answers "why
+is this datagram not sent?". It comes from `GET /api/v1/seatalk/sk`:
+
+```json
+{"sk_running": true,
+ "in": [{"path": "navigation.headingMagnetic", "received": 640, "used": 0,
+         "own": 0, "filtered": 640, "stale": 0, "bad": 0}],
+ "out": [{"path": "environment.depth.belowTransducer", "published": 312}]}
+```
+
+`in` has one row per subscribed path: every update `received` counts once as
+`used` (it can reach the bus) or as ignored: `own` (it came from this device,
+loop prevention), `filtered` (another `$source` than the source filter takes),
+`stale` (an old or frozen timestamp) or `bad` (not a valid value for the path: a number, a position object or a date string, or null). `out`
+has one row per path the bridge publishes. All counts run since start; with
+the Signal K adapter off, `sk_running` is false and both lists are empty.
+
 ## Is it working?
 
 Check `http://<device>.local/api/v1/seatalk` from any browser:

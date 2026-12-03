@@ -26,9 +26,20 @@ typedef struct {
     const char *src; /* short name: config key "src_<src>"; NULL = decode-only */
 } st_sk_qpath_t;
 
+#define ST_SK_N_QPATHS 20
 const st_sk_qpath_t *st_sk_qpaths(size_t *count);
 const char *st_sk_path_of(st_quantity_t q);     /* NULL when q has no path */
 const char *st_sk_src_name_of(st_quantity_t q); /* "depth", "awa", ... or NULL */
+
+/* Every path the adapter publishes, for the per-path counters: the
+ * st_sk_qpaths() rows in table order (0..ST_SK_N_QPATHS-1; the defective-
+ * sensor paths are among them), then ST_SK_PATH_POSITION and
+ * ST_SK_PATH_DATETIME. */
+#define ST_SK_N_OUT (ST_SK_N_QPATHS + 2)
+/* Index of path (compared as a string) in that list; -1 when it is not one. */
+int st_sk_out_index(const char *path);
+/* Path of out index i; NULL when i is out of range. */
+const char *st_sk_out_path(size_t i);
 
 /* Rows with a src, numbered 0..ST_SK_N_SRC-1 in table order: the index of
  * their source filter. -1 when q has none. */
