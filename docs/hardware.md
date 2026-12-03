@@ -1,163 +1,116 @@
-# SeaTalk ESP32 Remote: hardware brief for the firmware
+# Hardware & SeaTalk 1 Bus Guide
 
-This is the hand-over from the hardware work to the firmware work. It holds everything the software needs to know about the board. It does not prescribe the software design.
+This guide is for hardware builders and anyone who wants to understand the electrical interface between a 12 V Raymarine SeaTalk 1 bus and an ESP32 / ESP32-S3 microcontroller.
 
-Written 2026-11-13 from the KiCad netlists in this workspace. The board has **not been built or tested yet**, so every behaviour below is the designed behaviour.
-
----
-
-## 0. Prompt to start the coding session
-
-> I'm writing ESP32 firmware (Arduino core or ESP-IDF, your advice) for a home-built SeaTalk 1 interface board. It must receive and transmit on the Raymarine SeaTalk 1 bus. First goal: a wireless autopilot remote that sends keystroke datagrams and shows the bus traffic. The hardware is fixed and described in `SeaTalkRemote_FIRMWARE.md`. Read it first. Pay special attention to the **inverted** RX and TX logic, the self-echo used for collision detection, the 9-bit SeaTalk character format, and the rule that GPIO33 must never stay high. Start with a bench self-test (section 7) before anything touches the real bus.
+> **Just wiring an already-built board to your boat?** See [Connecting to SeaTalk 1](connecting.md) for the 3-pin connector pinout and pre-connection checks.
 
 ---
 
-## 1. Which board
+## 1. The SeaTalk 1 electrical bus
 
-Three board variants exist. All three use **the same ESP32 pins and the same logic polarity**, so one firmware fits all of them. The netlists confirm this: U1 uses only VIN, GND, 3V3, D32, D33, TX0 and RX0 on every variant.
+SeaTalk 1 is a **single-wire, 12 V open-collector (wired-AND) bus**:
 
-| Variant | Folder | RX path | TX path |
+- **Idle state (`1` / stop bit):** The yellow `DATA` line is pulled up to **~12 V** through pull-up resistors (typically 10 kΩ per device, or similar across the bus).
+- **Active state (`0` / start bit):** Any transmitting device pulls `DATA` down toward **0 V** through an open-collector transistor.
+- **Bit timing:** 4800 baud = **208.3 µs per bit** (11 bits per character = 2.29 ms).
+- **Edge symmetry:** Falling edges on `DATA` are actively driven and sharp. **Rising edges are passive** through the bus pull-up resistors and cable capacitance, so they are slower on long runs. Standard UART mid-bit sampling handles this cleanly.
+- **Self-echo:** Because `DATA` is a single shared wire, every device hears its own transmissions on RX. SeaTalk has no bus arbiter; collision detection relies on comparing each transmitted byte with its echo.
+
+---
+
+## 2. Inverted signal logic
+
+Both reference circuits below **invert both RX and TX** between the 12 V `DATA` line and the ESP32's 3.3 V GPIOs:
+
+| SeaTalk `DATA` | Bus meaning | ESP32 RX reads | ESP32 TX must be |
 |---|---|---|---|
-| A-6N137 (being built first) | `STWirelessRemote - basic - 6n137/` | DATA → R4/R6 → Q1 BC547 → 6N137 LED; 6N137 output → GPIO32, 2K2 pull-up to 3V3 | GPIO33 → R2 1K → Q2 BC547 base (R7 10K to GND); collector on DATA |
-| A basic | `STWirelessRemote - basic/` | Same, with a PC817 and a 10K pull-up | GPIO33 → R2 270R → PC817 LED; opto output on DATA |
-| B protected | `SeaTalkESP32Remote/` | Like A, but behind diode D4 and R8 pull-up | Like A, with R7 100R and diode D3 in series |
+| **High (~12 V)** | Idle, stop bit, `1` bit | **LOW (0 V)** | **LOW (0 V)** — bus released |
+| **Low (< ~2.4 V)** | Start bit, `0` bit | **HIGH (3.3 V)** | **HIGH (3.3 V)** — pulls `DATA` low |
+
+In firmware, this corresponds to `invert = true` (`UART_SIGNAL_RXD_INV | UART_SIGNAL_TXD_INV`), which is the default in **Config → SeaTalk hardware**.
+
+*(A non-inverted 3.3 V wired-AND bus also works for bench testing by setting `invert = false`.)*
 
 ---
 
-## 2. ESP32 pin map (DevKit V1, 30-pin)
+## 3. Reference circuits
 
-| ESP32 pin | Use | Direction | Notes |
-|---|---|---|---|
-| **GPIO32** (D32) | SeaTalk RX | Input | External pull-up on the board. No internal pull is needed |
-| **GPIO33** (D33) | SeaTalk TX | Output | External 10K base pull-down (A-6N137). Drive it LOW at startup |
-| GPIO1 / GPIO3 (TX0 / RX0) | UART0: programming and log | – | Also on header J2 (1 = TX0, 2 = RX0, 3 = GND) and on the module's USB |
-| VIN | 5 V from the on-board 7805 | Power | Never 12 V |
-| 3V3 | Feeds the RX pull-up | Power | – |
+### Option A: Basic 6N137 + BC547 interface (ESP32 DevKit 30-pin)
 
-**Free pins** (not connected on the board, available on the module headers): D2, D4, D5, D12, D13, D14, D15, D18, D19, D21, D22, D23, D25, D26, D27, D34, D35, VP (GPIO36), VN (GPIO39), RX2 (GPIO16), TX2 (GPIO17), EN.
+A simple, proven interface built from through-hole parts around an ESP32 DevKit V1 (RX = GPIO 32, TX = GPIO 33):
 
-If you add buttons, LEDs or a display later:
-- GPIO34, 35, 36 and 39 are input-only and have no internal pull-ups;
-- GPIO0, 2, 5, 12 and 15 are strapping pins; avoid them for anything that is pulled at boot (GPIO12 high at boot breaks flash voltage);
-- GPIO2 is the blue on-board LED on most DevKit V1 modules.
+![Basic 6N137 + BC547 SeaTalk 1 interface schematic](images/schematic-basic-6n137.png)
 
----
+How it works:
+- **Bus pull-up (`R3` 10 kΩ):** Provides a pull-up to `+12 V` so the board can also run standalone on the bench without other SeaTalk instruments attached.
+- **Receive path (`R4` 10 kΩ, `R6` 3.3 kΩ, `Q1` BC547, `R5` 1 kΩ, `U3` 6N137, `R1` 2.2 kΩ):**
+  - When `DATA` is idle (~12 V), the `R4`/`R6` divider biases `Q1` on (switching threshold ~2.4 V on `DATA`), turning on the 6N137 LED; its open-collector output pulls GPIO 32 **LOW**.
+  - When `DATA` is pulled low, `Q1` and the 6N137 LED turn off, and `R1` (2.2 kΩ to 3.3 V) pulls GPIO 32 **HIGH**.
+  - The 6N137 switches in < 100 ns — negligible compared to a 208 µs bit.
+- **Transmit path (`R2` 1 kΩ, `R7` 10 kΩ, `Q2` BC547):**
+  - Driving GPIO 33 **HIGH** feeds ~2.6 mA into `Q2`'s base, pulling `DATA` low.
+  - When GPIO 33 is **LOW** or floating (reset/bootloader), `R7` (10 kΩ to GND) keeps `Q2` firmly off so `DATA` stays released.
+- **Power (`U2` 7805, `C1` 100 µF / 25 V, `C2` 220 µF / 10 V):** Steps 12 V down to 5 V for the ESP32 `VIN` pin. `C2` buffers Wi-Fi transmit current spikes (300+ mA).
 
-## 3. Signal logic (the important part)
+**Other basic variants** using the exact same firmware polarity and pinout:
+- **PC817 variant:** Replaces the 6N137 with a PC817 (10 kΩ pull-up on RX) and drives TX through a second PC817 (`270 Ω` LED resistor) instead of `Q2`. Switching threshold is ~2.1 V on `DATA`.
+- **Diode-protected variant:** Adds a series protection diode on RX (threshold ~2.8 V) and a series resistor (`100 Ω`) + diode on TX.
 
-The SeaTalk DATA line is a single-wire, open-collector bus with a pull-up to about 12 V. **Idle = high.** A device sends a 0 bit by pulling the line low.
+### Option B: SeaTalk S3 Remote rev B (protected ESP32-S3 SuperMini board)
 
-**Both directions are inverted on this board.**
+For permanent boat installation, the **SeaTalk S3 Remote rev B** pairs an **ESP32-S3 SuperMini** with marine power protection, a cooler switching regulator, and activity indicators (email [marcel@verpaalen.com](mailto:marcel@verpaalen.com) for board availability):
 
-| SeaTalk DATA | Bus meaning | GPIO32 (RX) reads | GPIO33 (TX) must be |
-|---|---|---|---|
-| High, ~12 V | Idle, stop bit, 1 bit | **LOW** | **LOW** (released) |
-| Low, < ~2.4 V | Start bit, 0 bit | **HIGH** | **HIGH** (pulls DATA low) |
+![SeaTalk S3 Remote rev B boards and 3D-printed enclosure](images/seatalk-s3-boards.jpg)
 
-How it works on A-6N137:
-- **RX:** DATA high → Q1 conducts → 6N137 LED on → open-collector output pulls GPIO32 low. DATA low → LED off → R1 pulls GPIO32 to 3V3.
-- **TX:** GPIO33 high → about 2.6 mA into Q2's base → Q2 pulls DATA low. GPIO33 low or floating → R7 keeps Q2 off → DATA released.
-- **Receive threshold:** Q1 switches at about 2.4 V on DATA (A-6N137), about 2.1 V (A basic) or about 2.8 V (B).
+Key hardware improvements over the basic circuit:
+- **Input protection:** `D1` (SS14 Schottky) reverse-polarity protection, `F1` (0.5 A PTC) resettable fuse, and `D2` (SMBJ16A) TVS diode for 12 V marine transient/surge suppression.
+- **Switching 5 V power:** `U2` (XL1509-5.0 buck converter + `L1` 68 µH 1.3 A inductor) replaces the linear 7805 so the board runs cool even at 14.4 V charging voltage (also has an optional footprint `U3` for a 7805 or R-78E drop-in regulator if `R13`/`R14` are removed).
+- **High-voltage transistors:** Uses MMBT5551 NPN transistors (`Q1`–`Q3`) with series protection diodes (`1N4148W`) on the bus lines.
+- **Activity & status LEDs:** Dedicated **RX (green)** and **TX (red)** bus activity LEDs switched via GPIO 11 (`led_en_pin`), plus the SuperMini's onboard RGB status LED on GPIO 48.
+- **Daisy-chain wiring:** Dual 3-pin screw terminals (`GND`, `DATA`, `+12 V` ×2) inside a compact 3D-printed enclosure with USB-C access.
 
-For a UART this means: **invert both RX and TX.** On the Arduino core, for example: `Serial1.begin(4800, config, 32, 33, true)`. The last argument inverts RX and TX together, which matches this board. In ESP-IDF, use `uart_set_line_inverse(port, UART_SIGNAL_RXD_INV | UART_SIGNAL_TXD_INV)`.
-
-### TX safety rules
-1. **GPIO33 high for longer than one character jams the whole SeaTalk bus.** Every instrument and the autopilot go deaf. Make sure no code path, crash or debugger halt can leave it high.
-2. **Set GPIO33 to output LOW as early as possible in startup.** During reset and boot, GPIO33 floats and R7 keeps the bus released. GPIO33 is not a strapping pin, so it doesn't glitch during boot.
-3. If you use the UART with TX inversion: an uninverted UART TX idles **high** until inversion is configured. Always do **both** steps in order (matching `docs/protocol.md` §3.2): initialize GPIO33 as output LOW first, then configure UART TX inversion **before** routing UART TX to the pin.
-4. Consider a watchdog that forces GPIO33 low if the line has been driven for more than about 3 ms (one 11-bit character at 4800 baud is 2.29 ms).
-
----
-
-## 4. Self-echo and collision detection
-
-The board hears itself: when GPIO33 pulls DATA low, GPIO32 sees it too. This is intended. SeaTalk has no bus arbiter, and collision detection relies on this echo.
-
-What the firmware must do:
-- **Before sending:** wait until the bus has been idle (GPIO32 LOW the whole time) for a while. Thomas Knauf's description (below) covers this; a few character times is a common choice. Make it a constant.
-- **While sending:** compare each character read back on RX with the character just sent, including the 9th bit. On a mismatch, stop sending at once, release the bus, and retry the whole datagram later after a random back-off.
-- **Received data includes your own transmissions.** If you use a UART, its RX buffer will contain the echo. Remove the echo before the datagrams go to the parser, or let the parser see them on purpose.
+| Feature | Basic ESP32 DevKit | SeaTalk S3 Remote rev B |
+|---|---|---|
+| MCU | ESP32 DevKit V1 (30-pin) | ESP32-S3 SuperMini |
+| Default RX / TX | GPIO 32 / GPIO 33 | GPIO 13 / GPIO 12 |
+| RX/TX activity LEDs | None (`-1`) | GPIO 11 enable (active HIGH) |
+| RGB status LED | None (`-1`) | GPIO 48 |
+| 5 V regulator | Linear 7805 | XL1509-5.0 buck (or R-78E / 7805 opt.) |
+| Marine protection | Basic | PTC 0.5 A fuse, SS14 polarity, SMBJ16A TVS |
 
 ---
 
-## 5. SeaTalk 1 character format
+## 4. TX safety rules
 
-- **4800 baud**, 1 start bit, **9 data bits**, 1 stop bit, LSB first: 11 bits per character, 208.3 µs per bit.
-- The 9th bit is the **command bit**. It is 1 on the first character of a datagram and 0 on the rest.
-- A datagram is: command byte (9th bit = 1), attribute byte (low nibble + 3 = total length in bytes), then the data bytes.
+Because SeaTalk is a shared wired-AND bus, **holding TX HIGH for more than one character jams the entire bus** — every Raymarine display and autopilot goes deaf.
 
-The ESP32 UART has no 9-bit mode. Ways to get the 9th bit (choose one in the software session):
-- **Parity trick:** use 8 data bits + parity, and set even or odd parity per character so the parity bit equals the wanted command bit. On receive, recover the bit from the parity error flag. This is easy on TX; check how the chosen framework reports parity errors on RX.
-- **Software serial** with mark/space parity or 9-bit support (for example the EspSoftwareSerial library), with inversion on.
-- **RMT peripheral** or timer-driven bit-banging on GPIO32/33.
+Every board and firmware build must obey these rules:
 
-The original Nauti-control firmware (github.com/nauti-control/STWirelessRemote, `SeaTalk.h`, GPL-3.0) works on this exact pin and polarity setup. It is a good reference for one working approach.
-
-### Timing margins from the hardware
-- The 6N137 is fast (< 100 ns). Q1 and Q2 (BC547) switch in a few µs. Edge delay is negligible next to a 208 µs bit.
-- Falling edges on DATA are driven (sharp). **Rising edges are passive**, through the 10K pull-up R3 and the other devices' pull-ups, so they are slower on a long bus. Sampling in the middle of the bit, as a UART does, handles this.
+1. **Hardware pull-down on TX:** Always fit a pull-down resistor (e.g., `R7` = 10 kΩ) on the TX transistor base or optocoupler input so the bus stays released while the MCU is in reset, bootloader, or unpowered.
+2. **Avoid strapping, flash, and PSRAM pins:**
+   - On **ESP32**: avoid GPIO 0, 2, 5, 12, 15 (strapping; GPIO 12 high at boot breaks flash voltage) and GPIO 34–39 for TX (input-only).
+   - On **ESP32-S3**: avoid GPIO 26–37 (SPI flash / PSRAM) and USB/strapping pins.
+3. **Startup order in firmware:** Initialize the TX GPIO as output **LOW** as the very first line of `app_main`, configure UART inversion **before** routing UART TX through the GPIO matrix, and never send a UART break condition.
+4. **Bus-held-low fail-safe:** If RX sees `DATA` stuck low for more than 10 s (e.g., no 12 V supply or a bus short), the firmware automatically pauses TX and reports `bus_held_low: true`.
 
 ---
 
-## 6. Power and current
+## 5. Power, heat, and USB notes
 
-- The ESP32 runs from a **linear 7805** fed from the boat's 12–14.8 V. All ESP32 current turns into heat in the 7805: at 14.4 V and 150 mA that is about 1.4 W, so it gets hot.
-- Less current = cooler board. Options for the firmware:
-  - run the CPU at 80 MHz instead of 240 MHz;
-  - use WiFi modem sleep, or Bluetooth LE only, if that's enough;
-  - lower the WiFi TX power if the range allows it.
-- WiFi transmit peaks (300+ mA) are buffered by C2 220 µF on VIN. Leave the brownout detector **on**. If it trips during WiFi start, that is a hardware finding worth reporting, not something to turn off.
-- The board takes 12 V from the SeaTalk cable. A firmware hang therefore keeps drawing current from the boat's instrument supply; keep a task watchdog enabled.
-
-### USB and bus power together
-On most DevKit V1 modules, USB 5 V reaches VIN through a diode.
-- **12 V on, USB connected:** fine, and the normal way to develop.
-- **USB only, no 12 V:** the ESP32 runs, but the 7805 is back-fed from its output. There is no 12 V for the RX LED or the DATA pull-up, so RX reads HIGH (= bus "low") all the time. Don't trust bus data in this state, and avoid it for long periods.
-
-Check your module before relying on this.
+- **Linear 7805 heat:** On basic 7805 boards, all ESP32 current becomes heat in the regulator — at 14.4 V and 150 mA that is ~1.4 W, so a heatsink or a buck converter (such as the XL1509-5.0 or R-78E used on the S3 Remote) is strongly recommended for enclosed installations.
+- **Brownout detector:** Keep the ESP32 brownout detector **enabled**. Wi-Fi startup draws 300+ mA peaks; if brownout trips, improve bulk capacitance (`C2` ≥ 220 µF) or power-supply wiring rather than disabling brownout detection.
+- **USB + 12 V together:** On standard DevKit V1 and ESP32-S3 SuperMini modules, USB 5 V feeds `VIN` through an isolation diode:
+  - **12 V on + USB connected:** Safe and normal for development/logging.
+  - **USB only (no 12 V):** The ESP32 runs, but `DATA` has no 12 V pull-up so RX reads **HIGH** (bus held low). Do not trust bus data in this state, and avoid back-feeding a 7805 regulator from USB for long periods.
 
 ---
 
-## 7. Bench test plan (no instruments needed)
+## 6. Bench test plan
 
-With only a current-limited 12 V supply on J1 (pin 1 +12V, pin 3 GND, pin 2 DATA open):
-1. **Idle:** R3 pulls DATA to about 12 V; GPIO32 reads **LOW**.
-2. **TX/RX loopback:** set GPIO33 HIGH briefly → DATA drops to about 0.1 V and GPIO32 reads **HIGH**. Set it LOW → both return.
-3. **Character loopback:** send datagrams through the chosen 9-bit method and check that every character, including the 9th bit, comes back identical on RX. This tests the whole TX/RX chain and the collision-detection code path without a real bus.
-4. **Forced collision:** short DATA to GND through 1K (simulates another talker) while sending, and check that the firmware aborts and retries.
-5. Only then connect it to a real SeaTalk bus, first in receive-only mode, and check that known datagrams are decoded (depth, wind, autopilot heading).
+Before connecting a newly built board to a real boat's SeaTalk bus, test it on the bench with only a **current-limited 12 V supply** on `J1` (`+12 V` and `GND`, leaving `DATA` open):
 
----
-
-## 8. Protocol reference
-
-- **Thomas Knauf, "SeaTalk Technical Reference"** (thomasknauf.de/seatalk.htm): the standard description of SeaTalk 1 datagrams, collision handling and timing.
-- For an autopilot remote, the relevant message is the **keystroke datagram `0x86`** (format `86 X1 YY yy`, where `yy` is the bitwise inverse of `YY`). Standard key codes include Auto, Standby, −1, +1, −10 and +10. Take the exact codes and the `X` value from Knauf's reference, not from memory.
-- `ST50_Multi/` in this workspace is a redrawn Raymarine ST50 schematic. It shows how Raymarine's own instruments connect to the bus, in case an electrical question comes up.
-
----
-
-## Status LEDs (ESP32-S3 SuperMini)
-
-The SuperMini has three LEDs:
-
-- **Red:** power. Not driven by the firmware.
-- **Blue, next to the USB connector:** the TP4054 charge indicator. Not driven by the firmware; it blinks about once a second when no battery is connected.
-- **RGB on GPIO 48:** the status LED, driven by the firmware. Boards differ: of two SuperMini boards on the bench, one takes the colour bytes in RGB order and the other in the usual WS2812 GRB order. If green shows as red, set `rgb_led_order` to `grb`. The SeaTalk ESP32 Remote board has none, so the pin defaults to `-1` there and nothing is driven.
-
-Colours, highest priority first:
-
-| State | RGB LED |
-|---|---|
-| Setup portal / access point up | blue, blinking |
-| No Wi-Fi (no network route) | red |
-| Wi-Fi, no Signal K connection | orange |
-| Signal K connected, SeaTalk bus held or not started | red, blinking |
-| Signal K connected, no SeaTalk bus data in the last 5 s | yellow |
-| Signal K connected, bus data flowing | green |
-
-Settings (`seatalk_hw`, SeaTalk hardware page):
-
-- `rgb_led_pin`: GPIO of the LED, `-1` = none. Restart required. Pins used for SeaTalk RX/TX or the lights enable are refused.
-- `rgb_led_bright`: brightness 0-100 %, `0` = off. Default 5 (these LEDs are very bright). Applies at once.
-- `rgb_led_order`: `rgb` (default) or `grb` for a standard WS2812. Restart required. If red and green look swapped, change it.
+1. **Idle check:** Measure `DATA` to `GND` — `R3` should pull `DATA` to **~12 V**, and the ESP32 RX pin should read **LOW (0 V)**.
+2. **TX/RX loopback:** Briefly drive the TX pin **HIGH** — `DATA` should drop to **~0.1 V** and the RX pin should read **HIGH (3.3 V)**. Drive TX **LOW** — both should immediately return to idle.
+3. **Character & 9th-bit loopback:** Run the firmware's bench self-test (see [development.md](development.md#4-bench-console--simulator)) to verify every byte (`0x00`–`0xFF`) and its 9th command bit echo back cleanly with zero errors.
+4. **Forced collision:** Pull `DATA` to `GND` through a 1 kΩ resistor while transmitting to simulate another talker, and confirm the firmware detects the echo mismatch, aborts, backs off, and retries.
+5. **Real bus (receive-only first):** Connect to a real SeaTalk 1 bus, verify existing instruments continue working normally, and confirm datagrams decode cleanly in the **SeaTalk** web UI tab before enabling transmission.

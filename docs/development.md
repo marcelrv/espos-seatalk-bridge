@@ -1,0 +1,231 @@
+# Development & Maintainer Guide
+
+This guide covers building the firmware and web UI from source, running host unit tests, enabling the bench console and boat simulator, using the HTTP status APIs, and managing signed releases.
+
+> **Reusing the SeaTalk stack in another ESP-IDF project?** See [components/espos_seatalk/README.md](../components/espos_seatalk/README.md).
+
+---
+
+## 1. Building firmware from source
+
+Requires ESP-IDF matching [`.idf-version`](../.idf-version) (`v6.1.1`, matching espOS `v0.33.0`).
+
+### Linux
+
+```sh
+git clone --recursive https://github.com/marcelrv/espos-seatalk-bridge.git
+cd espos-seatalk-bridge
+. $IDF_PATH/export.sh
+
+# Build esp32 or esp32s3 in separate build directories:
+scripts/build.sh -B build-esp32   -DSDKCONFIG=build-esp32/sdkconfig   -DIDF_TARGET=esp32   build
+scripts/build.sh -B build-esp32s3 -DSDKCONFIG=build-esp32s3/sdkconfig -DIDF_TARGET=esp32s3 build
+idf.py -B build-esp32s3 -p /dev/ttyACM0 flash monitor
+```
+
+`scripts/build.sh` forwards to espOS's build wrapper, which serializes builds machine-wide and caps parallelism (requires `flock`, `nproc`, and `ionice`).
+
+### macOS
+
+macOS lacks those tools, so call `idf.py` directly with the same arguments:
+
+```sh
+git clone --recursive https://github.com/marcelrv/espos-seatalk-bridge.git
+cd espos-seatalk-bridge
+. $IDF_PATH/export.sh
+idf.py -B build-esp32s3 -DSDKCONFIG=build-esp32s3/sdkconfig -DIDF_TARGET=esp32s3 build
+idf.py -B build-esp32s3 -p /dev/cu.usbmodem* flash monitor
+```
+
+### Windows (PowerShell)
+
+`tools\idf-env.ps1` loads ESP-IDF from `D:\Programming\esp` by default. Point it at your own ESP-IDF checkout and tools folder (usually `%USERPROFILE%\.espressif`):
+
+```powershell
+$env:ST_IDF_PATH = 'C:\esp\v6.1.1\esp-idf'
+$env:ST_IDF_TOOLS_PATH = "$env:USERPROFILE\.espressif"
+git submodule update --init
+. .\tools\idf-env.ps1
+idf.py -B build-esp32s3 -DSDKCONFIG=build-esp32s3/sdkconfig -DIDF_TARGET=esp32s3 build
+idf.py -B build-esp32s3 -p COMx flash monitor
+```
+
+### Local signing keys
+
+The first local configure generates a git-ignored development signing key `secure_boot_signing_key.pem`. Devices only accept OTA images signed with the key they were originally flashed with; official GitHub Releases are signed with a persistent CI key (`SIGNING_KEY_PEM`).
+
+---
+
+## 2. Web UI development
+
+The device's web UI is espOS's, extended with the **SeaTalk** page by the Vite/Preact project in [`ui/`](../ui/) (`ui/src/seatalk.tsx`).
+
+- The prebuilt, gzipped bundle in [`ui/dist-gz/`](../ui/dist-gz/) is committed and embedded into the firmware image, so a standard firmware build does not require Node.
+- After changing anything under `ui/` — or after manually advancing the `espos` submodule — rebuild with **Node 24** and commit `ui/dist-gz/`. CI fails if the committed bundle does not match the sources. (`track-espos.yml` rebuilds it automatically on espOS tracking PRs.)
+
+```sh
+cd ui
+npm ci
+npm run build                        # typecheck, bundle, gzip into ui/dist-gz/
+npm run lint
+ESPOS_API=http://<device> npm run dev  # live dev server proxied to a real device
+```
+
+---
+
+## 3. Host unit tests
+
+All layers above `st_phy` (`st_link`, `st_codec`, `st_sched`, `st_core`, `st_sk` logic, and status LED logic) run natively on the host PC:
+
+```sh
+# Linux / macOS
+cmake -S components/espos_seatalk/test/host -B build-host && cmake --build build-host && ctest --test-dir build-host --output-on-failure
+```
+
+```powershell
+# Windows (MSVC + Ninja)
+powershell -File tools\host-test.ps1 -Clean
+```
+
+---
+
+## 4. Bench console & simulator
+
+The USB serial bench console (`CONFIG_ST_BRIDGE_BENCH`), unauthenticated LAN telnet mirror (`CONFIG_ST_BRIDGE_TELNET`), and simulated boat (`CONFIG_ST_BRIDGE_SIM`) are **disabled by default** in release builds.
+
+To enable them locally without modifying tracked files, create a git-ignored `sdkconfig.local` in the repository root:
+
+```ini
+CONFIG_ST_BRIDGE_BENCH=y
+# CONFIG_ST_BRIDGE_TELNET=y
+# CONFIG_ST_BRIDGE_SIM=y
+```
+
+Delete `build-<target>/sdkconfig` after changing `sdkconfig.local` so ESP-IDF re-applies defaults.
+
+---
+
+## 5. HTTP API & Signal K diagnostics
+
+### `GET /api/v1/seatalk`
+
+Returns live bus health and aggregate counters:
+
+```json
+{
+  "running": true,
+  "tx_pin": 12,
+  "rx_pin": 13,
+  "invert": true,
+  "bus_held_low": false,
+  "no_echo_pause": false,
+  "paused": false,
+  "rx_datagrams": 412,
+  "rx_bytes": 1840,
+  "rx_errors": 0,
+  "tx_ok": 95,
+  "tx_collisions": 0,
+  "tx_dropped": 0,
+  "sk_published": 120,
+  "sk_received": 95,
+  "sk_own_ignored": 0,
+  "sk_filtered": 0,
+  "sk_stale": 0
+}
+```
+
+Diagnostics are also published to Signal K under `espos.<hostname>.seatalk.*` every 10 s (excluding `sk_filtered` and `sk_stale`).
+
+### `GET /api/v1/seatalk/datagrams`
+
+Powers the **SeaTalk** web UI tab, returning one entry per supported datagram type:
+
+```json
+{
+  "running": true,
+  "native_hold_ms": 10000,
+  "types": [
+    {
+      "cmd": "52",
+      "name": "sog",
+      "can_decode": true,
+      "can_encode": true,
+      "default_period_ms": 1000,
+      "src": ["sog"],
+      "live": true,
+      "mode": "auto",
+      "period_ms": 1000,
+      "stale_ms": 5000,
+      "prio": "normal",
+      "to_sk": true,
+      "ready": true,
+      "sending": true,
+      "native": false,
+      "rx_age_ms": null,
+      "rx": 0,
+      "tx": 812,
+      "retried_ok": 1,
+      "collisions": 1,
+      "dropped": 0,
+      "stale_skips": 3,
+      "native_pauses": 0
+    }
+  ]
+}
+```
+
+Key fields:
+- `native`: `true` while another bus device has sent this type within `native_hold_ms` (in `auto` mode, the bridge holds its own transmission back).
+- `rx_age_ms`: milliseconds since the last foreign datagram of this type (`null` = never seen).
+- `ready`: required input values are present and fresher than `stale_ms`.
+- `sending`: scheduler is actively transmitting when due (mode allows TX, `period_ms > 0`, not held by a native sender in `auto`, and `ready`).
+- `src`: names of the matching `src_<name>` source-filter settings.
+- When the bus is stopped, `running` and `live` are `false` and only static fields are returned.
+
+### `GET /api/v1/seatalk/sk`
+
+Powers the **Signal K** section on the **SeaTalk** web UI tab, reporting per-path inbound and outbound counts since boot:
+
+```json
+{
+  "sk_running": true,
+  "in": [
+    {
+      "path": "navigation.headingMagnetic",
+      "received": 640,
+      "used": 0,
+      "own": 0,
+      "filtered": 640,
+      "stale": 0,
+      "bad": 0
+    }
+  ],
+  "out": [
+    {
+      "path": "environment.depth.belowTransducer",
+      "published": 312
+    }
+  ]
+}
+```
+
+- `in`: one row per subscribed Signal K path. Every `received` update is counted once as `used` (eligible for the bus) or ignored as `own` (from this device, loop prevention), `filtered` (rejected by the `$source` filter), `stale` (old or frozen timestamp), or `bad` (invalid value for the path, or `null`).
+- `out`: one row per Signal K path published by the bridge.
+- When the Signal K adapter is stopped, `sk_running` is `false` and both lists are empty.
+
+---
+
+## 6. Releases & signing
+
+`release-please` watches `main`, opens a `chore: release <version>` PR, and on merge tags `vX.Y.Z` and runs espOS's reusable `release-firmware.yml` workflow to:
+1. Build and sign images (`-ota.bin`, `-merged.bin`, `-merged-{4,8,16}mb.bin`) and attach them to the GitHub Release.
+2. Mirror images to the `release-assets` branch for the espOS Web Flasher and `signalk-espos-manager`.
+3. Update the device OTA manifest (`tools/ota_manifest.py`) on the `ota-manifest` branch (`CONFIG_ST_BRIDGE_OTA_MANIFEST_URL`).
+
+To rebuild and re-sign an existing release, trigger **Actions → release-please → Run workflow** with its tag.
+
+### Repository setup for automated releases
+
+- **Settings → Actions → General:** enable *"Allow GitHub Actions to create and approve pull requests"* with read/write workflow permissions.
+- **`SIGNING_KEY_PEM` secret:** persistent RSA-3072 signing key PEM (back up offline; losing it prevents future OTA updates to deployed devices).
+- *(Optional)* `DOCKERHUB_USERNAME` variable + `DOCKERHUB_TOKEN` secret to avoid Docker Hub anonymous pull limits on GitHub runners.

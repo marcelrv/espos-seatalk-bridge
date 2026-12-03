@@ -80,7 +80,7 @@ static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static char s_filter[ST_SK_N_SRC][FILTER_MAX + 1]; /* by st_sk_src_index(); guarded by s_mux */
 /* Variation from the bus (99), written by st_task in on_rx() (forwarded
  * datagrams of other devices only: st_link drops our own echo, so a 99 we
- * send never lands here, see docs/protocol.md 7.2), read by the stream task. Guarded by s_mux. Time is
+ * send never lands here, see docs/architecture.md §6-7), read by the stream task. Guarded by s_mux. Time is
  * esp_timer ms, like s_var_ms. */
 static double s_bus_var;
 static int64_t s_bus_var_ms = ST_SK_NEVER;
