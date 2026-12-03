@@ -16,13 +16,14 @@ export interface ActivityTracker {
   prevTx: number | null;
   lastRxMs: number | null;
   lastTxMs: number | null;
+  lastSampleMs: number | null;
 }
 
 /** Matches ST_SCHED_NATIVE_HOLD_MS so slower periodic datagrams (5–10 s) stay lit. */
 export const ACTIVITY_WINDOW_MS = 10000;
 
 export function createTracker(): ActivityTracker {
-  return { prevRx: null, prevTx: null, lastRxMs: null, lastTxMs: null };
+  return { prevRx: null, prevTx: null, lastRxMs: null, lastTxMs: null, lastSampleMs: null };
 }
 
 /** Update RX/TX timestamps from a new counter sample and return whether each direction is active. */
@@ -30,7 +31,16 @@ export function updateActivity(
   t: ActivityTracker,
   bus: Pick<BusStatus, "rx_datagrams" | "tx_ok">,
   nowMs: number,
-): { rx: boolean; tx: boolean } {
+): { rx: boolean; tx: boolean; baseline: boolean } {
+  const staleGap = t.lastSampleMs === null || (nowMs - t.lastSampleMs) >= ACTIVITY_WINDOW_MS;
+  t.lastSampleMs = nowMs;
+  if (staleGap) {
+    t.prevRx = bus.rx_datagrams;
+    t.prevTx = bus.tx_ok;
+    t.lastRxMs = null;
+    t.lastTxMs = null;
+    return { rx: false, tx: false, baseline: true };
+  }
   if (t.prevRx !== null) {
     if (bus.rx_datagrams > t.prevRx) t.lastRxMs = nowMs;
     else if (bus.rx_datagrams < t.prevRx) t.lastRxMs = bus.rx_datagrams > 0 ? nowMs : null;
@@ -44,6 +54,7 @@ export function updateActivity(
   return {
     rx: t.lastRxMs !== null && (nowMs - t.lastRxMs) < ACTIVITY_WINDOW_MS,
     tx: t.lastTxMs !== null && (nowMs - t.lastTxMs) < ACTIVITY_WINDOW_MS,
+    baseline: false,
   };
 }
 

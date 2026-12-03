@@ -92,7 +92,6 @@ function pollOnce() {
   if (auth !== "ok" && auth !== "open") return;
   inFlight = true;
   const myGen = gen;
-  const firstSample = tracker.prevRx === null;
   void get<BusStatus>("/seatalk").then(
     (v) => {
       if (myGen !== gen) return;
@@ -104,7 +103,7 @@ function pollOnce() {
       const { state, label } = classifyBus(v, act.rx, act.tx);
       snapshot = { bus: v, error: "", activity: state, label };
       emit();
-      if (firstSample && followup === undefined) {
+      if (act.baseline && followup === undefined) {
         followup = setTimeout(() => {
           followup = undefined;
           pollOnce();
