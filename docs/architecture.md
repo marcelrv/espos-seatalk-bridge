@@ -105,6 +105,8 @@ Based on this, `st_sched` enforces:
 3. **Fault pause:** On `no_echo` or `bus_held_low` (> 10 s), stop retrying and pause TX until cleared.
 4. **Bus capacity budget:** With a 30 ms idle wait, theoretical max throughput is ~20 datagrams/s (~24% bus load). Default periodic rates add up to **~9.4 datagrams/s**, leaving plenty of headroom for native instruments.
 5. **Priorities:** `HIGH` (one-off commands such as future `0x86` autopilot keys), `NORMAL` (navigation/instrument data), `LOW` (slow values like water temp and log).
+6. **Text values:** Besides one numeric slot per quantity, the scheduler keeps a small text store (`ST_SCHED_TEXT_SLOTS` = 1 slot of `ST_SCHED_TEXT_MAX` = 16 bytes) for the waypoint name of `82`, with the same `stale_ms` rule. A longer text keeps its last 16 bytes, never half a UTF-8 character. The encoder reads numbers through `st_value_get_fn` and texts through `st_text_get_fn` (`st_codec_encode_ex()`).
+7. **Lead datagrams:** A datagram may name a lead (`st_codec_lead`: `82` has `85`). It is only sent while the lead's values are fresh, and after its text changes it waits until the lead has been sent once, if the lead can be sent at all. When the waypoint name changes, the `85` is pulled forward once (made due at once, restarting its period) and the `82` follows after a successful `85`; a collided `85` is retried first. If that attempt fails, the `82` waits for the `85`'s next regular send. An `85` encoded before a further name change does not release the newer name (`st_core` sends outside its lock). If the `85` is not sent at all (period `0`, mode, native sender), the `82` goes on its own.
 
 ---
 
@@ -124,6 +126,7 @@ Bridging a shared bus bidirectionally to Signal K can easily cause feedback loop
 
 SeaTalk displays should blank rather than freeze on an old number when a sensor drops out. Even without NTP or a synced wall clock, `st_sk` tracks whether incoming Signal K timestamps keep pace with the ESP32's monotonic clock:
 - Frozen, repeated, or recomputed stale timestamps stop being accepted after `stale_ms` (default 5 s; 10 min for magnetic variation) and are counted as `sk_stale`.
+- The waypoint name paths are exempt from this timestamp check; the name is held for 10 minutes from receipt instead (see [waypoint navigation](#waypoint-navigation-85-82)). The checks on a change of destination still apply to them.
 - Up to four concurrent Signal K sources are tracked per path; updates without a readable timestamp are accepted.
 - In addition, `st_sched` checks each slot's age before every transmission and stops sending once a value exceeds `stale_ms`.
 
@@ -142,3 +145,23 @@ $$\text{magnetic} = \text{true} - \text{variation}$$
 Because SeaTalk splits position (`50` lat + `51` lon) and datetime (`54` time + `56` date) across separate datagrams, `st_sk` pairs them with strict age limits so old halves are never mixed with new ones:
 - **Position (`navigation.position`):** Published when `50` or `51` arrives and the other half is ≤ 2 s old. Filtered `50`/`51` always takes priority over raw `58` (which is only published if no filtered pair was published in the last 5 s).
 - **UTC Date/Time (`navigation.datetime`):** Published when time (`54`) arrives and the current date (`56`) was received ≤ 60 s ago. Handles midnight rollovers safely — a next-day date arriving early in the afternoon/evening is held until time wraps past midnight, and late frames from the previous day are ignored.
+
+### Waypoint navigation (`85`, `82`)
+
+Sent only when `m_85` / `m_82` allow it **and** `p_85` / `p_82` are non-zero (default `0` = off). The bridge subscribes to three Signal K course families:
+
+| Family | Cross-track error, bearing (true, magnetic), distance | Name | Emitted by |
+|---|---|---|---|
+| Rhumb line | `navigation.courseRhumbline.crossTrackError`, `.nextPoint.bearingTrue`, `.nextPoint.bearingMagnetic`, `.nextPoint.distance` | `.nextPoint.ID`, `.nextPoint.name` | NMEA 0183 RMB/APB/XTE (`ID`), NMEA 2000 129283/129284/129285 (`name`) |
+| Great circle | The same under `navigation.courseGreatCircle` | `.nextPoint.name` | NMEA 0183 BWC, NMEA 2000 when the plotter calculates great circle |
+| Signal K v2 | `navigation.course.calcValues.crossTrackError`, `.bearingTrue`, `.bearingMagnetic`, `.distance` | `name` member of `navigation.course.nextPoint` | The server's course API |
+
+- **One family at a time, never a mix:** rhumb line is preferred, then great circle, then v2. A family is used unless a preferred one had an update with data in the last `stale_ms`; a `null` or empty name only clears its own field. When the family in use changes, everything the previous one left is cleared first. Held-back updates count as `filtered`. So a plotter's RMB wins over the server's own course calculation.
+- **Name as text:** a JSON string (escapes decoded, `\uXXXX` to UTF-8; control characters become spaces, `\u0000` is refused) or a whole number; trailing spaces are dropped and the last 16 bytes kept. A `nextPoint` object with invalid JSON anywhere is refused.
+- **Waypoint identity:** each name path keeps the identity of the last destination (a hash of the full name; for a v2 `nextPoint`, of its `href`, name and position). When it changes, the course numbers still held belong to the old waypoint and are cleared, so the order on the bus is `85` with the new numbers, then `82` with the new name. The first destination, a repeat, or a cleared name clears nothing.
+  - With two name paths in one family (rhumb line `ID` and `name`), a path that keeps repeating the previous destination after the other one changed is *lagging*: its name is ignored (counted as `stale`) until it catches up, or until the other path has been silent for `stale_ms`.
+  - After a change, a course number older than the update that carried the new destination is refused as `stale` for `stale_ms`, so a late distance of the old leg cannot send `85` (and the new name in `82`) early. A delayed copy of an earlier destination is ignored the same way, and so is a delayed `null` name: older than the change, it does not clear the new name.
+- **Name timing:** the server sends `navigation.course.nextPoint` only when it changes, and on reconnect with the time the course was set. The name paths are therefore **exempt from the timestamp age check** and the name is held for **10 minutes** from receipt (the `82` slot's `stale_ms`). The last name of every family is kept, so switching back to a family within those 10 minutes restores it (as a change: `82` still waits for a fresh `85`).
+- **No name without a course:** `82` is only sent while `85` has at least one fresh field, whatever the `85` mode or period (counted as a stale skip of `82`).
+- **Loop prevention and filters:** the bridge's own `85`/`82`, published on the rhumb line paths, are ignored when they come back. The paths of one family share one age state. No `$source` filter (`src_*`), as for position.
+- **Budget:** 32 Signal K subscriptions in all, of the 48 espOS allows (`ESPOS_SK_MAX_SUBS`).

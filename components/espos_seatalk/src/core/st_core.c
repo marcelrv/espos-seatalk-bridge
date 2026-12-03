@@ -484,6 +484,33 @@ esp_err_t st_core_set_value(st_quantity_t q, double value)
     return ESP_OK;
 }
 
+esp_err_t st_core_set_text(st_quantity_t q, const char *text)
+{
+    return st_core_set_text_aged(q, text, 0);
+}
+
+esp_err_t st_core_set_text_aged(st_quantity_t q, const char *text, uint32_t age_ms)
+{
+    if ((int)q <= ST_Q_NONE || (int)q >= ST_Q_COUNT) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_lock) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    bool ok = true;
+    LOCK();
+    if (!text) {
+        st_sched_clear_text(&s_sched, q);
+    } else {
+        ok = st_sched_set_text(&s_sched, q, text, now_ms() - (int64_t)age_ms);
+    }
+    UNLOCK();
+    if (s_task) {
+        xTaskNotifyGive(s_task);
+    }
+    return ok ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
 esp_err_t st_core_set_dgram_cfg(uint8_t cmd, const st_dgram_cfg_t *cfg)
 {
     LOCK();

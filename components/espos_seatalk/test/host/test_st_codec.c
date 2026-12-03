@@ -456,8 +456,19 @@ static bool all_get(st_quantity_t q, double *v, void *arg)
     case ST_Q_TIME:
     case ST_Q_DATE: *v = 1796231115.0; return true; /* 2026-12-02 17:05:15 UTC, unix seconds */
     case ST_Q_MAGNETIC_VARIATION: *v = 0.05; return true;
+    case ST_Q_CROSS_TRACK_ERROR: *v = -0.5 * 1852.0; return true;
+    case ST_Q_WAYPOINT_BEARING_MAGNETIC: *v = 1.5; return true;
+    case ST_Q_WAYPOINT_DISTANCE: *v = 5.13 * 1852.0; return true;
     default: return false;
     }
+}
+
+static bool all_text(st_quantity_t q, const char **t, void *arg)
+{
+    (void)arg;
+    if (q != ST_Q_WAYPOINT_NAME) return false;
+    *t = "WP01";
+    return true;
 }
 
 static void test_table(void)
@@ -476,7 +487,7 @@ static void test_table(void)
         if (t[i].len == 0) CHECK(!t[i].can_encode); /* a variable length is decode only */
         CHECK(t[i].name != NULL && t[i].name[0] != 0);
         CHECK(t[i].can_decode);
-        len = st_codec_encode(t[i].cmd, all_get, NULL, o);
+        len = st_codec_encode_ex(t[i].cmd, all_get, all_text, NULL, o);
         if (t[i].can_encode) {
             CHECK_EQ_INT(len, t[i].len);
             CHECK_EQ_INT(o[0], t[i].cmd);
@@ -648,7 +659,7 @@ static void test_result_shape(void)
         uint8_t o[18];
         uint8_t len;
         st_decoded_t d;
-        len = t[i].can_encode ? st_codec_encode(t[i].cmd, all_get, NULL, o) : sample_dgram(t[i].cmd, o);
+        len = t[i].can_encode ? st_codec_encode_ex(t[i].cmd, all_get, all_text, NULL, o) : sample_dgram(t[i].cmd, o);
         CHECK(len > 0);
         memset(&d, 0xFF, sizeof d);
         CHECK_EQ_INT(st_codec_decode(o, len, &d), ST_DEC_OK);
@@ -1120,7 +1131,7 @@ static void test_waypoint_nav(void)
     CHECK(info != NULL);
     if (info) {
         CHECK_EQ_INT(info->len, 9);
-        CHECK(info->can_decode && !info->can_encode);
+        CHECK(info->can_decode && info->can_encode);
         CHECK_EQ_INT(info->default_period_ms, 0);
         CHECK_EQ_INT(info->q[0], ST_Q_CROSS_TRACK_ERROR);
         CHECK_EQ_INT(info->q[1], ST_Q_WAYPOINT_BEARING_TRUE);
@@ -1319,7 +1330,6 @@ static void test_waypoint_nav(void)
     CHECK_EQ_INT(dec(b, 10, &d), ST_DEC_BAD_LENGTH);
     CHECK_EQ_INT(dec(b, 1, &d), ST_DEC_BAD_LENGTH);
     CHECK_EQ_INT(dec(b, 3, &d), ST_DEC_BAD_LENGTH);
-    CHECK_EQ_INT(st_codec_encode(0x85, all_get, NULL, b), 0);
 }
 
 /* ---- 7d. waypoint name (82) ---------------------------------------------- */
@@ -1371,7 +1381,7 @@ static void test_waypoint_name(void)
     CHECK(info != NULL);
     if (info) {
         CHECK_EQ_INT(info->len, 8);
-        CHECK(info->can_decode && !info->can_encode);
+        CHECK(info->can_decode && info->can_encode);
         CHECK_EQ_INT(info->default_period_ms, 0);
         CHECK_EQ_INT(info->q[0], ST_Q_WAYPOINT_NAME);
         CHECK_EQ_INT(info->q[1], ST_Q_NONE);
@@ -1475,7 +1485,7 @@ static void test_waypoint_name(void)
     CHECK_EQ_INT(dec(b, 9, &d), ST_DEC_BAD_LENGTH);
     CHECK_EQ_INT(dec(b, 1, &d), ST_DEC_BAD_LENGTH);
     CHECK_EQ_INT(dec(b, 6, &d), ST_DEC_BAD_LENGTH);
-    CHECK_EQ_INT(st_codec_encode(0x82, all_get, NULL, b), 0);
+    CHECK_EQ_INT(st_codec_encode(0x82, all_get, NULL, b), 0); /* no text source: never sent */
 
     /* the text is always terminated, with nothing after it */
     mk82("0001", b);
@@ -2373,6 +2383,348 @@ static void test_roundtrip_sweep(void)
     }
 }
 
+/* ---- 9. sending waypoint navigation (85) and name (82) ------------------ */
+
+static uint8_t enc85(const vals_t *s, uint8_t *o)
+{
+    memset(o, 0xAA, 18);
+    return st_codec_encode(0x85, get_fn, (void *)s, o);
+}
+
+static void expect85(const vals_t *s, const uint8_t *lit, int line)
+{
+    uint8_t o[18];
+    uint8_t n = enc85(s, o);
+    bool tail_ok = true;
+    for (int i = 9; i < 18; i++) tail_ok = tail_ok && o[i] == 0xAA;
+    if (n != 9 || memcmp(o, lit, 9) != 0 || !tail_ok) {
+        printf("%s:%d: 85 bytes differ (len %u):", __FILE__, line, n);
+        for (int i = 0; i < 9; i++) printf(" %02X", o[i]);
+        printf("\n");
+        g_failures++;
+    }
+}
+
+static void test_send_waypoint_nav(void)
+{
+    vals_t s;
+    uint8_t o[18];
+    st_decoded_t d;
+    const st_value_t *v;
+
+    /* Knauf: 2.61 nm cross-track is X6 XX = 56 10. Right of the track
+     * (Signal K positive): steer left, Y & 4 clear. F = 1 | 8 (>= 0.3 nm). */
+    memset(&s, 0, sizeof s);
+    set(&s, ST_Q_CROSS_TRACK_ERROR, 2.61 * NM);
+    {
+        static const uint8_t lit[] = {0x85, 0x56, 0x10, 0x00, 0x00, 0x00, 0x09, 0x00, 0xF6};
+        expect85(&s, lit, __LINE__);
+        CHECK_EQ_INT(dec(lit, 9, &d), ST_DEC_OK);
+        CHECK_EQ_INT(d.n, 1);
+        CHECK_EQ_INT(d.flags, 0);
+        v = find_q(&d, ST_Q_CROSS_TRACK_ERROR);
+        CHECK(v && v->value > 0.0);
+        if (v) CHECK_NEAR(v->value, 2.61 * NM, 1e-6);
+    }
+    /* Left of the track (negative): steer right, Y & 4. Both sides round-trip. */
+    set(&s, ST_Q_CROSS_TRACK_ERROR, -2.61 * NM);
+    {
+        static const uint8_t lit[] = {0x85, 0x56, 0x10, 0x00, 0x00, 0x00, 0x49, 0x00, 0xB6};
+        expect85(&s, lit, __LINE__);
+        CHECK_EQ_INT(dec(lit, 9, &d), ST_DEC_OK);
+        v = find_q(&d, ST_Q_CROSS_TRACK_ERROR);
+        CHECK(v && v->value < 0.0);
+        if (v) CHECK_NEAR(v->value, -2.61 * NM, 1e-6);
+    }
+    /* F & 8 from 0.3 nm on, either side; below 0.005 nm no sign (no -0). */
+    set(&s, ST_Q_CROSS_TRACK_ERROR, 0.29 * NM);
+    CHECK_EQ_INT(enc85(&s, o), 9);
+    CHECK_EQ_INT(o[6], 0x01);
+    set(&s, ST_Q_CROSS_TRACK_ERROR, -0.30 * NM);
+    CHECK_EQ_INT(enc85(&s, o), 9);
+    CHECK_EQ_INT(o[6], 0x49);
+    set(&s, ST_Q_CROSS_TRACK_ERROR, -0.004 * NM);
+    CHECK_EQ_INT(enc85(&s, o), 9);
+    CHECK_EQ_INT(o[1], 0x06);
+    CHECK_EQ_INT(o[2], 0x00);
+    CHECK_EQ_INT(o[6], 0x01);
+    CHECK_EQ_INT(dec(o, 9, &d), ST_DEC_OK);
+    CHECK(d.n == 1 && d.v[0].value == 0.0 && !signbit(d.v[0].value));
+    /* beyond 40.95 nm: clamped, the side kept */
+    set(&s, ST_Q_CROSS_TRACK_ERROR, -100.0 * NM);
+    CHECK_EQ_INT(enc85(&s, o), 9);
+    CHECK_EQ_INT(o[1], 0xF6);
+    CHECK_EQ_INT(o[2], 0xFF);
+    CHECK_EQ_INT(o[6], 0x49);
+
+    /* Distance, Knauf: 5.13 nm and 51.3 nm are both ZZZ = 0x201, Y & 1 for
+     * the 1/100 scale; the same bytes as the decoder's vectors. */
+    memset(&s, 0, sizeof s);
+    set(&s, ST_Q_WAYPOINT_DISTANCE, 5.13 * NM);
+    {
+        static const uint8_t lit[] = {0x85, 0x06, 0x00, 0x00, 0x10, 0x20, 0x14, 0x00, 0xEB};
+        expect85(&s, lit, __LINE__);
+    }
+    set(&s, ST_Q_WAYPOINT_DISTANCE, 51.3 * NM);
+    {
+        static const uint8_t lit[] = {0x85, 0x06, 0x00, 0x00, 0x10, 0x20, 0x04, 0x00, 0xFB};
+        expect85(&s, lit, __LINE__);
+    }
+    /* scale edges, Knauf: 1/100 below 10 nm, 1/10 from 10 nm up to 409.5 nm,
+     * beyond that or negative left out */
+    set(&s, ST_Q_WAYPOINT_DISTANCE, 9.99 * NM);
+    CHECK_EQ_INT(enc85(&s, o), 9);
+    CHECK_EQ_INT(o[6], 0x14);
+    CHECK_EQ_INT(((unsigned)o[5] << 4) | (o[4] >> 4), 999);
+    set(&s, ST_Q_WAYPOINT_DISTANCE, 10.0 * NM);
+    CHECK_EQ_INT(enc85(&s, o), 9);
+    CHECK_EQ_INT(o[6], 0x04);
+    CHECK_EQ_INT(((unsigned)o[5] << 4) | (o[4] >> 4), 100);
+    set(&s, ST_Q_WAYPOINT_DISTANCE, 10.04 * NM);
+    CHECK_EQ_INT(enc85(&s, o), 9);
+    CHECK_EQ_INT(o[6], 0x04);
+    CHECK_EQ_INT(((unsigned)o[5] << 4) | (o[4] >> 4), 100);
+    set(&s, ST_Q_WAYPOINT_DISTANCE, 40.95 * NM);
+    CHECK_EQ_INT(enc85(&s, o), 9);
+    CHECK_EQ_INT(o[6], 0x04);
+    CHECK_EQ_INT(((unsigned)o[5] << 4) | (o[4] >> 4), 410);
+    set(&s, ST_Q_WAYPOINT_DISTANCE, 409.5 * NM);
+    CHECK_EQ_INT(enc85(&s, o), 9);
+    CHECK_EQ_INT(((unsigned)o[5] << 4) | (o[4] >> 4), 4095);
+    set(&s, ST_Q_WAYPOINT_DISTANCE, 409.6 * NM);
+    CHECK_EQ_INT(enc85(&s, o), 0); /* the only field, and it does not fit */
+    /* the range is checked before rounding */
+    set(&s, ST_Q_WAYPOINT_DISTANCE, 9.996 * NM);
+    CHECK_EQ_INT(enc85(&s, o), 9);
+    CHECK_EQ_INT(o[6], 0x14); /* 1/100 nm as 10.00, not 1/10 */
+    CHECK_EQ_INT(((unsigned)o[5] << 4) | (o[4] >> 4), 1000);
+    set(&s, ST_Q_WAYPOINT_DISTANCE, 409.54 * NM);
+    CHECK_EQ_INT(enc85(&s, o), 0); /* not sent as 409.5 */
+    set(&s, ST_Q_WAYPOINT_DISTANCE, 409.54 * NM);
+    set(&s, ST_Q_CROSS_TRACK_ERROR, 0.1 * NM);
+    CHECK_EQ_INT(enc85(&s, o), 9);
+    CHECK_EQ_INT(o[6] & 0x0F, 0x01); /* F & 4 clear */
+    s.has[ST_Q_CROSS_TRACK_ERROR] = false;
+    set(&s, ST_Q_WAYPOINT_DISTANCE, -1.0);
+    CHECK_EQ_INT(enc85(&s, o), 0);
+    set(&s, ST_Q_WAYPOINT_DISTANCE, 0.0);
+    CHECK_EQ_INT(enc85(&s, o), 9);
+    CHECK_EQ_INT(o[6], 0x14);
+
+    /* Bearing 246.5 degrees: quadrant 2, 133 half degrees = 0x85 -> VU = 52,
+     * W = 8. Magnetic wins over true; true alone sets U & 8. */
+    memset(&s, 0, sizeof s);
+    set(&s, ST_Q_WAYPOINT_BEARING_TRUE, 10.0 * DEG);
+    set(&s, ST_Q_WAYPOINT_BEARING_MAGNETIC, 246.5 * DEG);
+    {
+        static const uint8_t lit[] = {0x85, 0x06, 0x00, 0x52, 0x08, 0x00, 0x02, 0x00, 0xFD};
+        expect85(&s, lit, __LINE__);
+        CHECK_EQ_INT(dec(lit, 9, &d), ST_DEC_OK);
+        CHECK(find_q(&d, ST_Q_WAYPOINT_BEARING_MAGNETIC) != NULL && find_q(&d, ST_Q_WAYPOINT_BEARING_TRUE) == NULL);
+    }
+    memset(&s, 0, sizeof s);
+    set(&s, ST_Q_WAYPOINT_BEARING_TRUE, 246.5 * DEG);
+    set(&s, ST_Q_WAYPOINT_BEARING_MAGNETIC, NAN); /* not finite: missing */
+    {
+        static const uint8_t lit[] = {0x85, 0x06, 0x00, 0x5A, 0x08, 0x00, 0x02, 0x00, 0xFD};
+        expect85(&s, lit, __LINE__);
+        CHECK_EQ_INT(dec(lit, 9, &d), ST_DEC_OK);
+        v = find_q(&d, ST_Q_WAYPOINT_BEARING_TRUE);
+        CHECK(v != NULL);
+        if (v) CHECK_NEAR(v->value, 246.5 * DEG, 1e-9);
+    }
+    /* 359.9 degrees rounds to 0, -10 degrees is 350 */
+    set(&s, ST_Q_WAYPOINT_BEARING_TRUE, 359.9 * DEG);
+    CHECK_EQ_INT(enc85(&s, o), 9);
+    CHECK_EQ_INT(o[3], 0x08);
+    CHECK_EQ_INT(o[4], 0x00);
+    set(&s, ST_Q_WAYPOINT_BEARING_TRUE, -10.0 * DEG);
+    CHECK_EQ_INT(enc85(&s, o), 9);
+    CHECK_EQ_INT(dec(o, 9, &d), ST_DEC_OK);
+    v = find_q(&d, ST_Q_WAYPOINT_BEARING_TRUE);
+    CHECK(v != NULL);
+    if (v) CHECK_NEAR(v->value, 350.0 * DEG, 1e-9);
+
+    /* All three: F = 7 (| 8), and each missing one clears its bit only. */
+    memset(&s, 0, sizeof s);
+    set(&s, ST_Q_CROSS_TRACK_ERROR, -0.12 * NM);
+    set(&s, ST_Q_WAYPOINT_BEARING_MAGNETIC, 90.0 * DEG);
+    set(&s, ST_Q_WAYPOINT_DISTANCE, 1.5 * NM);
+    {
+        /* XTE 12 = 0x00C: X6 = C6, XX = 00; bearing 90: U = 1, 0 half degrees;
+         * distance 150 = 0x096: ZW = 60, ZZ = 09; Y = 4 | 1, F = 7 */
+        static const uint8_t lit[] = {0x85, 0xC6, 0x00, 0x01, 0x60, 0x09, 0x57, 0x00, 0xA8};
+        expect85(&s, lit, __LINE__);
+        CHECK_EQ_INT(dec(lit, 9, &d), ST_DEC_OK);
+        CHECK_EQ_INT(d.n, 3);
+    }
+    s.has[ST_Q_WAYPOINT_BEARING_MAGNETIC] = false;
+    CHECK_EQ_INT(enc85(&s, o), 9);
+    CHECK_EQ_INT(o[6], 0x55);
+    CHECK_EQ_INT(o[3], 0x00);
+    CHECK_EQ_INT(o[8], 0xAA);
+    CHECK_EQ_INT(dec(o, 9, &d), ST_DEC_OK);
+    CHECK(d.n == 2 && find_q(&d, ST_Q_WAYPOINT_BEARING_MAGNETIC) == NULL && find_q(&d, ST_Q_WAYPOINT_BEARING_TRUE) == NULL);
+    s.has[ST_Q_WAYPOINT_DISTANCE] = false;
+    CHECK_EQ_INT(enc85(&s, o), 9);
+    CHECK_EQ_INT(o[6], 0x41);
+    s.has[ST_Q_CROSS_TRACK_ERROR] = false;
+    CHECK_EQ_INT(enc85(&s, o), 0); /* nothing to send */
+    set(&s, ST_Q_CROSS_TRACK_ERROR, INFINITY);
+    CHECK_EQ_INT(enc85(&s, o), 0);
+
+    /* Round trips: every field within half a step, the complement valid. */
+    {
+        int k, bad = 0;
+        for (k = 0; k <= 2000; k++) {
+            const double xte = (-40.9 + 81.8 * k / 2000.0) * NM;
+            const double brg = 2.0 * ST_PI * k / 2000.0;
+            const double dist = 409.0 * NM * k / 2000.0;
+            const double step = dist / NM < 10.0 ? 0.01 : 0.1;
+            const st_value_t *a, *b, *c;
+            memset(&s, 0, sizeof s);
+            set(&s, ST_Q_CROSS_TRACK_ERROR, xte);
+            set(&s, ST_Q_WAYPOINT_BEARING_TRUE, brg);
+            set(&s, ST_Q_WAYPOINT_DISTANCE, dist);
+            if (enc85(&s, o) != 9 || dec(o, 9, &d) != ST_DEC_OK || d.flags != 0) { bad++; continue; }
+            a = find_q(&d, ST_Q_CROSS_TRACK_ERROR);
+            b = find_q(&d, ST_Q_WAYPOINT_BEARING_TRUE);
+            c = find_q(&d, ST_Q_WAYPOINT_DISTANCE);
+            if (!a || !b || !c || fabs(a->value - xte) > 0.005 * NM + 1e-6 || angdiff(b->value, brg) > 0.25 * DEG + 1e-9 ||
+                fabs(c->value - dist) > step / 2 * NM + 1e-6 || (fabs(xte) >= 0.005 * NM && (a->value < 0) != (xte < 0))) {
+                if (bad < 3) printf("  85 round trip k=%d\n", k);
+                bad++;
+            }
+        }
+        CHECK_EQ_INT(bad, 0);
+    }
+}
+
+static const char *g_text;
+
+static bool text_fn(st_quantity_t q, const char **t, void *arg)
+{
+    (void)arg;
+    if (q != ST_Q_WAYPOINT_NAME || !g_text) return false;
+    *t = g_text;
+    return true;
+}
+
+static uint8_t enc82(const char *name, uint8_t *o)
+{
+    vals_t s;
+    memset(&s, 0, sizeof s);
+    g_text = name;
+    memset(o, 0xAA, 18);
+    return st_codec_encode_ex(0x82, get_fn, text_fn, &s, o);
+}
+
+static void check_name4(const char *in, const char *want, int line)
+{
+    char out[5];
+    const bool ok = st_codec_name4(in, out);
+    if (want ? (!ok || strcmp(out, want) != 0) : (ok || out[0] != '\0')) {
+        printf("%s:%d: name4(\"%s\") = %s \"%s\", wanted \"%s\"\n", __FILE__, line, in ? in : "(null)", ok ? "ok" : "no",
+               out, want ? want : "(none)");
+        g_failures++;
+    }
+}
+
+static void test_send_waypoint_name(void)
+{
+    uint8_t o[18];
+    st_decoded_t d;
+
+    /* The man overboard vector, sent with attribute 0: 82 05 ... with the
+     * same payload as 82 A5 40 BF 92 6D 24 DB. "999" is padded to "0999". */
+    {
+        static const uint8_t mob5[] = {0x82, 0x05, 0x40, 0xBF, 0x92, 0x6D, 0x24, 0xDB};
+        CHECK_EQ_INT(enc82("999", o), 8);
+        CHECK_EQ_MEM(o, mob5, 8);
+        CHECK_EQ_INT(o[8], 0xAA);
+        CHECK_EQ_INT(enc82("0999", o), 8);
+        CHECK_EQ_MEM(o, mob5, 8);
+    }
+    /* "WP01" and its lower case */
+    {
+        static const uint8_t wp01[] = {0x82, 0x05, 0x27, 0xD8, 0x08, 0xF7, 0x04, 0xFB};
+        CHECK_EQ_INT(enc82("WP01", o), 8);
+        CHECK_EQ_MEM(o, wp01, 8);
+        CHECK_EQ_INT(enc82("wp01", o), 8);
+        CHECK_EQ_MEM(o, wp01, 8);
+    }
+    /* Text mapping */
+    check_name4("WP01", "WP01", __LINE__);
+    check_name4("Route 1 - WP 12", "P_12", __LINE__); /* the last four; space and '-' substituted */
+    check_name4("  ab ", "00AB", __LINE__);           /* trimmed, upper case, padded */
+    check_name4("Ankerpl\xC3\xA4tz", "L_TZ", __LINE__); /* a UTF-8 character is one substitute */
+    check_name4("x{y}", "X_Y_", __LINE__);
+    check_name4("a`b", "0A`B", __LINE__);
+    check_name4("\xA4Z", "000Z", __LINE__); /* a stray continuation byte is nothing */
+    check_name4("@[\\]^_", "\\]^_", __LINE__);
+    check_name4("0", "0000", __LINE__);
+    check_name4("", NULL, __LINE__);
+    check_name4("   ", NULL, __LINE__);
+    check_name4(NULL, NULL, __LINE__);
+    CHECK(!st_codec_name4("x", NULL));
+
+    /* encode -> decode: what the decoder gives back */
+    {
+        static const struct {
+            const char *in, *back;
+        } rt[] = {{"WP10", "WP10"}, {"999", "999"}, {"7", "7"}, {"wp 3", "WP_3"}, {"ROUTE5", "UTE5"}, {"oops", "OOPS"},
+                  {"??", "??"}, {"0000", "0"}};
+        for (size_t i = 0; i < ARRAY_LEN(rt); i++) {
+            CHECK_EQ_INT(enc82(rt[i].in, o), 8);
+            CHECK_EQ_INT(dec(o, 8, &d), ST_DEC_OK);
+            CHECK(d.flags == 0 && d.n == 1 && d.v[0].kind == ST_V_TEXT);
+            if (strcmp(d.v[0].text, rt[i].back) != 0) {
+                printf("  82 round trip \"%s\" -> \"%s\", wanted \"%s\"\n", rt[i].in, d.v[0].text, rt[i].back);
+                g_failures++;
+            }
+        }
+    }
+    /* every encodable character in every position */
+    {
+        int bad = 0;
+        for (unsigned c = 0x30; c <= 0x6F; c++) {
+            for (unsigned p = 0; p < 4; p++) {
+                char in[5] = "WXYZ";
+                in[p] = (char)c;
+                if (enc82(in, o) != 8 || dec(o, 8, &d) != ST_DEC_OK || d.n != 1) { bad++; continue; }
+                {
+                    char want4[5], want[5];
+                    for (int k = 0; k < 4; k++) want4[k] = (in[k] >= 'a' && in[k] <= 'z') ? (char)(in[k] - 32) : in[k];
+                    want4[4] = '\0';
+                    expect_name(want4, want);
+                    if (strcmp(d.v[0].text, want) != 0) bad++;
+                }
+            }
+        }
+        CHECK_EQ_INT(bad, 0);
+    }
+    /* no text, no text source, or an empty name: nothing sent */
+    CHECK_EQ_INT(enc82(NULL, o), 0);
+    CHECK_EQ_INT(enc82("", o), 0);
+    CHECK_EQ_INT(enc82(" ", o), 0);
+    {
+        vals_t s;
+        memset(&s, 0, sizeof s);
+        CHECK_EQ_INT(st_codec_encode(0x82, get_fn, &s, o), 0);
+        CHECK_EQ_INT(st_codec_encode_ex(0x82, get_fn, NULL, &s, o), 0);
+    }
+    /* ordering: 82 follows 85, nothing else has a lead */
+    {
+        uint8_t lead = 0, n = 0, i;
+        const st_dgram_info_t *t = st_codec_table(&n);
+        CHECK(st_codec_lead(0x82, &lead) && lead == 0x85);
+        CHECK(st_codec_lead(0x82, NULL));
+        for (i = 0; i < n; i++) {
+            if (t[i].cmd != 0x82) CHECK(!st_codec_lead(t[i].cmd, &lead));
+        }
+    }
+}
+
 int main(void)
 {
     RUN(test_static_boat_vectors);
@@ -2393,5 +2745,7 @@ int main(void)
     RUN(test_gps_fix);
     RUN(test_send_gps);
     RUN(test_roundtrip_sweep);
+    RUN(test_send_waypoint_nav);
+    RUN(test_send_waypoint_name);
     return test_report();
 }

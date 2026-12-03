@@ -31,9 +31,9 @@ Complete reference of SeaTalk 1 datagrams supported by `espos-seatalk-bridge`, t
 | **`56`** | `56 M1 DD YY` | UTC date (`2000 + YY`) | `navigation.datetime` *(paired with `54`)* | ↔ | 0 (opt-in) | – |
 | **`57`** | `57 S0 DD` | GPS satellite count (`S`); raw `DD` not published | `navigation.gnss.satellites` | → SK | – | – |
 | **`58`** | `58 Z5 LA XX YY LO QQ RR` | Raw (unfiltered) latitude + longitude | `navigation.position` *(fallback to `50`/`51`)* | → SK | – | – |
-| **`82`** | `82 05 XX xx YY yy ZZ zz` | Waypoint name (four 6-bit chars + complements) | `navigation.courseRhumbline.nextPoint.ID` | → SK | – | – |
+| **`82`** | `82 05 XX xx YY yy ZZ zz` | Waypoint name (four 6-bit chars + complements) | `navigation.courseRhumbline.nextPoint.ID` | ↔ | 0 (opt-in) | – |
 | **`84`** | `84 U6 VW XY 0Z 0M RR SS TT` | Autopilot status (heading, target, rudder, mode) | `navigation.headingMagnetic`, `steering.autopilot.target.headingMagnetic`, `steering.rudderAngle`, `steering.autopilot.state` | → SK | – | – |
-| **`85`** | `85 X6 XX VU ZW ZZ YF 00 yf` | Navigation to waypoint (XTE, bearing, distance) | `navigation.courseRhumbline.crossTrackError`, `.nextPoint.bearingTrue` / `.bearingMagnetic`, `.nextPoint.distance` | → SK | – | – |
+| **`85`** | `85 X6 XX VU ZW ZZ YF 00 yf` | Navigation to waypoint (XTE, bearing, distance) | `navigation.courseRhumbline.crossTrackError`, `.nextPoint.bearingTrue` / `.bearingMagnetic`, `.nextPoint.distance` | ↔ | 0 (opt-in) | – |
 | **`89`** | `89 U2 VW XY 2Z` | Compass heading (magnetic) | `navigation.headingMagnetic` | ↔ | 1000 ms | ✓ |
 | **`95`** | `95 U6 VW XY 0Z 00 RR 00 0T` | Autopilot status while adjusting a setting (replaces `84`) | Same as `84` | → SK | – | – |
 | **`99`** | `99 00 XX` | Compass magnetic variation (signed °, + = West) | `navigation.magneticVariation` *(east positive)* | ↔ | 0 (opt-in) | – |
@@ -60,9 +60,17 @@ Base angle is `(U & 3) * 90 + (VW & 0x3F) * 2 + corr` degrees. Per Knauf rev. 3.
 - Receiving `84` or `95` does **not** pause the bridge's `89`/`9C` transmission (`auto` detects native senders per datagram type, and displays such as the ST50 read heading from `89`; whether `84` should pause `9C` remains an open question pending a real autopilot bus capture).
 
 ### Waypoint name (`82`) and navigation (`85`)
-- Decode-only (Knauf rev. 3.23; not yet verified against a live bus capture).
-- **`82`:** Verifies all three complement bytes (`xx = 0xFF − XX`, etc.) and strips leading `0` characters while keeping at least one character and preserving trailing zeros (so `WP10` stays `WP10`, `0999` becomes `999`).
-- **`85`:** Verifies the `yf = 0xFF − YF` check byte. Cross-track error, bearing (true or magnetic per `U & 8`), and distance are published only when their validity bits in `F` are set. Uses the standard Signal K specification paths (`nextPoint.bearingTrue` / `nextPoint.bearingMagnetic`).
+- Implemented from Knauf rev. 3.23 and Signal K's parser (not yet verified against a live bus capture).
+- **`82` decode:** Verifies all three complement bytes (`xx = 0xFF − XX`, etc.); only the low nibble of byte 1 is the length (the man overboard waypoint is `82 A5 ...`). Strips leading `0` characters while keeping at least one character and preserving trailing zeros (so `WP10` stays `WP10`, `0999` becomes `999`).
+- **`85` decode:** Verifies the `yf = 0xFF − YF` check byte. Cross-track error, bearing (true or magnetic per `U & 8`), and distance are published only when their validity bits in `F` are set. Uses the standard Signal K specification paths (`nextPoint.bearingTrue` / `nextPoint.bearingMagnetic`). Positive cross-track error = right of the track (steer left).
+- **Opt-in for transmit** (`p_85 = 0`, `p_82 = 0` by default). Signal K inputs come from one course family at a time (rhumb line, great circle, or the v2 course API); see [waypoint navigation](architecture.md#waypoint-navigation-85-82).
+- **`85` encode:** Each field (cross-track error, bearing, distance) is sent only while its own value is fresh; a missing or stale field clears its `F` bit. With no fresh field, nothing is sent.
+  - Cross-track error in 1/100 nm, clamped to 40.95 nm (the side is kept); `Y & 4` (steer right) when the Signal K value is negative (left of the track). `F & 8` is set at 0.3 nm or more. Example: +2.61 nm is `85 56 10 00 00 00 09 00 F6`, −2.61 nm `85 56 10 00 00 00 49 00 B6`.
+  - Bearing: magnetic when available, else true (`U & 8`), rounded to half degrees.
+  - Distance: 1/100 nm (`Y & 1`) below 10 nm, else 1/10 nm up to 409.5 nm, as Knauf describes; beyond that it is left out. The limits are checked before rounding (9.996 nm is sent as 10.00 in 1/100 nm).
+- **`82` encode:** The **last** four characters of the name, as `A1`/`A2` carry them. Spaces at either end are dropped, `a`–`z` become upper case, any other character outside `0x30..0x6F` (space, `-`, `.`, non-ASCII) becomes `_`, and shorter names are padded with leading `0` (`Route 1 - WP 12` → `P_12`, `wp01` → `WP01`, `999` → `0999`). An empty name is not sent.
+- **Order:** On a waypoint change the `85` goes before the `82` (Knauf), and `82` is only sent while `85` has at least one fresh field, so a waypoint name never appears on the bus without a course. If the `85` cannot be sent (period `0`, mode, or a native sender holds it) but has fresh values, the `82` goes on its own.
+- **Safety:** An autopilot in track mode steers on the cross-track error of `85`; a wrong sign steers the boat **away** from the track. The sign follows Signal K (negative = left of the track) and Knauf, but is **not verified against a real autopilot**. With the autopilot in standby, check it on both sides of the track (an ST display or the autopilot shows the side) before relying on Track mode.
 
 ### GPS position (`50`, `51`, `58`), time/date (`54`, `56`), and fix (`57`, `A5`)
 - Implemented from Knauf rev. 3.23 (not yet verified against a live bus capture).

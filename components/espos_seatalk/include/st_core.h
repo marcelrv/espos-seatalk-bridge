@@ -72,6 +72,14 @@ esp_err_t st_core_add_rx(st_rx_cb_t cb, void *arg);
 /* Value for the bus direction, timestamped now. NaN clears it. */
 esp_err_t st_core_set_value(st_quantity_t q, double value);
 
+/* Text for the bus direction (the waypoint name), timestamped now. NULL
+ * clears it. See st_sched_set_text(); ESP_ERR_NO_MEM when no text slot is
+ * free for q. */
+esp_err_t st_core_set_text(st_quantity_t q, const char *text);
+/* The same, for a text received age_ms ago: it goes stale that much sooner
+ * (restoring a name kept while its course family was not in use). */
+esp_err_t st_core_set_text_aged(st_quantity_t q, const char *text, uint32_t age_ms);
+
 esp_err_t st_core_set_dgram_cfg(uint8_t cmd, const st_dgram_cfg_t *cfg);
 esp_err_t st_core_get_dgram_cfg(uint8_t cmd, st_dgram_cfg_t *cfg);
 /* Copy of one slot (config, state, per-type stats). */

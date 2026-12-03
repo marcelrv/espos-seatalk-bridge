@@ -72,11 +72,11 @@ Every supported datagram type has its own `mode`:
 | **`both`** | Always | Always | Both directions without the 10 s native-device hold (echo and `$source` loop prevention still protect against loops). |
 | **`off`** | Never | Never | Ignore this datagram type completely. |
 
-*Decode-only datagrams (such as autopilot status `84`/`95` or waypoint info `82`/`85`) only offer `off`, `to_sk`, and `auto`.*
+*Decode-only datagrams (such as autopilot status `84`/`95`) only offer `off`, `to_sk`, and `auto`.*
 
 #### Other useful settings
 
-- **Send period (`p_XX`):** How often (in ms) to transmit a datagram onto the bus. Set `0` to disable sending. GPS position (`50`/`51`), time/date (`54`/`56`), and magnetic variation (`99`) default to `0` (opt-in) so the bridge does not add unexpected traffic to your bus.
+- **Send period (`p_XX`):** How often (in ms) to transmit a datagram onto the bus. Set `0` to disable sending. GPS position (`50`/`51`), time/date (`54`/`56`), magnetic variation (`99`), and waypoint navigation (`85`/`82`) default to `0` (opt-in) so the bridge does not add unexpected traffic to your bus. **Before relying on Track mode**, enable `p_85` with the autopilot in **STANDBY** and check on a SeaTalk display (or the autopilot's own display) that the cross-track side is right on both sides of the track: the cross-track error sign is not yet verified against a real autopilot. See the [`85` safety note](datagrams.md#waypoint-name-82-and-navigation-85).
 - **Source filter (`src_*`):** Optional Signal K `$source` filter (for example, to pick a specific NMEA 2000 wind sensor when multiple sensors publish to the same path). Leave empty to accept any source except the bridge itself.
 - **Value timeout (`stale_ms`):** Default `5000 ms`. If a Signal K value stops updating, the bridge stops sending it so your SeaTalk display blanks instead of showing a frozen number.
 - **Magnetic from true (`mag_fallback`):** Enabled by default. If magnetic heading or COG is missing, the bridge calculates it from true heading/COG minus `navigation.magneticVariation`.

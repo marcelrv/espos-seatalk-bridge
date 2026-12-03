@@ -40,10 +40,10 @@ static const st_dgram_info_t k_table[] = {
     {0x56, 4, "gps_date", true, true, {ST_Q_DATE, ST_Q_NONE}, 0},
     {0x57, 3, "gps_info", true, false, {ST_Q_SATELLITES, ST_Q_HDOP_RAW}, 0},
     {0x58, 8, "position_raw", true, false, {ST_Q_LATITUDE_RAW, ST_Q_LONGITUDE_RAW}, 0},
-    {0x82, 8, "waypoint_name", true, false, {ST_Q_WAYPOINT_NAME, ST_Q_NONE}, 0},
+    {0x82, 8, "waypoint_name", true, true, {ST_Q_WAYPOINT_NAME, ST_Q_NONE}, 0},
     {0x84, 9, "autopilot_status", true, false,
      {ST_Q_HEADING_MAGNETIC, ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC, ST_Q_RUDDER_ANGLE, ST_Q_AUTOPILOT_STATE}, 0},
-    {0x85, 9, "waypoint_nav", true, false,
+    {0x85, 9, "waypoint_nav", true, true,
      {ST_Q_CROSS_TRACK_ERROR, ST_Q_WAYPOINT_BEARING_TRUE, ST_Q_WAYPOINT_BEARING_MAGNETIC, ST_Q_WAYPOINT_DISTANCE}, 0},
     {0x89, 5, "compass", true, true, {ST_Q_HEADING_MAGNETIC, ST_Q_NONE}, 1000}, /* ST50 reads heading from 89 (measured) */
     {0x95, 9, "autopilot_setting", true, false,
@@ -603,6 +603,108 @@ static void civil_from_days(long long z, long long *y, unsigned *m, unsigned *d)
     *y = yoe + era * 400 + (*m <= 2 ? 1 : 0);
 }
 
+bool st_codec_name4(const char *text, char out[5])
+{
+    const unsigned char *p, *end;
+    char last[4];
+    size_t n = 0, keep, i;
+    if (out) out[0] = '\0';
+    if (!text || !out) return false;
+    p = (const unsigned char *)text;
+    end = p + strlen(text);
+    while (p < end && *p == ' ') p++;
+    while (end > p && end[-1] == ' ') end--;
+    for (; p < end; p++) {
+        unsigned c = *p;
+        if (c >= 0x80 && c < 0xC0) continue; /* UTF-8 continuation: part of the character before */
+        if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+        if (c < 0x30 || c > 0x6F) c = (unsigned char)ST_CODEC_NAME_SUBST;
+        last[n % 4] = (char)c;
+        n++;
+    }
+    if (n == 0) return false;
+    keep = n < 4 ? n : 4;
+    for (i = 0; i < 4 - keep; i++) out[i] = '0';
+    for (i = 0; i < keep; i++) out[4 - keep + i] = last[(n - keep + i) % 4];
+    out[4] = '\0';
+    return true;
+}
+
+bool st_codec_lead(uint8_t cmd, uint8_t *lead)
+{
+    if (cmd != 0x82) return false;
+    if (lead) *lead = 0x85;
+    return true;
+}
+
+/* 85: inverse of decode_waypoint_nav, each field only when its value is there
+ * (see st_codec.h). Not verified against a bus capture or an autopilot. */
+static bool enc_waypoint_nav(st_value_get_fn get, void *arg, uint8_t *out)
+{
+    double xte = 0.0, brg = 0.0, dist = 0.0;
+    unsigned x = 0, h = 0, u = 0, d = 0, y = 0, f = 0;
+
+    if (get(ST_Q_CROSS_TRACK_ERROR, &xte, arg) && isfinite(xte)) {
+        x = clampu(fabs(xte) / ST_NM_M * 100.0, 0xFFF);
+        if (xte < 0.0 && x > 0) y |= 4; /* left of the track: steer right */
+        f |= 1;
+        if (x >= 30) f |= 8;            /* 0.3 nm or more */
+    }
+    if (get(ST_Q_WAYPOINT_BEARING_MAGNETIC, &brg, arg) && isfinite(brg)) {
+        f |= 2;
+    } else if (get(ST_Q_WAYPOINT_BEARING_TRUE, &brg, arg) && isfinite(brg)) {
+        f |= 2;
+        u = 8;
+    }
+    if (f & 2) {
+        h = (unsigned)(rnd(deg_norm(brg) * 2.0) % 720); /* half degrees */
+        u |= h / 180;
+        h %= 180;
+    }
+    if (get(ST_Q_WAYPOINT_DISTANCE, &dist, arg) && isfinite(dist) && dist >= 0.0) {
+        /* Knauf: 1/100 nm (Y & 1) below 10 nm, else 1/10 nm. The range is checked
+         * on the value itself, not the rounded one: 9.996 nm goes in 1/100 nm as
+         * 10.00, 409.54 nm is left out. 1e-9 absorbs the m <-> nm conversion. */
+        const double nm = dist / ST_NM_M;
+        if (nm < 10.0 - 1e-9) {
+            d = clampu(nm * 100.0, 0xFFF);
+            y |= 1;
+            f |= 4;
+        } else if (nm <= 409.5 + 1e-9) {
+            d = clampu(nm * 10.0, 0xFFF);
+            f |= 4;
+        }
+    }
+    if (!(f & 7)) return false;
+    out[1] = (uint8_t)(((x & 0xF) << 4) | 0x06);
+    out[2] = (uint8_t)(x >> 4);
+    out[3] = (uint8_t)(((h & 0xF) << 4) | u);
+    out[4] = (uint8_t)(((d & 0xF) << 4) | (h >> 4));
+    out[5] = (uint8_t)(d >> 4);
+    out[6] = (uint8_t)((y << 4) | f);
+    out[7] = 0x00;
+    out[8] = (uint8_t)(0xFF - out[6]);
+    return true;
+}
+
+/* 82: inverse of decode_waypoint_name, byte 1 = 05. */
+static bool enc_waypoint_name(st_text_get_fn get_text, void *arg, uint8_t *out)
+{
+    const char *t = NULL;
+    char c[5];
+    unsigned v[4], i;
+    if (!get_text || !get_text(ST_Q_WAYPOINT_NAME, &t, arg) || !st_codec_name4(t, c)) return false;
+    for (i = 0; i < 4; i++) v[i] = (unsigned)(unsigned char)c[i] - 0x30;
+    out[1] = 0x05;
+    out[2] = (uint8_t)(v[0] | ((v[1] & 3) << 6));
+    out[4] = (uint8_t)((v[1] >> 2) | ((v[2] & 0xF) << 4));
+    out[6] = (uint8_t)((v[2] >> 4) | (v[3] << 2));
+    out[3] = (uint8_t)(0xFF - out[2]);
+    out[5] = (uint8_t)(0xFF - out[4]);
+    out[7] = (uint8_t)(0xFF - out[6]);
+    return true;
+}
+
 /* A missing or non-finite (NaN, inf) required value keeps the slot silent:
  * a display must go blank rather than show 0 (spec 5.2 rule 7). */
 #define NEED(q, var)                                                 \
@@ -611,6 +713,11 @@ static void civil_from_days(long long z, long long *y, unsigned *m, unsigned *d)
     } while (0)
 
 uint8_t st_codec_encode(uint8_t cmd, st_value_get_fn get, void *arg, uint8_t *out)
+{
+    return st_codec_encode_ex(cmd, get, NULL, arg, out);
+}
+
+uint8_t st_codec_encode_ex(uint8_t cmd, st_value_get_fn get, st_text_get_fn get_text, void *arg, uint8_t *out)
 {
     const st_dgram_info_t *info = st_codec_info(cmd);
     double a = 0.0, b2 = 0.0;
@@ -795,6 +902,12 @@ uint8_t st_codec_encode(uint8_t cmd, st_value_get_fn get, void *arg, uint8_t *ou
         out[2] = (uint8_t)(int8_t)(-(int)r);
         break;
     }
+    case 0x85:
+        if (!enc_waypoint_nav(get, arg, out)) return 0;
+        break;
+    case 0x82:
+        if (!enc_waypoint_name(get_text, arg, out)) return 0;
+        break;
     default:
         return 0;
     }

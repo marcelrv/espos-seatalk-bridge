@@ -63,20 +63,44 @@ typedef enum {
     ST_SK_ROLE_VARIATION,  /* navigation.magneticVariation: feeds MAGNETIC_VARIATION (99) and the magnetic fallback */
     ST_SK_ROLE_POSITION,   /* navigation.position: feeds LATITUDE and LONGITUDE (50, 51) together */
     ST_SK_ROLE_DATETIME,   /* navigation.datetime: feeds TIME and DATE (54, 56) together, unix seconds */
+    ST_SK_ROLE_COURSE,     /* a number of the course to the next waypoint (85), from one course family */
+    ST_SK_ROLE_WP_NAME,    /* ...nextPoint.ID / .name: a string (or whole number) feeds WAYPOINT_NAME (82) */
+    ST_SK_ROLE_WP_POINT,   /* navigation.course.nextPoint: the "name" member of the object feeds WAYPOINT_NAME */
 } st_sk_role_t;
+
+/* Where the course to the next waypoint comes from. One family is used at a
+ * time (st_sk_course_pick): never cross-track error of one with the distance
+ * of another. Lower number = preferred. */
+typedef enum {
+    ST_SK_COURSE_NONE = 0,     /* not a course path */
+    ST_SK_COURSE_RHUMBLINE,    /* navigation.courseRhumbline.* (NMEA 0183 RMB/APB/XTE, NMEA 2000) */
+    ST_SK_COURSE_GREAT_CIRCLE, /* navigation.courseGreatCircle.* (NMEA 0183 BWC, NMEA 2000) */
+    ST_SK_COURSE_CALC,         /* navigation.course.calcValues.* and .nextPoint (Signal K server v2 course API) */
+} st_sk_course_t;
+#define ST_SK_N_COURSE 3
 
 /* One Signal K subscription. q is the quantity the update feeds (for the
  * true paths the magnetic quantity they can stand in for; ST_Q_NONE for the
- * variation; for position and date and time the first quantity of the pair). */
+ * variation; for position and date and time the first quantity of the pair).
+ * course is the course family of a course path, else ST_SK_COURSE_NONE. */
 typedef struct {
     const char *path;
     st_quantity_t q;
     st_sk_role_t role;
     uint16_t period_ms;
+    uint8_t course; /* st_sk_course_t */
 } st_sk_sub_t;
 
-#define ST_SK_N_SUBS 16
+#define ST_SK_N_SUBS 32
 const st_sk_sub_t *st_sk_subs(size_t *count);
+
+/* Age state (st_sk_age_t) per subscription, except that the paths of one
+ * course family share one: they come from the same sources with the same
+ * timestamps, and a state of their own each would cost some 3 KB of RAM.
+ * The course rows come last in the table. Returns 0..ST_SK_N_AGE-1. */
+#define ST_SK_N_COURSE_SUBS 16
+#define ST_SK_N_AGE (ST_SK_N_SUBS - ST_SK_N_COURSE_SUBS + ST_SK_N_COURSE)
+size_t st_sk_age_index(const st_sk_sub_t *sub);
 
 /* Own-source rule: source == hostname or starts with hostname + ".".
  * A NULL source is foreign (false). */
@@ -108,8 +132,169 @@ bool st_sk_parse_position(const char *value_json, double *lat, double *lon);
  * characters or one with escapes. Not handled here: null (see above). */
 bool st_sk_parse_datetime(const char *value_json, double *unix_s);
 
+/* A waypoint name: a JSON string (escapes decoded, \uXXXX to UTF-8; a
+ * surrogate pair is one 4-byte character, an unpaired surrogate U+FFFD; a
+ * control character, as \t, \n or \u0009, becomes a space, \u0000 is refused) or a
+ * whole number >= 0 written as digits (an ID such as 12). Trailing spaces
+ * are dropped first; a longer text then keeps its last size - 1 bytes, never
+ * half a UTF-8 character at the start (82 sends the last four characters).
+ * False for anything else, including a raw control character, a bad escape
+ * or trailing garbage; buf is then "" (whenever size > 0).
+ * Not handled here: null (check st_sk_parse_value() first). */
+bool st_sk_parse_text(const char *value_json, char *buf, size_t size);
+
+/* The same, and *id (may be NULL) = the waypoint's identity: a hash of the
+ * FULL decoded text (not only the bytes kept, trailing spaces included),
+ * never 0; 0 for an empty text (or only spaces) or a failure. Two names that
+ * share their last bytes still differ. */
+bool st_sk_parse_text_id(const char *value_json, char *buf, size_t size, uint32_t *id);
+
+/* navigation.course.nextPoint ({"type":..,"position":{..},"name":"WP1",..})
+ * -> the name, as st_sk_parse_text(). True with buf "" when the object has no
+ * name or a null one; false (buf "" whenever size > 0) when it is not valid
+ * JSON (also in members that are ignored), not an object, the name is not
+ * text, or it appears twice. Nesting deeper than 8 objects or arrays is
+ * refused. Not handled here: null. */
+bool st_sk_parse_point_name(const char *value_json, char *buf, size_t size);
+
+/* The same, and *id (may be NULL) = the destination's identity, from what
+ * the object has of: "href" (a link to the waypoint resource, when a JSON
+ * string), the name (its full text) and the position ("position":
+ * {"latitude":..,"longitude":..}; -0 is 0). Only a name: the name's identity (st_sk_parse_text_id).
+ * None of them: 0 (unknown). So the same name at another position, or two
+ * unnamed destinations, differ; a repeat of one point does not. The display
+ * name (buf) is the name alone. False also when the position cannot be read
+ * for lack of memory (no identity is guessed). */
+bool st_sk_parse_point_id(const char *value_json, char *buf, size_t size, uint32_t *id);
+
+#define ST_SK_WP_NAME_MAX 16 /* bytes of a name kept (ST_SCHED_TEXT_MAX) */
+/* How long a waypoint name is kept for 82 after it was received (the 82
+ * slot's stale_ms): Signal K server v2 sends navigation.course.nextPoint only
+ * when it changes. */
+#define ST_SK_WP_NAME_MAX_AGE_MS (10 * 60 * 1000)
+
+/* Waypoint state of the course families: the identity per name path (for
+ * st_sk_wp_classify), the last name per family (st_sk_wp_name_put / _get) and
+ * the last change of destination per family (st_sk_wp_course_fresh). Kept for
+ * every family, also while another one is in use. Zeroed = empty. */
+typedef struct {
+    uint32_t id[ST_SK_N_SUBS];     /* last identity per name path (st_sk_subs() index), 0 = none */
+    uint32_t id_gen[ST_SK_N_SUBS]; /* the family's transition when id[] was set */
+    uint32_t gen[ST_SK_N_COURSE];  /* transition count per family */
+    int64_t cur_ms[ST_SK_N_COURSE];   /* local time a path of the current transition last reported */
+    bool trans[ST_SK_N_COURSE];       /* a change of destination was seen (trans_ts, trans_ms set) */
+    int64_t trans_ts[ST_SK_N_COURSE]; /* its update's timestamp (Unix ms), ST_SK_NEVER = none readable */
+    int64_t trans_ms[ST_SK_N_COURSE]; /* local time it arrived */
+    char name[ST_SK_N_COURSE][ST_SK_WP_NAME_MAX + 1]; /* last name per family, "" = none */
+    int64_t name_ms[ST_SK_N_COURSE];                  /* local time it was received */
+} st_sk_wp_t;
+
+typedef enum {
+    ST_SK_WP_CURRENT = 0, /* the destination in use (or no identity): use the name */
+    ST_SK_WP_NEW,         /* another destination: clear the numbers held, then use the name */
+    ST_SK_WP_STALE,       /* a path lagging behind a newer change: ignore it (neither name store) */
+} st_sk_wp_class_t;
+
+/* A waypoint identity id arrived on name path i (st_sk_subs() index; from
+ * st_sk_parse_text_id / _point_id), in an update with this timestamp (may be
+ * NULL), at local time now_ms.
+ *
+ * NEW when it replaces a different destination: the course numbers still
+ * held belong to the old waypoint and must be cleared, so 85 and 82 wait for
+ * fresh ones (85 with the new numbers, then 82 with the new name); the
+ * change is remembered for st_sk_wp_course_fresh. id 0 (no name, no
+ * position) is CURRENT and not remembered: a cleared name does not forget
+ * the waypoint. It is STALE (and the name is kept) when the path lags behind
+ * a newer transition (below), or when its timestamp is older than the
+ * family's last change (the test of st_sk_wp_course_fresh): a delayed null
+ * of the previous leg. CURRENT for a path that is not a name path.
+ *
+ * A family can have several name paths (courseRhumbline nextPoint.ID and
+ * .name; in principle a text path next to a nextPoint object), and they may
+ * hash one waypoint differently (a name versus an unnamed point's position),
+ * so one shared identity would flip-flop between paths that agree. Instead
+ * each path keeps its own, and the family counts its transitions (gen: one
+ * per NEW). An id that is not this path's last one is:
+ *  - CURRENT when no destination of the family is known yet (the first);
+ *  - CURRENT when another name path of the family reported the same id in
+ *    the current transition (id_gen == gen): that path saw the change first
+ *    and cleared, or both agree from the start. A peer's id from an earlier
+ *    transition does not count: after X=A,Y=A, X->B (clear), X->A, Y's
+ *    stale A must not hide that B's numbers are held, so X->A clears again;
+ *  - NEW otherwise (a new transition starts; this path's id belongs to it).
+ * A repeat of this path's last id is never NEW. It is:
+ *  - CURRENT when the path is in the current transition, or a peer reported
+ *    the same id in it (the path joins it: after A->B->A on X, Y's A is the
+ *    current destination again);
+ *  - STALE when a newer transition exists that the path has not joined and a
+ *    path of that transition reported within hold_ms: after X=A,Y=A, X->B, a
+ *    repeat of A on Y is the previous waypoint, and its name must not
+ *    overwrite B's;
+ *  - NEW when that transition's paths have been silent for longer than
+ *    hold_ms: the lagging path is all that is left, and it names another
+ *    destination than the one the numbers were cleared for.
+ * A NEW whose timestamp is older than the family's last change (the test of
+ * st_sk_wp_course_fresh: within hold_ms of it, both timestamps readable) is
+ * STALE instead: a late copy of an earlier destination (A, B, then a delayed
+ * A) changes nothing. A real return to A has a newer (or the same) one.
+ * So: X=A,Y=B is new; a peer catching up to B gives no second clear; steady
+ * paths never clear; paths that hash one waypoint differently cost at most
+ * one cautious extra clear per transition (each one looks like the first to
+ * report it), and the one that reported last is used while it keeps
+ * reporting. */
+st_sk_wp_class_t st_sk_wp_classify(st_sk_wp_t *w, size_t i, uint32_t id, const char *timestamp, int64_t now_ms,
+                                   uint32_t hold_ms);
+
+/* May a course number of family f (85) with this update timestamp (may be
+ * NULL) be used? No when it is older than the update that carried the
+ * family's last change of destination (st_sk_wp_classify NEW): it belongs to
+ * the previous leg, and would let 85 (and so 82 with the new name) go out
+ * before any number of the new one. A number with the same timestamp as the
+ * change is of the new leg. Yes when either timestamp is missing or not
+ * readable, and once hold_ms have passed since the change arrived (the two
+ * may come from sources with different clocks; from then on the age check
+ * judges old data). */
+bool st_sk_wp_course_fresh(const st_sk_wp_t *w, st_sk_course_t f, const char *timestamp, int64_t now_ms,
+                           uint32_t hold_ms);
+
+/* The last name received for family f (any name path of it, used or not):
+ * text NULL or "" clears it. A longer text keeps its last
+ * ST_SK_WP_NAME_MAX bytes. */
+void st_sk_wp_name_put(st_sk_wp_t *w, st_sk_course_t f, const char *text, int64_t now_ms);
+
+/* Family f's name while it is no older than ST_SK_WP_NAME_MAX_AGE_MS
+ * (exactly that age still counts), with *age_ms (may be NULL) its age; NULL
+ * when there is none, it is older, or now_ms is before it. For restoring the
+ * name when a family is used again: Signal K server v2 sends nextPoint only
+ * when it changes. */
+const char *st_sk_wp_name_get(const st_sk_wp_t *w, st_sk_course_t f, int64_t now_ms, int64_t *age_ms);
+
+/* Which course family is used (see st_sk_course_t). A zeroed state is empty.
+ * An update with data (has_data) of family f is used unless a preferred
+ * family had an update with data (used or not) within hold_ms; every such
+ * update counts as seen. One without data (null, an empty name) is used only
+ * when f is the family in use (it clears its field there); it never counts as
+ * seen and never switches. *switched (may
+ * be NULL) is true when f is used and is not the family used before: the
+ * caller then clears what the previous family left (no mixing). */
+typedef struct {
+    bool seen[ST_SK_N_COURSE];
+    int64_t seen_ms[ST_SK_N_COURSE];
+    uint8_t active; /* st_sk_course_t, NONE = none yet */
+} st_sk_course_sel_t;
+bool st_sk_course_pick(st_sk_course_sel_t *c, st_sk_course_t f, bool has_data, int64_t now_ms, uint32_t hold_ms,
+                       bool *switched);
+
 #define ST_SK_NEVER INT64_MIN
 #define ST_SK_VARIATION_MAX_AGE_MS (10 * 60 * 1000)
+
+/* Does an update of this role go through the timestamp age check
+ * (st_sk_age_fresh)? Not the waypoint name paths: the value a server sends
+ * on (re)connect carries the time the course was set, which can be hours ago,
+ * and would be refused until the course changes. They are held from when
+ * they arrive instead (ST_SK_WP_NAME_MAX_AGE_MS); own source and course family
+ * still apply. Every other role: yes. */
+bool st_sk_age_checked(st_sk_role_t role);
 
 /* Timestamp of a Signal K update (ISO 8601 date and time with Z or an offset)
  * as Unix ms. False for NULL or anything else. */

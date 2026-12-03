@@ -146,13 +146,46 @@ st_dec_status_t st_codec_decode(const uint8_t *b, uint8_t len, st_decoded_t *out
  * (fresh) value. The scheduler decides freshness; the codec only asks. */
 typedef bool (*st_value_get_fn)(st_quantity_t q, double *value, void *arg);
 
+/* Text source for the encoder (only ST_Q_WAYPOINT_NAME so far): false when
+ * the quantity has no (fresh) text, else *text points at a NUL-terminated
+ * UTF-8 string that stays valid during the st_codec_encode_ex() call. */
+typedef bool (*st_text_get_fn)(st_quantity_t q, const char **text, void *arg);
+
 /* Encode datagram 'cmd' into out (>= 18 bytes). Returns the length, or 0
  * when cmd can't be encoded or a required value is missing or not finite
- * (the slot then stays silent; never 0 on the display). Optional inputs: 9C rudder (0 when missing). 25 needs both
+ * (the slot then stays silent; never 0 on the display). Optional inputs: 9C rudder (0 when missing), each field
+ * of 85 (see st_codec_encode_ex). 25 needs both
  * total and trip. Out-of-range values are clamped to what the field holds, except latitude and longitude
  * (50, 51: beyond 90 / 180 degrees), time (54: a negative unix time, or one past 1e11 s) and date (56: the same,
  * or a year outside 2000..2255), which are refused. */
 uint8_t st_codec_encode(uint8_t cmd, st_value_get_fn get, void *arg, uint8_t *out);
+
+/* The same, with a text source as well (get_text may be NULL: then 82 is
+ * never encoded). arg goes to both. st_codec_encode() is this with NULL.
+ *  85: each of cross-track error, bearing and distance is optional; one that
+ *      is missing or not finite clears its F bit and is sent as 0. Nothing is
+ *      sent when all three are missing. The bearing is the magnetic one when
+ *      it is there, else the true one (U & 8). Cross-track error beyond
+ *      40.95 nm is clamped (the sign stays); a distance is sent in 1/100 nm
+ *      (Y & 1) below 10 nm (Knauf), in 1/10 nm from 10 nm up to 409.5 nm, and
+ *      left out beyond that or when negative.
+ *  82: the text through st_codec_name4(). */
+uint8_t st_codec_encode_ex(uint8_t cmd, st_value_get_fn get, st_text_get_fn get_text, void *arg, uint8_t *out);
+
+/* Waypoint name -> the four characters of 82 (0x30..0x6F), NUL-terminated.
+ * Leading and trailing spaces are dropped; a to z become A to Z; any other
+ * character outside 0x30..0x6F becomes ST_CODEC_NAME_SUBST (a UTF-8 sequence
+ * counts as one character, a stray continuation byte as none). Then the last
+ * four characters are kept (as A2 does) and a shorter name is padded with
+ * leading '0's, which the decoder strips again ("999" -> "0999").
+ * False (out = "") for NULL or a name with no characters. */
+#define ST_CODEC_NAME_SUBST '_'
+bool st_codec_name4(const char *text, char out[5]);
+
+/* Ordering between datagrams: after the text that cmd carries changes, the
+ * datagram *lead must be sent first (82 after 85 on a waypoint change, per
+ * Knauf). False when cmd has no such rule. */
+bool st_codec_lead(uint8_t cmd, uint8_t *lead);
 
 /* Most datagram types st_codec_table() may hold; every one gets a scheduler
  * slot. Checked when st_codec.c is compiled. */

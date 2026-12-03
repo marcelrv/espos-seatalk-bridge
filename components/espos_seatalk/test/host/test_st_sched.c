@@ -531,6 +531,473 @@ static void test_has_value(void)
     }
 }
 
+/* ---- text values and the 85 -> 82 order -------------------------------- */
+
+static void test_text_store(void)
+{
+    st_sched_t s;
+    st_dgram_cfg_t c = {ST_MODE_AUTO, 0, 1000000000u};
+    st_sched_init(&s, 0);
+    /* 82 needs 85's data too (see test_waypoint_order): keep it fresh here */
+    CHECK(st_sched_set_cfg(&s, 0x85, &c, 0));
+    st_sched_set_value(&s, ST_Q_WAYPOINT_DISTANCE, 2000.0, 0);
+    CHECK(!st_sched_has_value(&s, 0x82, 0));
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "WP1", 1000));
+    CHECK(st_sched_has_value(&s, 0x82, 1000));
+    CHECK(st_sched_has_value(&s, 0x82, 1000 + ST_SCHED_DEFAULT_STALE_MS));
+    CHECK(!st_sched_has_value(&s, 0x82, 1001 + ST_SCHED_DEFAULT_STALE_MS)); /* stale like a number */
+    CHECK(s.txt[0].changed);
+    /* the same text again: still the one change, not a new one */
+    s.txt[0].changed = false;
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "WP1", 2000));
+    CHECK(!s.txt[0].changed);
+    CHECK(st_sched_has_value(&s, 0x82, 2000 + ST_SCHED_DEFAULT_STALE_MS));
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "WP2", 2000));
+    CHECK(s.txt[0].changed);
+    /* the slot is taken: another quantity gets none; bad input is refused */
+    CHECK(!st_sched_set_text(&s, ST_Q_DEPTH_BELOW_TRANSDUCER, "x", 2000));
+    CHECK(!st_sched_set_text(&s, ST_Q_NONE, "x", 2000));
+    CHECK(!st_sched_set_text(&s, ST_Q_COUNT, "x", 2000));
+    CHECK(!st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, NULL, 2000));
+    CHECK(strcmp(s.txt[0].text, "WP2") == 0);
+    /* a long text keeps its end, never half a UTF-8 character */
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "0123456789abcdefWXYZ", 3000));
+    CHECK(strcmp(s.txt[0].text, "456789abcdefWXYZ") == 0);
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "0123\xC3\xA4" "56789abcdefWXYZ", 3000)); /* 21 bytes */
+    CHECK(strcmp(s.txt[0].text, "56789abcdefWXYZ") == 0); /* the cut fell inside the character */
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "012\xC3\xA4" "56789abcdefXYZ", 3000)); /* 19 bytes */
+    CHECK(strcmp(s.txt[0].text, "\xC3\xA4" "56789abcdefXYZ") == 0); /* it did not */
+    /* clearing: nothing to send, the slot keeps its quantity; the next text is a change */
+    st_sched_clear_text(&s, ST_Q_WAYPOINT_NAME);
+    CHECK(!st_sched_has_value(&s, 0x82, 3000));
+    CHECK(!s.txt[0].changed);
+    CHECK(!st_sched_set_text(&s, ST_Q_DEPTH_BELOW_TRANSDUCER, "x", 3000));
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "56789abcdefWXYZ", 4000));
+    CHECK(s.txt[0].changed);
+    st_sched_clear_text(&s, ST_Q_NONE);  /* ignored */
+    st_sched_clear_text(&s, ST_Q_COUNT); /* ignored */
+    CHECK(st_sched_has_value(&s, 0x82, 4000));
+}
+
+static void set_course(st_sched_t *s, int64_t t)
+{
+    st_sched_set_value(s, ST_Q_CROSS_TRACK_ERROR, -100.0, t);
+    st_sched_set_value(s, ST_Q_WAYPOINT_BEARING_MAGNETIC, 1.0, t);
+    st_sched_set_value(s, ST_Q_WAYPOINT_DISTANCE, 2000.0, t);
+}
+
+/* Run [t0, t1) in 1 ms steps, logging; course: refresh 85's values every ms. */
+static void sim_wp(st_sched_t *s, int64_t t0, int64_t t1, bool course)
+{
+    g_log.n = 0;
+    for (int64_t t = t0; t < t1; t++) {
+        if (course) set_course(s, t);
+        for (int guard = 0; guard < 4; guard++) {
+            uint8_t buf[24], cmd = 0;
+            if (st_sched_next(s, t, buf, &cmd, NULL) == 0) break;
+            if (g_log.n < MAX_LOG) {
+                g_log.t[g_log.n] = t;
+                g_log.cmd[g_log.n] = cmd;
+                g_log.n++;
+            }
+            st_sched_done(s, cmd, ST_TX_OK, t);
+        }
+    }
+}
+
+static int first_in_log(uint8_t cmd)
+{
+    for (int i = 0; i < g_log.n; i++) {
+        if (g_log.cmd[i] == cmd) return i;
+    }
+    return -1;
+}
+
+static void test_waypoint_order(void)
+{
+    st_sched_t s;
+    st_dgram_cfg_t c = {ST_MODE_TO_BUS, 1000, 60000};
+    int i82, i85;
+
+    st_sched_init(&s, 0);
+    isolate(&s, 0x82);
+    CHECK(st_sched_set_cfg(&s, 0x82, &c, 0));
+    c.period_ms = 5000; /* 85 slower than 82: without the rule 82 would go first */
+    c.stale_ms = 5000;
+    CHECK(st_sched_set_cfg(&s, 0x85, &c, 0));
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "WP1", 0));
+
+    /* A new name: the first 82 comes right after an 85. */
+    sim_wp(&s, 0, 12000, true);
+    i82 = first_in_log(0x82);
+    i85 = first_in_log(0x85);
+    CHECK(i82 > 0 && i85 >= 0 && i85 < i82);
+    if (i82 > 0) {
+        CHECK_EQ_INT(g_log.cmd[i82 - 1], 0x85);
+        CHECK(g_log.t[i82] - g_log.t[i82 - 1] <= 1);
+    }
+    CHECK(!s.txt[0].changed);
+    CHECK(log_count(0x82, 0, 12000) >= 10); /* then at its own period */
+
+    /* The same name again: no 85 pulled forward. */
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "WP1", 12000));
+    sim_wp(&s, 12000, 24000, true);
+    CHECK(log_count(0x85, 12000, 24000) <= 3);
+    CHECK(log_count(0x82, 12000, 24000) >= 11);
+
+    /* A waypoint change: 85, then 82. */
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "WP2", 24000));
+    sim_wp(&s, 24000, 30000, true);
+    i82 = first_in_log(0x82);
+    CHECK(i82 > 0);
+    if (i82 > 0) CHECK_EQ_INT(g_log.cmd[i82 - 1], 0x85);
+    CHECK(!s.txt[0].changed);
+
+    /* 85 has nothing fresh: no 82 either (a name alone is not sent), counted as a skip. */
+    st_sched_clear_value(&s, ST_Q_CROSS_TRACK_ERROR);
+    st_sched_clear_value(&s, ST_Q_WAYPOINT_BEARING_MAGNETIC);
+    st_sched_clear_value(&s, ST_Q_WAYPOINT_DISTANCE);
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "WP3", 30000));
+    CHECK(!st_sched_has_value(&s, 0x82, 30000));
+    {
+        const uint32_t skips = st_sched_slot(&s, 0x82)->st.stale_skips;
+        sim_wp(&s, 30000, 32000, false);
+        CHECK_EQ_INT(g_log.n, 0);
+        CHECK(st_sched_slot(&s, 0x82)->st.stale_skips >= skips + 1);
+    }
+    /* one fresh field of 85 is enough */
+    st_sched_set_value(&s, ST_Q_WAYPOINT_DISTANCE, 2000.0, 32000);
+    CHECK(st_sched_has_value(&s, 0x82, 32000));
+    /* and it goes stale with the lead slot's stale_ms (5 s), not 82's own (60 s) */
+    CHECK(st_sched_has_value(&s, 0x82, 32000 + 5000));
+    CHECK(!st_sched_has_value(&s, 0x82, 32001 + 5000));
+    CHECK(s.txt[0].changed);
+    st_sched_clear_value(&s, ST_Q_WAYPOINT_DISTANCE);
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "WP3b", 32000));
+
+    /* 85 not sent at all (period 0) but its data fresh: 82 goes on its own. */
+    c.period_ms = 0;
+    CHECK(st_sched_set_cfg(&s, 0x85, &c, 32000));
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "WP4", 32000));
+    sim_wp(&s, 32000, 34000, true);
+    CHECK(first_in_log(0x82) >= 0);
+    CHECK_EQ_INT(first_in_log(0x85), -1);
+
+    /* 85 held back for a native talker (AUTO): the same. */
+    const uint32_t skips82 = st_sched_slot(&s, 0x82)->st.stale_skips;
+    c.mode = ST_MODE_AUTO;
+    c.period_ms = 5000;
+    CHECK(st_sched_set_cfg(&s, 0x85, &c, 34000));
+    CHECK(st_sched_on_foreign(&s, 0x85, 34000));
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "WP5", 34000));
+    sim_wp(&s, 34000, 36000, true);
+    CHECK(first_in_log(0x82) >= 0);
+    CHECK_EQ_INT(first_in_log(0x85), -1);
+    CHECK_EQ_INT(st_sched_slot(&s, 0x82)->st.stale_skips, skips82);
+
+    /* The 85 goes but collides: 82 waits until an 85 has been sent. */
+    st_sched_init(&s, 0);
+    isolate(&s, 0x82);
+    c.mode = ST_MODE_TO_BUS;
+    c.period_ms = 1000;
+    c.stale_ms = 60000;
+    CHECK(st_sched_set_cfg(&s, 0x82, &c, 0));
+    c.period_ms = 5000;
+    c.stale_ms = 5000;
+    CHECK(st_sched_set_cfg(&s, 0x85, &c, 0));
+    set_course(&s, 0);
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "WP6", 0));
+    {
+        uint8_t buf[24], cmd = 0;
+        const int64_t due = st_sched_slot(&s, 0x82)->due_ms;
+        CHECK(due <= 1000);
+        CHECK(st_sched_next(&s, due, buf, &cmd, NULL) == 9);
+        CHECK_EQ_INT(cmd, 0x85);
+        st_sched_done(&s, 0x85, ST_TX_COLLISION, due);
+        CHECK(s.txt[0].changed);
+        CHECK(st_sched_next(&s, due + 20, buf, &cmd, NULL) == 9);
+        CHECK_EQ_INT(cmd, 0x85); /* the retry, still before 82 */
+        st_sched_done(&s, 0x85, ST_TX_OK, due + 20);
+        CHECK(!s.txt[0].changed);
+        CHECK(st_sched_next(&s, due + 40, buf, &cmd, NULL) == 8);
+        CHECK_EQ_INT(cmd, 0x82);
+    }
+}
+
+/* Two slots 82 (1 s) and 85 (5 s), TO_BUS, course values fresh at 0. */
+static void wp_setup(st_sched_t *s)
+{
+    st_dgram_cfg_t c = {ST_MODE_TO_BUS, 1000, 60000};
+    st_sched_init(s, 0);
+    isolate(s, 0x82);
+    CHECK(st_sched_set_cfg(s, 0x82, &c, 0));
+    c.period_ms = 5000;
+    c.stale_ms = 60000;
+    CHECK(st_sched_set_cfg(s, 0x85, &c, 0));
+    set_course(s, 0);
+}
+
+/* The name changes while the 85 for the old one is on the bus (st_core sends
+ * outside its lock): that 85 does not release the new name. */
+static void test_waypoint_change_in_flight(void)
+{
+    st_sched_t s;
+    uint8_t buf[24], cmd = 0;
+    int64_t t;
+    wp_setup(&s);
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "A", 0));
+    t = st_sched_slot(&s, 0x82)->due_ms;
+    CHECK(st_sched_next(&s, t, buf, &cmd, NULL) == 9 && cmd == 0x85); /* 85 for A, on the bus... */
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "B", t + 5));     /* ...when B arrives */
+    st_sched_done(&s, 0x85, ST_TX_OK, t + 30);
+    CHECK(s.txt[0].changed);
+    /* next: an 85 for B first, then 82 */
+    CHECK(st_sched_next(&s, t + 31, buf, &cmd, NULL) == 9 && cmd == 0x85);
+    st_sched_done(&s, 0x85, ST_TX_OK, t + 60);
+    CHECK(!s.txt[0].changed);
+    CHECK(st_sched_next(&s, t + 61, buf, &cmd, NULL) == 8 && cmd == 0x82);
+}
+
+/* A pulled-forward 85 that fails keeps its own failure policy: no storm of
+ * 85s from the waiting 82. 82 follows the next successful 85. */
+static void test_waypoint_lead_fails(void)
+{
+    static const st_tx_result_t fails[] = {ST_TX_NO_ECHO, ST_TX_COLLISION};
+    for (int f = 0; f < 2; f++) {
+        st_sched_t s;
+        uint8_t buf[24], cmd = 0;
+        int64_t t, next85;
+        wp_setup(&s);
+        CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "A", 0));
+        t = st_sched_slot(&s, 0x82)->due_ms;
+        CHECK(st_sched_next(&s, t, buf, &cmd, NULL) == 9 && cmd == 0x85);
+        if (fails[f] == ST_TX_COLLISION) {
+            /* retries exhausted */
+            for (int r = 0; r <= ST_SCHED_MAX_RETRIES; r++) {
+                st_sched_done(&s, 0x85, ST_TX_COLLISION, t);
+                if (r < ST_SCHED_MAX_RETRIES) CHECK(st_sched_next(&s, t, buf, &cmd, NULL) == 9 && cmd == 0x85);
+            }
+        } else {
+            st_sched_done(&s, 0x85, fails[f], t);
+        }
+        next85 = st_sched_slot(&s, 0x85)->due_ms;
+        CHECK(next85 >= t + 5000);
+        CHECK(s.txt[0].changed);
+        /* until then: neither 85 nor 82 */
+        set_course(&s, t);
+        sim_wp(&s, t + 1, next85, false);
+        CHECK_EQ_INT(g_log.n, 0);
+        /* then 85 at its own time, 82 right after */
+        sim_wp(&s, next85, next85 + 10, true);
+        CHECK(g_log.n >= 2 && g_log.cmd[0] == 0x85 && g_log.t[0] == next85 && g_log.cmd[1] == 0x82);
+        /* a new change asks for its lead at once again */
+        CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "B", next85 + 10));
+        t = st_sched_slot(&s, 0x82)->due_ms;
+        sim_wp(&s, next85 + 10, t + 5, true);
+        CHECK(g_log.n >= 2 && g_log.cmd[0] == 0x85 && g_log.t[0] == t && g_log.cmd[1] == 0x82);
+    }
+}
+
+/* What the Signal K adapter does on a new name: it clears the course numbers
+ * (they belong to the old waypoint), so nothing goes until fresh numbers
+ * arrive, and then 85 with them before 82 with the new name. */
+static void test_waypoint_new_name_waits_for_numbers(void)
+{
+    st_sched_t s;
+    int64_t t;
+    wp_setup(&s);
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "A", 0));
+    sim_wp(&s, 0, 6000, true);
+    CHECK(log_count(0x82, 0, 6000) >= 4);
+    /* B arrives: the adapter clears the numbers, then sets the name */
+    st_sched_clear_value(&s, ST_Q_CROSS_TRACK_ERROR);
+    st_sched_clear_value(&s, ST_Q_WAYPOINT_BEARING_TRUE);
+    st_sched_clear_value(&s, ST_Q_WAYPOINT_BEARING_MAGNETIC);
+    st_sched_clear_value(&s, ST_Q_WAYPOINT_DISTANCE);
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "B", 6000));
+    sim_wp(&s, 6000, 8000, false);
+    CHECK_EQ_INT(g_log.n, 0); /* no old 85, no 82 */
+    /* fresh numbers for B */
+    t = 8000;
+    sim_wp(&s, t, t + 2000, true);
+    CHECK(g_log.n >= 2 && g_log.cmd[0] == 0x85 && g_log.cmd[1] == 0x82);
+    CHECK(!s.txt[0].changed);
+}
+
+/* A new waypoint whose name keeps the same last 16 bytes as the old one:
+ * the stored text does not change, so only the adapter clearing the name
+ * first makes the set count as a change that asks for the 85 lead. */
+static void test_waypoint_new_same_stored_name(void)
+{
+    st_sched_t s;
+    wp_setup(&s);
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "North harbour entrance", 0));
+    sim_wp(&s, 0, 6000, true);
+    CHECK(!s.txt[0].changed);
+    /* without the clear: the same stored text, no change */
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "South harbour entrance", 6000));
+    CHECK(!s.txt[0].changed);
+    /* what the adapter does: numbers and name cleared, then the new name */
+    st_sched_clear_value(&s, ST_Q_CROSS_TRACK_ERROR);
+    st_sched_clear_value(&s, ST_Q_WAYPOINT_BEARING_TRUE);
+    st_sched_clear_value(&s, ST_Q_WAYPOINT_BEARING_MAGNETIC);
+    st_sched_clear_value(&s, ST_Q_WAYPOINT_DISTANCE);
+    st_sched_clear_text(&s, ST_Q_WAYPOINT_NAME);
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "North harbour entrance", 6000));
+    CHECK(s.txt[0].changed);
+    sim_wp(&s, 6000, 8000, false);
+    CHECK_EQ_INT(g_log.n, 0); /* no old-leg 85, no 82 */
+    sim_wp(&s, 8000, 10000, true);
+    CHECK(g_log.n >= 2 && g_log.cmd[0] == 0x85 && g_log.cmd[1] == 0x82);
+    CHECK(!s.txt[0].changed);
+}
+
+/* 85 held for a native talker (AUTO): 82 goes on its own. If that 82 is not
+ * delivered, the name stays new, so once 85 may go again it leads. */
+static void test_waypoint_standalone_fails(void)
+{
+    st_sched_t s;
+    uint8_t buf[24], cmd = 0;
+    st_dgram_cfg_t c = {ST_MODE_AUTO, 5000, 60000};
+    int64_t t;
+    wp_setup(&s);
+    CHECK(st_sched_set_cfg(&s, 0x85, &c, 0));
+    CHECK(st_sched_on_foreign(&s, 0x85, 0)); /* held until ST_SCHED_NATIVE_HOLD_MS */
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "A", 0));
+    t = st_sched_slot(&s, 0x82)->due_ms;
+    CHECK(st_sched_next(&s, t, buf, &cmd, NULL) == 8 && cmd == 0x82); /* on its own */
+    CHECK(s.txt[0].changed);                                         /* not delivered yet */
+    st_sched_done(&s, 0x82, ST_TX_NO_ECHO, t);
+    CHECK(s.txt[0].changed);
+    /* the hold is over: 85 first, then 82 */
+    sim_wp(&s, ST_SCHED_NATIVE_HOLD_MS + 500, ST_SCHED_NATIVE_HOLD_MS + 510, true);
+    CHECK(g_log.n >= 2 && g_log.cmd[0] == 0x85 && g_log.cmd[1] == 0x82);
+    CHECK(!s.txt[0].changed);
+
+    /* a standalone 82 that is sent delivers its name */
+    wp_setup(&s);
+    CHECK(st_sched_set_cfg(&s, 0x85, &c, 0));
+    CHECK(st_sched_on_foreign(&s, 0x85, 0));
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "A", 0));
+    t = st_sched_slot(&s, 0x82)->due_ms;
+    CHECK(st_sched_next(&s, t, buf, &cmd, NULL) == 8 && cmd == 0x82);
+    st_sched_done(&s, 0x82, ST_TX_OK, t + 20);
+    CHECK(!s.txt[0].changed);
+
+    /* ...but not a name that changed while it was on the bus */
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "B", t + 30));
+    t = st_sched_slot(&s, 0x82)->due_ms;
+    CHECK(st_sched_next(&s, t, buf, &cmd, NULL) == 8 && cmd == 0x82); /* B, on its own */
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "C", t + 5));
+    st_sched_done(&s, 0x82, ST_TX_OK, t + 20);
+    CHECK(s.txt[0].changed);
+}
+
+/* After a failed lead, 82 waits for the lead's next period. A new name ends
+ * that wait: it asks for its own lead at once. A retry of the same name
+ * keeps waiting. */
+static void test_waypoint_new_name_cancels_lead_wait(void)
+{
+    st_sched_t s;
+    uint8_t buf[24], cmd = 0;
+    st_dgram_cfg_t c = {ST_MODE_TO_BUS, 60000, 60000};
+    int64_t t;
+    wp_setup(&s);
+    CHECK(st_sched_set_cfg(&s, 0x85, &c, 0));
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "A", 0));
+    t = st_sched_slot(&s, 0x82)->due_ms;
+    CHECK(st_sched_next(&s, t, buf, &cmd, NULL) == 9 && cmd == 0x85); /* the lead, pulled forward */
+    st_sched_done(&s, 0x85, ST_TX_NO_ECHO, t);
+    CHECK(st_sched_slot(&s, 0x85)->due_ms >= t + 60000);
+    /* 82 now waits for the lead's next period */
+    set_course(&s, t + 1);
+    CHECK(st_sched_next(&s, t + 1, buf, &cmd, NULL) == 0);
+    CHECK(st_sched_slot(&s, 0x82)->due_ms > t + 60000);
+    /* the same name again: still waiting */
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "A", t + 500));
+    CHECK(st_sched_next(&s, t + 500, buf, &cmd, NULL) == 0);
+    /* B: its own lead now, then 82 */
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "B", t + 1000));
+    sim_wp(&s, t + 1000, t + 1010, true);
+    CHECK(g_log.n >= 2 && g_log.cmd[0] == 0x85 && g_log.t[0] == t + 1000 && g_log.cmd[1] == 0x82);
+    CHECK(!s.txt[0].changed);
+}
+
+/* 82 waits for a lead after a failed attempt; when the lead stops being
+ * sendable (disabled, period 0, not to the bus), 82 is due at once and goes
+ * on its own. */
+static void test_waypoint_lead_disabled_releases_wait(void)
+{
+    static const st_dgram_cfg_t off[] = {
+        {ST_MODE_TO_BUS, 0, 60000},     /* period 0 */
+        {ST_MODE_OFF, 60000, 60000},    /* disabled */
+        {ST_MODE_TO_SK, 60000, 60000},  /* not to the bus */
+    };
+    for (size_t k = 0; k < sizeof off / sizeof off[0]; k++) {
+        st_sched_t s;
+        uint8_t buf[24], cmd = 0;
+        st_dgram_cfg_t c = {ST_MODE_TO_BUS, 60000, 60000};
+        int64_t t;
+        wp_setup(&s);
+        CHECK(st_sched_set_cfg(&s, 0x85, &c, 0));
+        CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "A", 0));
+        t = st_sched_slot(&s, 0x82)->due_ms;
+        CHECK(st_sched_next(&s, t, buf, &cmd, NULL) == 9 && cmd == 0x85);
+        st_sched_done(&s, 0x85, ST_TX_NO_ECHO, t);
+        set_course(&s, t + 1);
+        CHECK(st_sched_next(&s, t + 1, buf, &cmd, NULL) == 0);
+        CHECK(st_sched_slot(&s, 0x82)->lead_wait && st_sched_slot(&s, 0x82)->due_ms > t + 60000);
+        /* the lead goes away: 82 due now, alone */
+        CHECK(st_sched_set_cfg(&s, 0x85, &off[k], t + 100));
+        CHECK(!st_sched_slot(&s, 0x82)->lead_wait && st_sched_slot(&s, 0x82)->due_ms <= t + 100);
+        CHECK(st_sched_next(&s, t + 100, buf, &cmd, NULL) == 8 && cmd == 0x82);
+    }
+}
+
+/* 82 waits for the lead's next period after a failed attempt. When the lead
+ * goes out earlier (its period shortened) and is sent, 82 follows at once
+ * instead of waiting for the old deadline. */
+static void test_waypoint_lead_ok_releases_wait(void)
+{
+    st_sched_t s;
+    uint8_t buf[24], cmd = 0;
+    st_dgram_cfg_t c = {ST_MODE_TO_BUS, 60000, 60000};
+    int64_t t, t85;
+    wp_setup(&s);
+    CHECK(st_sched_set_cfg(&s, 0x85, &c, 0));
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "A", 0));
+    t = st_sched_slot(&s, 0x82)->due_ms;
+    CHECK(st_sched_next(&s, t, buf, &cmd, NULL) == 9 && cmd == 0x85);
+    st_sched_done(&s, 0x85, ST_TX_NO_ECHO, t);
+    set_course(&s, t + 1);
+    CHECK(st_sched_next(&s, t + 1, buf, &cmd, NULL) == 0);
+    CHECK(st_sched_slot(&s, 0x82)->lead_wait && st_sched_slot(&s, 0x82)->due_ms > t + 60000);
+    /* a shorter lead period: 85 is due well before 82's wait ends */
+    c.period_ms = 1000;
+    CHECK(st_sched_set_cfg(&s, 0x85, &c, t + 2));
+    t85 = st_sched_slot(&s, 0x85)->due_ms;
+    CHECK(t85 <= t + 1002);
+    set_course(&s, t85);
+    CHECK(st_sched_next(&s, t85, buf, &cmd, NULL) == 9 && cmd == 0x85);
+    CHECK(st_sched_slot(&s, 0x82)->lead_wait); /* not yet: the lead is on the bus */
+    st_sched_done(&s, 0x85, ST_TX_OK, t85 + 10);
+    CHECK(!st_sched_slot(&s, 0x82)->lead_wait && st_sched_slot(&s, 0x82)->due_ms <= t85 + 10);
+    CHECK(!s.txt[0].changed);
+    CHECK(st_sched_next(&s, t85 + 10, buf, &cmd, NULL) == 8 && cmd == 0x82);
+
+    /* a name that changed while the lead was on the bus is not released by
+     * it: it asks for its own lead */
+    wp_setup(&s);
+    c.period_ms = 60000;
+    CHECK(st_sched_set_cfg(&s, 0x85, &c, 0));
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "A", 0));
+    t = st_sched_slot(&s, 0x82)->due_ms;
+    CHECK(st_sched_next(&s, t, buf, &cmd, NULL) == 9 && cmd == 0x85);
+    CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "B", t + 5));
+    st_sched_done(&s, 0x85, ST_TX_OK, t + 10);
+    CHECK(s.txt[0].changed);
+}
+
 int main(void)
 {
     RUN(test_init);
@@ -544,5 +1011,15 @@ int main(void)
     RUN(test_next_due);
     RUN(test_heading_only);
     RUN(test_has_value);
+    RUN(test_text_store);
+    RUN(test_waypoint_order);
+    RUN(test_waypoint_change_in_flight);
+    RUN(test_waypoint_lead_fails);
+    RUN(test_waypoint_new_name_waits_for_numbers);
+    RUN(test_waypoint_new_same_stored_name);
+    RUN(test_waypoint_standalone_fails);
+    RUN(test_waypoint_new_name_cancels_lead_wait);
+    RUN(test_waypoint_lead_disabled_releases_wait);
+    RUN(test_waypoint_lead_ok_releases_wait);
     return test_report();
 }
