@@ -975,6 +975,141 @@ static const st_value_t *find_q(const st_decoded_t *d, st_quantity_t q)
     return NULL;
 }
 
+/* ---- 7b2. autopilot status checked against SignalK's parser ------------ */
+
+/* SignalK's parser (nmea0183-signalk src/hooks/seatalk/0x84.ts and
+ * compass-heading.ts, Apache-2.0), written out in C as a reference model.
+ * Degrees, not radians; the mode is the string SignalK publishes. SignalK
+ * neither wraps the heading at 360 nor drops a target of 360 or more, and it
+ * does not decode 95: the same model is applied to 95 because Knauf gives it
+ * the same fields. */
+typedef struct {
+    double hdg, tgt, rud;
+    const char *mode;
+} sk84_t;
+
+static sk84_t sk84_ref(const uint8_t *b)
+{
+    const int U = b[1] >> 4, VW = b[2], V = b[2] >> 4, XY = b[3], Z = b[4] & 0x0F, RR = b[6];
+    sk84_t r;
+    r.hdg = (U & 0x3) * 90 + (VW & 0x3F) * 2 + (((U >> 2) & 1) + ((U >> 3) & 1));
+    r.tgt = ((V & 0xC) >> 2) * 90 + XY / 2.0;
+    r.rud = RR > 127 ? RR - 256 : RR;
+    r.mode = (Z & 0x2) == 0 ? "standby" : "auto";
+    if ((Z & 0x4) == 4) r.mode = "wind";
+    if ((Z & 0x8) == 8) r.mode = "route";
+    return r;
+}
+
+static int sk_mode_code(const char *m)
+{
+    static const char *const names[] = {"standby", "auto", "wind", "route"}; /* ST_AP_* order */
+    int i;
+    for (i = 0; i < 4; i++) {
+        if (strcmp(m, names[i]) == 0) return i;
+    }
+    return -1;
+}
+
+/* Compare one datagram with the reference: the same values, except that our
+ * heading wraps into 0..360 and a target of 360 or more is left out. */
+static void check_vs_sk(const uint8_t *b, int line)
+{
+    const sk84_t r = sk84_ref(b);
+    st_decoded_t d;
+    const st_value_t *h, *t, *rd, *s;
+    bool ok = dec(b, 9, &d) == ST_DEC_OK;
+    h = find_q(&d, ST_Q_HEADING_MAGNETIC);
+    t = find_q(&d, ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC);
+    rd = find_q(&d, ST_Q_RUDDER_ANGLE);
+    s = find_q(&d, ST_Q_AUTOPILOT_STATE);
+    ok = ok && h && rd && s && s->kind == ST_V_CODE;
+    ok = ok && fabs(h->value - fmod(r.hdg, 360.0) * DEG) < 1e-12;
+    ok = ok && fabs(rd->value - r.rud * DEG) < 1e-12;
+    ok = ok && s->code == sk_mode_code(r.mode);
+    ok = ok && (r.tgt < 360.0 ? (t && fabs(t->value - r.tgt * DEG) < 1e-12) : t == NULL);
+    if (!ok) {
+        printf("%s:%d: %02X %02X %02X %02X %02X %02X %02X %02X %02X differs from SignalK's parser\n", __FILE__, line,
+               b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8]);
+        g_failures++;
+    }
+}
+
+static void test_autopilot_signalk(void)
+{
+    static const uint8_t cmds[] = {0x84, 0x95};
+    uint8_t b[9];
+    st_decoded_t d;
+    unsigned c, u, vw, xy, z, rr;
+
+    /* Literal 84: 84 C6 15 2D 02 04 FE 02 08.
+     * Heading U = C (quadrant 0, both odd bits): 0 + 0x15 * 2 + 2 = 44, turning right.
+     * Target V = 1 (quadrant 0): 0x2D / 2 = 22.5. Z = 2: auto. M = 4: off course.
+     * RR = FE: 2 degrees to port (Knauf's own example), so -2. SS = 02, TT = 08 (400G). */
+    {
+        static const uint8_t ex84[] = {0x84, 0xC6, 0x15, 0x2D, 0x02, 0x04, 0xFE, 0x02, 0x08};
+        EXPECT_AP(ex84, 44, 22.5, -2, ST_AP_AUTO, ST_DF_TURNING_RIGHT | ST_DF_OFF_COURSE);
+        check_vs_sk(ex84, __LINE__);
+    }
+    /* Literal 95: 95 56 8A 5A 08 00 0A 00 05.
+     * Heading U = 5 (quadrant 1, one odd bit): 90 + 0x0A * 2 + 1 = 111, turning left.
+     * Target V = 8 (quadrant 2): 180 + 0x5A / 2 = 225. Z = 8: route. RR = 0A: 10 to starboard. */
+    {
+        static const uint8_t ex95[] = {0x95, 0x56, 0x8A, 0x5A, 0x08, 0x00, 0x0A, 0x00, 0x05};
+        EXPECT_AP(ex95, 111, 225, 10, ST_AP_ROUTE, 0);
+        check_vs_sk(ex95, __LINE__);
+    }
+    /* Literal 84 in wind mode with the wind shift alarm: 84 06 00 00 06 08 00 00 00. */
+    {
+        static const uint8_t wind[] = {0x84, 0x06, 0x00, 0x00, 0x06, 0x08, 0x00, 0x00, 0x00};
+        EXPECT_AP(wind, 0, 0, 0, ST_AP_WIND, ST_DF_WIND_SHIFT);
+        check_vs_sk(wind, __LINE__);
+    }
+
+    /* Sweeps against the reference, 84 and 95 alike: every U, VW and XY
+     * (heading and target), then every Z and RR (mode and rudder). */
+    for (c = 0; c < 2; c++) {
+        for (u = 0; u < 16; u++) {
+            for (vw = 0; vw < 256; vw++) {
+                for (xy = 0; xy < 256; xy++) {
+                    mk_ap(cmds[c], u, vw, xy, 2, 0, 0, b);
+                    check_vs_sk(b, __LINE__);
+                }
+            }
+        }
+        for (z = 0; z < 16; z++) {
+            for (rr = 0; rr < 256; rr++) {
+                mk_ap(cmds[c], 0x5, 0x8A, 0x5A, z, 0, rr, b);
+                check_vs_sk(b, __LINE__);
+            }
+        }
+    }
+
+    /* Rudder sign: positive = starboard, as Signal K's steering.rudderAngle. */
+    mk_ap(0x84, 0, 0, 0, 2, 0, 0x01, b);
+    CHECK_EQ_INT(dec(b, 9, &d), ST_DEC_OK);
+    CHECK(find_q(&d, ST_Q_RUDDER_ANGLE) && find_q(&d, ST_Q_RUDDER_ANGLE)->value > 0.0);
+    mk_ap(0x84, 0, 0, 0, 2, 0, 0xFF, b);
+    CHECK_EQ_INT(dec(b, 9, &d), ST_DEC_OK);
+    CHECK(find_q(&d, ST_Q_RUDDER_ANGLE) && find_q(&d, ST_Q_RUDDER_ANGLE)->value < 0.0);
+
+    /* Invalid input: no buffer, no output, zero length, every wrong length. */
+    mk_ap(0x84, 0, 0, 0, 0, 0, 0, b);
+    CHECK_EQ_INT(st_codec_decode(NULL, 9, &d), ST_DEC_UNKNOWN);
+    CHECK_EQ_INT(st_codec_decode(b, 9, NULL), ST_DEC_UNKNOWN);
+    CHECK_EQ_INT(st_codec_decode(b, 0, &d), ST_DEC_UNKNOWN);
+    for (c = 0; c < 2; c++) {
+        uint8_t big[18] = {0};
+        unsigned len;
+        mk_ap(cmds[c], 0, 0, 0, 0, 0, 0, big);
+        for (len = 1; len <= sizeof big; len++) {
+            memset(&d, 0xFF, sizeof d);
+            CHECK_EQ_INT(st_codec_decode(big, (uint8_t)len, &d), len == 9 ? ST_DEC_OK : ST_DEC_BAD_LENGTH);
+            if (len != 9) CHECK_EQ_INT(d.n, 0);
+        }
+    }
+}
+
 static void test_waypoint_nav(void)
 {
     const st_dgram_info_t *info = st_codec_info(0x85);
@@ -2249,6 +2384,7 @@ int main(void)
     RUN(test_table);
     RUN(test_result_shape);
     RUN(test_autopilot);
+    RUN(test_autopilot_signalk);
     RUN(test_variation);
     RUN(test_waypoint_nav);
     RUN(test_waypoint_name);
