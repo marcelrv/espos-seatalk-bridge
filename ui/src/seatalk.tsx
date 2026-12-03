@@ -130,38 +130,42 @@ function useLive() {
   const [skError, setSkError] = useState("");
   useEffect(() => {
     let alive = true;
-    let busy = false;
-    const poll = async () => {
-      if (busy || document.hidden) return;
-      busy = true;
-      // Each answer lands on its own, so a slow one never holds the other back.
-      const d = get<DgramDoc>("/seatalk/datagrams").then(
+    // One in-flight guard per endpoint: a slow answer never holds back the
+    // refresh of the others, and no endpoint gets a second request stacked on
+    // one still running.
+    const busy = new Set<string>();
+    const track = (path: string, req: () => Promise<void>) => {
+      if (busy.has(path)) return;
+      busy.add(path);
+      void req().finally(() => busy.delete(path));
+    };
+    const poll = () => {
+      if (document.hidden) return;
+      track("/seatalk/datagrams", () => get<DgramDoc>("/seatalk/datagrams").then(
         (v) => {
           if (!alive) return;
           if (v && Array.isArray(v.types)) { setDgrams(v); setDgramError(""); } else setDgramError("unexpected answer");
         },
         (e: unknown) => { if (alive) setDgramError(failText(e, "/seatalk/datagrams")); },
-      );
-      const b = get<BusStatus>("/seatalk").then(
+      ));
+      track("/seatalk", () => get<BusStatus>("/seatalk").then(
         (v) => {
           if (!alive) return;
           if (v) { setBus(v); setBusError(""); } else setBusError("unexpected answer");
         },
         (e: unknown) => { if (alive) setBusError(failText(e, "/seatalk")); },
-      );
-      const s = get<SkDoc>("/seatalk/sk").then(
+      ));
+      track("/seatalk/sk", () => get<SkDoc>("/seatalk/sk").then(
         (v) => {
           if (!alive) return;
           if (v && Array.isArray(v.in) && Array.isArray(v.out)) { setSk(v); setSkError(""); } else setSkError("unexpected answer");
         },
         (e: unknown) => { if (alive) setSkError(failText(e, "/seatalk/sk")); },
-      );
-      await Promise.allSettled([d, b, s]);
-      busy = false;
+      ));
     };
-    void poll();
-    const t = setInterval(() => void poll(), POLL_MS);
-    const onVis = () => { if (!document.hidden) void poll(); };
+    poll();
+    const t = setInterval(poll, POLL_MS);
+    const onVis = () => { if (!document.hidden) poll(); };
     document.addEventListener("visibilitychange", onVis);
     return () => { alive = false; clearInterval(t); document.removeEventListener("visibilitychange", onVis); };
   }, []);
