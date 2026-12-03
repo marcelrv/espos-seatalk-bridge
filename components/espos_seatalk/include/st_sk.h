@@ -96,8 +96,9 @@ size_t st_sk_get_out_stats(st_sk_out_stats_t *out, size_t max);
 const char *st_sk_own_label(void);
 
 /* Short name of q's Signal K source filter: the config key is "src_<name>"
- * ("depth", "awa", ...). NULL when q has none (decode-only quantities, the
- * lamp level). Pure table lookup: callable from any task, also before
+ * ("depth", "awa", ...). Several quantities can share one ("position" for
+ * latitude and longitude, "course" for 85's four and 82's name). NULL when q
+ * has none (decode-only quantities, the lamp level). Pure table lookup: callable from any task, also before
  * st_sk_start() and in builds without the adapter. */
 const char *st_sk_src_name(st_quantity_t q);
 

@@ -54,8 +54,6 @@ static void test_path_table(void)
     CHECK(st_sk_src_name_of(ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC) == NULL); /* decode-only */
     CHECK(st_sk_src_name_of(ST_Q_AUTOPILOT_STATE) == NULL);
     CHECK(strcmp(st_sk_path_of(ST_Q_MAGNETIC_VARIATION), "navigation.magneticVariation") == 0);
-    CHECK(st_sk_src_name_of(ST_Q_MAGNETIC_VARIATION) == NULL);
-    CHECK_EQ_INT(st_sk_src_index(ST_Q_MAGNETIC_VARIATION), -1);
     {
         static const struct {
             st_quantity_t q;
@@ -69,8 +67,6 @@ static void test_path_table(void)
         };
         for (size_t i = 0; i < sizeof wp / sizeof wp[0]; i++) {
             CHECK(strcmp(st_sk_path_of(wp[i].q), wp[i].path) == 0);
-            CHECK(st_sk_src_name_of(wp[i].q) == NULL); /* decode-only */
-            CHECK_EQ_INT(st_sk_src_index(wp[i].q), -1);
         }
     }
     /* The satellites have a path (decode-only); positions, time, date, HDOP and quality have none. */
@@ -87,28 +83,164 @@ static void test_path_table(void)
     CHECK(st_sk_path_of(ST_Q_LAMP_LEVEL) == NULL);
     CHECK(st_sk_path_of(ST_Q_NONE) == NULL);
 
-    /* At most one row per quantity; every row with a src has its own filter. */
+    /* At most one row per quantity. */
     size_t n = 0;
     const st_sk_qpath_t *t = st_sk_qpaths(&n);
     CHECK_EQ_INT(n, 20);
-    int with_src = 0;
     for (size_t i = 0; i < n; i++) {
         CHECK(t[i].q > ST_Q_NONE && t[i].q < ST_Q_COUNT);
         CHECK(t[i].path != NULL && t[i].path[0] != '\0');
         for (size_t j = i + 1; j < n; j++) {
             CHECK(t[i].q != t[j].q);
         }
-        if (t[i].src) { /* NULL = decode-only */
-            CHECK(strlen(t[i].src) + 4 <= 15); /* "src_<short>" fits an NVS key */
-            CHECK_EQ_INT(st_sk_src_index(t[i].q), with_src);
-            with_src++;
-        } else {
-            CHECK_EQ_INT(st_sk_src_index(t[i].q), -1);
+    }
+}
+
+static void test_src_filters(void)
+{
+    /* The original eleven keep their index (s_filter slot) and key; new ones go at the end. */
+    static const char *const names[] = {"depth", "awa",    "aws",      "stw",      "trip",
+                                        "log",   "wtemp",  "sog",      "cog",      "hdg",
+                                        "rudder", "position", "datetime", "variation", "course"};
+    CHECK_EQ_INT(sizeof names / sizeof names[0], ST_SK_N_SRC);
+    for (int f = 0; f < ST_SK_N_SRC; f++) {
+        CHECK(st_sk_src_name_at(f) && strcmp(st_sk_src_name_at(f), names[f]) == 0);
+        CHECK(strlen(names[f]) + 4 <= 15); /* "src_<name>" fits an NVS key */
+        for (int g = f + 1; g < ST_SK_N_SRC; g++) {
+            CHECK(strcmp(names[f], names[g]) != 0);
         }
     }
-    CHECK_EQ_INT(with_src, ST_SK_N_SRC);
-    CHECK_EQ_INT(st_sk_src_index(ST_Q_LAMP_LEVEL), -1);
-    CHECK_EQ_INT(st_sk_src_index(ST_Q_NONE), -1);
+    CHECK(st_sk_src_name_at(-1) == NULL);
+    CHECK(st_sk_src_name_at(ST_SK_N_SRC) == NULL);
+
+    static const struct {
+        st_quantity_t q;
+        int f;
+    } qf[] = {
+        {ST_Q_DEPTH_BELOW_TRANSDUCER, 0},
+        {ST_Q_WIND_ANGLE_APPARENT, 1},
+        {ST_Q_WIND_SPEED_APPARENT, 2},
+        {ST_Q_SPEED_THROUGH_WATER, 3},
+        {ST_Q_TRIP_LOG, 4},
+        {ST_Q_TOTAL_LOG, 5},
+        {ST_Q_WATER_TEMPERATURE, 6},
+        {ST_Q_SPEED_OVER_GROUND, 7},
+        {ST_Q_COURSE_OVER_GROUND_MAGNETIC, 8},
+        {ST_Q_HEADING_MAGNETIC, 9},
+        {ST_Q_RUDDER_ANGLE, 10},
+        {ST_Q_LATITUDE, 11},
+        {ST_Q_LONGITUDE, 11},
+        {ST_Q_TIME, 12},
+        {ST_Q_DATE, 12},
+        {ST_Q_MAGNETIC_VARIATION, 13},
+        {ST_Q_CROSS_TRACK_ERROR, 14},
+        {ST_Q_WAYPOINT_BEARING_TRUE, 14},
+        {ST_Q_WAYPOINT_BEARING_MAGNETIC, 14},
+        {ST_Q_WAYPOINT_DISTANCE, 14},
+        {ST_Q_WAYPOINT_NAME, 14},
+    };
+    for (size_t i = 0; i < sizeof qf / sizeof qf[0]; i++) {
+        CHECK_EQ_INT(st_sk_src_index(qf[i].q), qf[i].f);
+        CHECK(strcmp(st_sk_src_name_of(qf[i].q), names[qf[i].f]) == 0);
+    }
+    /* Decode-only quantities: no Signal K source to choose. */
+    static const st_quantity_t none[] = {ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC, ST_Q_AUTOPILOT_STATE, ST_Q_SATELLITES,
+                                         ST_Q_LATITUDE_RAW, ST_Q_LONGITUDE_RAW, ST_Q_HDOP_RAW, ST_Q_GNSS_QUALITY,
+                                         ST_Q_LAMP_LEVEL, ST_Q_NONE};
+    for (size_t i = 0; i < sizeof none / sizeof none[0]; i++) {
+        CHECK_EQ_INT(st_sk_src_index(none[i]), -1);
+        CHECK(st_sk_src_name_of(none[i]) == NULL);
+    }
+    /* Every filter feeds a datagram that can be sent. */
+    uint8_t nd = 0;
+    const st_dgram_info_t *tab = st_codec_table(&nd);
+    for (int f = 0; f < ST_SK_N_SRC; f++) {
+        bool used = false;
+        for (uint8_t i = 0; i < nd; i++) {
+            for (int k = 0; k < ST_DGRAM_MAX_Q && tab[i].q[k] != ST_Q_NONE; k++) {
+                if (st_sk_src_index(tab[i].q[k]) == f && tab[i].can_encode) {
+                    used = true;
+                }
+            }
+        }
+        CHECK(used);
+    }
+
+    /* Per subscription: every one has a filter. The variation (q = NONE)
+     * has its own; every course path, of each family and the names too,
+     * goes through "course"; the true paths through hdg / cog. */
+    size_t n = 0;
+    const st_sk_sub_t *s = st_sk_subs(&n);
+    int per_f[ST_SK_N_SRC] = {0};
+    for (size_t i = 0; i < n; i++) {
+        const int f = st_sk_sub_src_index(&s[i]);
+        CHECK(f >= 0 && f < ST_SK_N_SRC);
+        if (f < 0 || f >= ST_SK_N_SRC) {
+            continue;
+        }
+        per_f[f]++;
+        if (s[i].course != ST_SK_COURSE_NONE) {
+            CHECK_EQ_INT(f, 14);
+        } else if (s[i].role == ST_SK_ROLE_VARIATION) {
+            CHECK_EQ_INT(f, 13);
+        } else if (s[i].role == ST_SK_ROLE_POSITION) {
+            CHECK_EQ_INT(f, 11);
+        } else if (s[i].role == ST_SK_ROLE_DATETIME) {
+            CHECK_EQ_INT(f, 12);
+        } else if (s[i].role == ST_SK_ROLE_TRUE_HDG) {
+            CHECK_EQ_INT(f, 9);
+        } else if (s[i].role == ST_SK_ROLE_TRUE_COG) {
+            CHECK_EQ_INT(f, 8);
+        } else {
+            CHECK_EQ_INT(f, st_sk_src_index(s[i].q));
+        }
+    }
+    CHECK_EQ_INT(per_f[14], ST_SK_N_COURSE_SUBS);
+    CHECK_EQ_INT(per_f[13], 1);
+    CHECK_EQ_INT(per_f[11], 1);
+    CHECK_EQ_INT(per_f[12], 1);
+    CHECK_EQ_INT(per_f[9], 2); /* headingMagnetic and headingTrue */
+    CHECK_EQ_INT(per_f[8], 2); /* courseOverGroundMagnetic and courseOverGroundTrue */
+    CHECK_EQ_INT(st_sk_sub_src_index(NULL), -1);
+}
+
+static int src_slot(const char *name)
+{
+    for (int f = 0; f < ST_SK_N_SRC; f++) {
+        if (strcmp(st_sk_src_name_at(f), name) == 0) {
+            return f;
+        }
+    }
+    return -1;
+}
+
+static void test_src_drop_on_change(void)
+{
+    const int var = src_slot("variation");
+    const int course = src_slot("course");
+    CHECK(var >= 0 && course >= 0);
+    /* A change drops what is held long, from "" to a source, between two and back to "". */
+    CHECK_EQ_INT(st_sk_src_drop_on_change(var, "", "gps.1"), ST_SK_SRC_DROP_VARIATION);
+    CHECK_EQ_INT(st_sk_src_drop_on_change(var, "gps.1", "gps.2"), ST_SK_SRC_DROP_VARIATION);
+    CHECK_EQ_INT(st_sk_src_drop_on_change(var, "gps.1", ""), ST_SK_SRC_DROP_VARIATION);
+    CHECK_EQ_INT(st_sk_src_drop_on_change(course, "", "plotter.1"), ST_SK_SRC_DROP_COURSE);
+    CHECK_EQ_INT(st_sk_src_drop_on_change(course, "plotter.1", NULL), ST_SK_SRC_DROP_COURSE);
+    /* No change (an unrelated key was saved): keep it. NULL is "". */
+    CHECK_EQ_INT(st_sk_src_drop_on_change(var, "gps.1", "gps.1"), ST_SK_SRC_DROP_NONE);
+    CHECK_EQ_INT(st_sk_src_drop_on_change(var, "", ""), ST_SK_SRC_DROP_NONE);
+    CHECK_EQ_INT(st_sk_src_drop_on_change(course, NULL, ""), ST_SK_SRC_DROP_NONE);
+    CHECK_EQ_INT(st_sk_src_drop_on_change(course, "", NULL), ST_SK_SRC_DROP_NONE);
+    CHECK_EQ_INT(st_sk_src_drop_on_change(course, "plotter.1", "plotter.1"), ST_SK_SRC_DROP_NONE);
+    /* Labels differing only in case are different sources. */
+    CHECK_EQ_INT(st_sk_src_drop_on_change(course, "Plotter.1", "plotter.1"), ST_SK_SRC_DROP_COURSE);
+    /* The others feed values held stale_ms only: nothing to drop. */
+    for (int f = 0; f < ST_SK_N_SRC; f++) {
+        if (f != var && f != course) {
+            CHECK_EQ_INT(st_sk_src_drop_on_change(f, "a.1", "b.1"), ST_SK_SRC_DROP_NONE);
+        }
+    }
+    CHECK_EQ_INT(st_sk_src_drop_on_change(-1, "a.1", "b.1"), ST_SK_SRC_DROP_NONE);
+    CHECK_EQ_INT(st_sk_src_drop_on_change(ST_SK_N_SRC, "a.1", "b.1"), ST_SK_SRC_DROP_NONE);
 }
 
 static void test_subs(void)
@@ -1749,6 +1881,74 @@ static void test_age_evicted(void)
     CHECK(age(&a, &newest, "s0", iso_at(801), 701000));
 }
 
+/* A changed variation or course filter empties the age states of the paths
+ * it feeds, and only those: four sources heard on the variation path within
+ * its 10 min limit would otherwise keep the newly selected one out. */
+static void test_age_drop(void)
+{
+    const int var = src_slot("variation");
+    const int course = src_slot("course");
+    size_t n = 0;
+    const st_sk_sub_t *s = st_sk_subs(&n);
+    static st_sk_age_t ages[ST_SK_N_AGE];
+    int64_t newest = ST_SK_NEVER;
+    const uint32_t lim = ST_SK_VARIATION_MAX_AGE_MS;
+    /* Fill every state with four sources. */
+    for (size_t i = 0; i < ST_SK_N_AGE; i++) {
+        for (int k = 0; k < ST_SK_AGE_SOURCES; k++) {
+            char name[16];
+            snprintf(name, sizeof name, "o%d", k);
+            CHECK(st_sk_age_fresh(&ages[i], &newest, name, iso_at(100), 1000 + k, lim));
+        }
+    }
+    size_t vi = ST_SK_N_AGE;
+    for (size_t i = 0; i < n; i++) {
+        if (st_sk_sub_src_index(&s[i]) == var) {
+            vi = st_sk_age_index(&s[i]);
+        }
+    }
+    CHECK(vi < ST_SK_N_AGE);
+    /* Full: a new source is refused well inside the limit. */
+    CHECK(!st_sk_age_fresh(&ages[vi], &newest, "new", iso_at(160), 61000, lim));
+
+    /* Nothing to drop: nothing changes. */
+    static st_sk_age_t before[ST_SK_N_AGE];
+    memcpy(before, ages, sizeof ages);
+    st_sk_age_drop(ages, ST_SK_SRC_DROP_NONE);
+    CHECK(memcmp(before, ages, sizeof ages) == 0);
+    st_sk_age_drop(NULL, ST_SK_SRC_DROP_VARIATION | ST_SK_SRC_DROP_COURSE); /* no crash */
+
+    /* VARIATION: only the variation path's state. */
+    st_sk_age_drop(ages, ST_SK_SRC_DROP_VARIATION);
+    for (size_t i = 0; i < ST_SK_N_AGE; i++) {
+        const bool empty = !ages[i].e[0].used && !ages[i].e[1].used && !ages[i].e[2].used && !ages[i].e[3].used;
+        CHECK_EQ_INT(empty, i == vi);
+        if (i != vi) {
+            CHECK(memcmp(&before[i], &ages[i], sizeof ages[i]) == 0);
+        }
+    }
+    CHECK(st_sk_age_fresh(&ages[vi], &newest, "new", iso_at(160), 61000, lim)); /* at once */
+
+    /* COURSE: the three family states (the course rows), and nothing else. */
+    memcpy(ages, before, sizeof ages);
+    st_sk_age_drop(ages, ST_SK_SRC_DROP_COURSE);
+    for (size_t i = 0; i < n; i++) {
+        const size_t a = st_sk_age_index(&s[i]);
+        const bool empty = !ages[a].e[0].used && !ages[a].e[1].used && !ages[a].e[2].used && !ages[a].e[3].used;
+        CHECK_EQ_INT(empty, st_sk_sub_src_index(&s[i]) == course);
+        CHECK_EQ_INT(st_sk_sub_src_index(&s[i]) == course, s[i].course != ST_SK_COURSE_NONE);
+    }
+
+    /* Both at once. */
+    memcpy(ages, before, sizeof ages);
+    st_sk_age_drop(ages, ST_SK_SRC_DROP_VARIATION | ST_SK_SRC_DROP_COURSE);
+    for (size_t i = 0; i < n; i++) {
+        const size_t a = st_sk_age_index(&s[i]);
+        const int f = st_sk_sub_src_index(&s[i]);
+        CHECK_EQ_INT(!ages[a].e[0].used, f == var || f == course);
+    }
+}
+
 /* A replay must not pass as an advance. */
 static void test_age_replay(void)
 {
@@ -2562,15 +2762,10 @@ static void test_descriptor_matches_codec(void)
             CHECK(p == NULL); /* decode-only: mode only */
         }
     }
-    /* Quantity source filters and the general keys. */
-    size_t nq = 0;
-    const st_sk_qpath_t *qp = st_sk_qpaths(&nq);
-    for (size_t i = 0; i < nq; i++) {
+    /* Source filters and the general keys. */
+    for (int f = 0; f < ST_SK_N_SRC; f++) {
         char key[24];
-        if (!qp[i].src) {
-            continue;
-        }
-        snprintf(key, sizeof key, "src_%s", qp[i].src);
+        snprintf(key, sizeof key, "src_%s", st_sk_src_name_at(f));
         const char *k = find_key_line(key);
         CHECK(k != NULL);
         if (k) {
@@ -2597,18 +2792,20 @@ static void test_descriptor_matches_codec(void)
               line_has(k, "\"enum\": [\"off\", \"fallback\", \"replace\"]"));
     }
 
-    /* Key count: 4 general + 2 substitutes + 27 modes + 21 periods + 11 sources. */
+    /* Key count: 4 general + 2 substitutes + 27 modes + 21 periods + 15 sources. */
     int keys = 0;
     for (const char *p = s_json; (p = strstr(p, "{\"name\": \"")) != NULL; p++) {
         keys++;
     }
-    CHECK_EQ_INT(keys, 4 + 2 + 27 + 21 + 11);
+    CHECK_EQ_INT(keys, 4 + 2 + 27 + 21 + 15);
     free(s_json);
 }
 
 int main(void)
 {
     RUN(test_path_table);
+    RUN(test_src_filters);
+    RUN(test_src_drop_on_change);
     RUN(test_subs);
     RUN(test_parse_text);
     RUN(test_parse_point_name);
@@ -2645,6 +2842,7 @@ int main(void)
     RUN(test_age_proven_stable);
     RUN(test_age_evict_order);
     RUN(test_age_evicted);
+    RUN(test_age_drop);
     RUN(test_age_replay);
     RUN(test_age_short_limit);
     RUN(test_subst);

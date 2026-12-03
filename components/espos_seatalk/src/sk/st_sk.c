@@ -18,6 +18,8 @@
  *    waits. The fallback state (s_mag, s_var*) and s_age are touched only
  *    there, so they need no lock; the exception is the bus variation
  *    (s_bus_var*), written by on_rx() and copied by on_sk(), both under s_mux.
+ *    A changed src_variation / src_course resets that state through
+ *    s_drop_pending (s_mux): set by the config task, taken by on_sk().
  *  - the small "st_sk" task applies the config (the espos_config change
  *    callback only wakes it, debounced, because an import fires one callback
  *    per key) and publishes the diagnostics every 10 s while the Signal K
@@ -77,7 +79,11 @@ static volatile uint32_t s_out[ST_SK_N_OUT];
 
 /* Config the stream task reads. */
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
-static char s_filter[ST_SK_N_SRC][FILTER_MAX + 1]; /* by st_sk_src_index(); guarded by s_mux */
+static char s_filter[ST_SK_N_SRC][FILTER_MAX + 1]; /* by st_sk_sub_src_index(); guarded by s_mux */
+/* st_sk_src_drop_t bits of filters that changed, set by apply_config() and
+ * taken by the stream task (take_drops()) to reset the state only it may
+ * touch. Guarded by s_mux. */
+static volatile unsigned s_drop_pending;
 /* Variation from the bus (99), written by st_task in on_rx() (forwarded
  * datagrams of other devices only: st_link drops our own echo, so a 99 we
  * send never lands here, see docs/architecture.md §6-7), read by the stream task. Guarded by s_mux. Time is
@@ -225,9 +231,15 @@ static void on_rx(st_link_event_t ev, const st_datagram_t *dg, st_dec_status_t d
 
 /* ------------------------------------------------------------ SK -> bus */
 
-static bool filter_allows(st_quantity_t q, const char *source)
+static void apply_drops(unsigned d);
+
+/* Reads the filter and takes s_drop_pending in one critical section:
+ * apply_config() publishes a new filter and its drop bits together, so an
+ * update that sees the new filter has the old source's state reset here,
+ * before it is used, never after (which would erase it). */
+static bool filter_allows(const st_sk_sub_t *sub, const char *source)
 {
-    const int f = st_sk_src_index(q);
+    const int f = st_sk_sub_src_index(sub);
     if (f < 0) {
         return true;
     }
@@ -236,7 +248,12 @@ static bool filter_allows(st_quantity_t q, const char *source)
     if (s_filter[f][0] != '\0') {
         ok = source && strcmp(source, s_filter[f]) == 0;
     }
+    const unsigned d = s_drop_pending;
+    s_drop_pending = 0;
     portEXIT_CRITICAL(&s_mux);
+    if (d) {
+        apply_drops(d);
+    }
     return ok;
 }
 
@@ -342,6 +359,48 @@ static esp_err_t change_leg(int64_t keep_ts, const char *name, int64_t name_ms)
     return st_core_change_leg(clear, n, ST_Q_WAYPOINT_NAME, name, name_ms);
 }
 
+/* What a changed src_variation / src_course left (apply_config() sets
+ * s_drop_pending, see st_sk_src_drop_on_change()): the stream task's own
+ * state of the old source, reset here so it never needs a lock. The held
+ * values in st_core were already cleared by apply_config() before it
+ * published the new filter (so 99 and 82 stop at once, also with no update
+ * arriving); clearing them again here drops what an update that passed the
+ * old filter, in flight during the change, wrote after that. Runs on the
+ * stream task only, and only before a value is used: the drop bits are taken
+ * in the same critical section that first shows the stream task the new
+ * filter (filter_allows(), or take_drops() at the top of on_sk()), so no
+ * value accepted from the new source is ever erased here. */
+static void apply_drops(unsigned d)
+{
+    /* The age states of the paths it feeds: the old filter's sources, now
+     * blocked, would hold entries until past the limit (10 min for the
+     * variation) and keep the new source out. */
+    st_sk_age_drop(s_age, d);
+    if (d & ST_SK_SRC_DROP_VARIATION) {
+        s_var_ms = ST_SK_NEVER; /* no longer used to derive the magnetic heading / COG */
+        (void)st_core_set_value(ST_Q_MAGNETIC_VARIATION, NAN);
+    }
+    if (d & ST_SK_SRC_DROP_COURSE) {
+        /* the family choice, the identities and the held names: as at start */
+        memset(&s_course, 0, sizeof s_course);
+        memset(&s_wp, 0, sizeof s_wp);
+        /* all course numbers and the name, in one st_core step */
+        (void)change_leg(ST_SK_NEVER, NULL, 0);
+    }
+}
+
+static void take_drops(void)
+{
+    if (!s_drop_pending) { /* aligned 32-bit read: no lock on the hot path */
+        return;
+    }
+    portENTER_CRITICAL(&s_mux);
+    const unsigned d = s_drop_pending;
+    s_drop_pending = 0;
+    portEXIT_CRITICAL(&s_mux);
+    apply_drops(d);
+}
+
 /* What on_course() did with an update, for the per-path counters. */
 typedef enum { COURSE_USED, COURSE_FILTERED, COURSE_STALE } course_use_t;
 
@@ -417,6 +476,7 @@ static void on_sk(const espos_sk_update_t *u, void *arg)
     if (!u || !u->value_json || !sub) { /* meta item */
         return;
     }
+    take_drops();
     const size_t idx = (size_t)(sub - st_sk_subs(NULL));
     volatile in_count_t *c = &s_in[idx];
     c->received++;
@@ -425,7 +485,7 @@ static void on_sk(const espos_sk_update_t *u, void *arg)
         c->own++;
         return;
     }
-    if (sub->q != ST_Q_NONE && !filter_allows(sub->q, u->source)) {
+    if (!filter_allows(sub, u->source)) {
         s_st.filtered++;
         c->filtered++;
         return;
@@ -616,22 +676,38 @@ static void apply_config(void)
         }
     }
 
-    size_t nq = 0;
-    const st_sk_qpath_t *qp = st_sk_qpaths(&nq);
-    for (size_t i = 0; i < nq; i++) {
-        const int f = st_sk_src_index(qp[i].q);
-        if (f < 0) { /* decode-only: no source to choose */
-            continue;
-        }
+    for (int f = 0; f < ST_SK_N_SRC; f++) {
         char key[16];
         char val[FILTER_MAX + 1] = "";
         size_t len = 0;
-        snprintf(key, sizeof key, "src_%s", qp[i].src);
+        snprintf(key, sizeof key, "src_%s", st_sk_src_name_at(f));
         if (espos_config_get_str(CFG_NS, key, val, sizeof val, &len) != ESP_OK) {
             val[0] = '\0';
         }
+        /* This task is the only writer of s_filter, so reading it here
+         * needs no lock. */
+        const unsigned drop = st_sk_src_drop_on_change(f, s_filter[f], val);
+        /* Updates of the old source are filtered once the new filter is in,
+         * so they can neither refresh nor clear what they left: values held
+         * for minutes (99, 82) go now, not when their stale_ms runs out.
+         * Order matters: clear first, then publish the filter. Cleared after
+         * the publish, a value the stream task already accepted from the new
+         * source (an 82 name sent only on a change) would be lost. An old
+         * source update slipping in between still passes the old filter; its
+         * values are dropped by the stream task (apply_drops()), which takes
+         * the drop bits together with the new filter, before it uses any
+         * update of the new source. */
+        if (drop & ST_SK_SRC_DROP_VARIATION) {
+            (void)st_core_set_value(ST_Q_MAGNETIC_VARIATION, NAN);
+        }
+        if (drop & ST_SK_SRC_DROP_COURSE) {
+            /* All course numbers and the name in one step (not change_leg():
+             * s_course_ts belongs to the stream task, apply_drops() resets it). */
+            (void)st_core_change_leg(k_course_q, N_COURSE_Q, ST_Q_WAYPOINT_NAME, NULL, 0);
+        }
         portENTER_CRITICAL(&s_mux);
         memcpy(s_filter[f], val, sizeof val);
+        s_drop_pending |= drop; /* with the filter: see filter_allows() */
         portEXIT_CRITICAL(&s_mux);
     }
 }
@@ -671,13 +747,8 @@ static void check_descriptor(void)
             missing++;
         }
     }
-    size_t nq = 0;
-    const st_sk_qpath_t *qp = st_sk_qpaths(&nq);
-    for (size_t i = 0; i < nq; i++) {
-        if (!qp[i].src) {
-            continue;
-        }
-        snprintf(key, sizeof key, "src_%s", qp[i].src);
+    for (int f = 0; f < ST_SK_N_SRC; f++) {
+        snprintf(key, sizeof key, "src_%s", st_sk_src_name_at(f));
         if (!espos_config_find_key(ns, key)) {
             ESP_LOGE(TAG, "descriptor lacks key %s", key);
             missing++;

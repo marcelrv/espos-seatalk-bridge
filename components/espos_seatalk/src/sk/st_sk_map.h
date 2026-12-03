@@ -17,19 +17,15 @@
 extern "C" {
 #endif
 
-/* Quantity <-> Signal K path. LAMP_LEVEL has no row (no Signal K path).
- * A quantity that only goes bus -> Signal K has no src: there is no Signal K
- * source to choose, so no config key. */
+/* Quantity <-> Signal K path. LAMP_LEVEL has no row (no Signal K path). */
 typedef struct {
     st_quantity_t q;
     const char *path;
-    const char *src; /* short name: config key "src_<src>"; NULL = decode-only */
 } st_sk_qpath_t;
 
 #define ST_SK_N_QPATHS 20
 const st_sk_qpath_t *st_sk_qpaths(size_t *count);
-const char *st_sk_path_of(st_quantity_t q);     /* NULL when q has no path */
-const char *st_sk_src_name_of(st_quantity_t q); /* "depth", "awa", ... or NULL */
+const char *st_sk_path_of(st_quantity_t q); /* NULL when q has no path */
 
 /* Every path the adapter publishes, for the per-path counters: the
  * st_sk_qpaths() rows in table order (0..ST_SK_N_QPATHS-1; the defective-
@@ -41,10 +37,15 @@ int st_sk_out_index(const char *path);
 /* Path of out index i; NULL when i is out of range. */
 const char *st_sk_out_path(size_t i);
 
-/* Rows with a src, numbered 0..ST_SK_N_SRC-1 in table order: the index of
- * their source filter. -1 when q has none. */
-#define ST_SK_N_SRC 11
-int st_sk_src_index(st_quantity_t q);
+/* Signal K source filters, numbered 0..ST_SK_N_SRC-1: the index of the
+ * filter's slot, its config key is "src_<name>". One filter can feed several
+ * quantities (position: latitude and longitude; datetime: time and date;
+ * course: the four numbers of 85 and the name of 82). The first eleven are
+ * the original per-quantity filters, in their original order. */
+#define ST_SK_N_SRC 15
+const char *st_sk_src_name_at(int f);           /* "depth", ...; NULL outside 0..ST_SK_N_SRC-1 */
+int st_sk_src_index(st_quantity_t q);           /* the filter that feeds q, -1 when none (decode-only) */
+const char *st_sk_src_name_of(st_quantity_t q); /* st_sk_src_name_at(st_sk_src_index(q)) */
 
 /* Name of a ST_V_CODE value as Signal K spells it; NULL when unknown. */
 const char *st_sk_code_name(st_quantity_t q, int32_t code);
@@ -93,6 +94,31 @@ typedef struct {
 
 #define ST_SK_N_SUBS 32
 const st_sk_sub_t *st_sk_subs(size_t *count);
+
+/* The source filter an update of this subscription must pass, -1 = none.
+ * The variation: "variation" (it feeds 99 and the magnetic fallback); every
+ * course path of all three families, name included: "course" (a filtered
+ * update does not count for the family choice); the true heading and COG:
+ * the filter of the magnetic quantity they stand in for ("hdg", "cog");
+ * otherwise the filter of q. */
+int st_sk_sub_src_index(const st_sk_sub_t *sub);
+
+/* What a change of filter f must drop at once: the values it fed that are
+ * held far longer than stale_ms after their last update, so a source the new
+ * filter now blocks could neither refresh nor clear them. The variation
+ * (99 and the magnetic fallback hold it ST_SK_VARIATION_MAX_AGE_MS) and the
+ * course (the family choice, the waypoint identities, and the name held
+ * ST_SK_WP_NAME_MAX_AGE_MS for 82; with them the numbers of 85). The other
+ * filters feed values held stale_ms only: NONE. Also NONE when the value did
+ * not change (old and new compare equal; NULL is ""), so an unrelated config
+ * change keeps them: Signal K sends the variation and the waypoint name only
+ * when they change. */
+typedef enum {
+    ST_SK_SRC_DROP_NONE = 0,
+    ST_SK_SRC_DROP_VARIATION = 1u << 0,
+    ST_SK_SRC_DROP_COURSE = 1u << 1,
+} st_sk_src_drop_t;
+unsigned st_sk_src_drop_on_change(int f, const char *old_val, const char *new_val);
 
 /* Age state (st_sk_age_t) per subscription, except that the paths of one
  * course family share one: they come from the same sources with the same
@@ -375,6 +401,15 @@ typedef struct {
  * source, or a clock set forward, and is accepted. */
 bool st_sk_age_fresh(st_sk_age_t *a, int64_t *newest_off, const char *source, const char *timestamp, int64_t now_ms,
                      uint32_t limit_ms);
+
+/* A changed filter (st_sk_src_drop_t bits d, st_sk_src_drop_on_change())
+ * empties the age states (age[ST_SK_N_AGE], by st_sk_age_index()) of every
+ * subscription that filter feeds: the variation path for VARIATION, the
+ * three course families for COURSE. Else sources of the old filter, now
+ * blocked, keep their entries until they are past the limit (10 min for the
+ * variation), and the newly selected source is refused while all
+ * ST_SK_AGE_SOURCES entries are taken. The others are left as they are. */
+void st_sk_age_drop(st_sk_age_t *age, unsigned d);
 
 /* Magnetic fallback decision. Times are ms on one clock; ST_SK_NEVER = no
  * value yet. The magnetic value is derived (true - variation, wrapped to
