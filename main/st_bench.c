@@ -170,6 +170,8 @@ static void print_stats(void)
            "native-pause %u | idle-wait max %.1f ms\n",
            U(s.tx_ok), U(s.tx_retried_ok), U(s.tx_collisions), U(s.tx_no_echo), U(s.tx_bus_busy), U(s.tx_dropped),
            U(s.stale_skips), U(s.native_pauses), (double)s.idle_wait_max_us / 1000.0);
+    st_con_printf("     one-off: sent %u  dropped %u  expired %u  queue-full %u\n", U(s.once_sent), U(s.once_dropped),
+           U(s.once_expired), U(s.once_queue_full));
     st_con_printf("     state: paused %s  bus-held-low %s  no-echo-pause %s | sim %s | idle %.1f ms | up %u s\n",
            s.paused ? "yes" : "no", s.bus_held_low ? "yes" : "no", s.no_echo_pause ? "yes" : "no",
 #if CONFIG_ST_BRIDGE_SIM

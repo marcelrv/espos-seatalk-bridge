@@ -222,6 +222,15 @@ uint8_t st_codec_encode(uint8_t cmd, st_value_get_fn get, void *arg, uint8_t *ou
  *  82: the text through st_codec_name4(). */
 uint8_t st_codec_encode_ex(uint8_t cmd, st_value_get_fn get, st_text_get_fn get_text, void *arg, uint8_t *out);
 
+/* Lamp level (30) -> `30 00 0Y`, Y = level * 4 (0 = L0 off, 4 = L1, 8 = L2,
+ * C = L3; Knauf rev. 3.23). The high nibble of byte 1 is 0, as in Knauf's
+ * layout (the ST50 sends 7 there, docs/datagrams.md, lamp level). Returns 3, or 0 for
+ * a level outside 0..3 or a NULL out. 30 is not sent periodically (its table
+ * entry has can_encode false): this is a one-off command for
+ * st_core_send_once_ex(). */
+#define ST_CODEC_LAMP_MAX 3
+uint8_t st_codec_encode_lamp(int level, uint8_t out[3]);
+
 /* Waypoint name -> the four characters of 82 (0x30..0x6F), NUL-terminated.
  * Leading and trailing spaces are dropped; a to z become A to Z; any other
  * character outside 0x30..0x6F becomes ST_CODEC_NAME_SUBST (a UTF-8 sequence

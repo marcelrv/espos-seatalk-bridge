@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "st_codec.h"
+#include "st_link.h"
 #include "test_util.h"
 
 #define ST_PI 3.14159265358979323846
@@ -3050,6 +3051,45 @@ static void check_name4(const char *in, const char *want, int line)
     }
 }
 
+/* 30: lamp level, a one-off command (st_codec_encode_lamp), Knauf layout
+ * 30 X0 0Y with X = 0. */
+static void test_send_lamp(void)
+{
+    static const uint8_t want[4][3] = {
+        {0x30, 0x00, 0x00}, /* L0, off */
+        {0x30, 0x00, 0x04}, /* L1 */
+        {0x30, 0x00, 0x08}, /* L2 */
+        {0x30, 0x00, 0x0C}, /* L3 */
+    };
+    uint8_t b[ST_MAX_DATAGRAM];
+    st_decoded_t d;
+    for (int lvl = 0; lvl <= ST_CODEC_LAMP_MAX; lvl++) {
+        memset(b, 0xAA, sizeof b);
+        CHECK_EQ_INT(st_codec_encode_lamp(lvl, b), 3);
+        CHECK_EQ_MEM(b, want[lvl], 3);
+        CHECK_EQ_INT(b[3], 0xAA); /* nothing written past the datagram */
+        /* the length nibble agrees with the table, and the decoder reads it back */
+        CHECK_EQ_INT(st_datagram_len(b[1]), 3);
+        CHECK_EQ_INT(dec(b, 3, &d), ST_DEC_OK);
+        CHECK_EQ_INT(d.n, 1);
+        CHECK_EQ_INT(d.v[0].q, ST_Q_LAMP_LEVEL);
+        CHECK_NEAR(d.v[0].value, lvl, 0);
+    }
+    /* levels outside 0..3 are refused and leave out untouched */
+    static const int bad[] = {-1, 4, 5, 12, 255, -128, 0x7FFFFFFF, -0x7FFFFFFF - 1};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        memset(b, 0xAA, sizeof b);
+        CHECK_EQ_INT(st_codec_encode_lamp(bad[i], b), 0);
+        CHECK_EQ_INT(b[0], 0xAA);
+        CHECK_EQ_INT(b[2], 0xAA);
+    }
+    CHECK_EQ_INT(st_codec_encode_lamp(1, NULL), 0);
+    /* still not a periodic type: the scheduler never sends 30 */
+    const st_dgram_info_t *info = st_codec_info(0x30);
+    CHECK(info && info->can_decode && !info->can_encode);
+    CHECK_EQ_INT(st_codec_encode(0x30, NULL, NULL, b), 0);
+}
+
 static void test_send_waypoint_name(void)
 {
     uint8_t o[18];
@@ -3172,5 +3212,6 @@ int main(void)
     RUN(test_roundtrip_sweep);
     RUN(test_send_waypoint_nav);
     RUN(test_send_waypoint_name);
+    RUN(test_send_lamp);
     return test_report();
 }

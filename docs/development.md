@@ -126,6 +126,9 @@ Returns live bus health and aggregate counters:
   "tx_ok": 95,
   "tx_collisions": 0,
   "tx_dropped": 0,
+  "once_sent": 2,
+  "once_dropped": 0,
+  "once_expired": 0,
   "sk_published": 120,
   "sk_received": 95,
   "sk_own_ignored": 0,
@@ -133,6 +136,8 @@ Returns live bus health and aggregate counters:
   "sk_stale": 0
 }
 ```
+
+`once_*` count the one-off datagrams (a lamp level PUT): sent, given up after collisions or a no-echo, and dropped at their expiry without being sent. The bench console's `t` command shows them too, with `queue-full`.
 
 Diagnostics are also published to Signal K under `espos.<hostname>.seatalk.*` every 10 s (excluding `sk_filtered` and `sk_stale`).
 

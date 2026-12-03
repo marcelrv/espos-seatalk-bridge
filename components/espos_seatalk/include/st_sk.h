@@ -26,6 +26,12 @@
  *   SOG is sent as boat speed (20) and COG as heading (89/9C), for displays
  *   without SOG/COG pages; fallback only while STW/heading is stale.
  *
+ * Lamp level (30): a forwarded 30 is published on the bridge-specific path
+ *   environment.seatalk.lampLevel (0 = off to 3). With config "lamp_put" on
+ *   (off by default) a Signal K PUT on that path sends one 30 to the bus
+ *   (st_core_send_once(), with its expiry), never periodically; m_30 governs
+ *   only the receiving side.
+ *
  * Config: NVS namespace "seatalk" (config/seatalk.json, edited in the espOS
  *   web UI): per datagram type the mode and period, per quantity the source
  *   filter, plus idle wait, jitter, stale timeout. Applied at start and on
@@ -88,7 +94,7 @@ typedef struct {
  * also before st_sk_start() (all zero); 0 rows in builds without the
  * adapter. ST_SK_MAX_IN_PATHS / ST_SK_MAX_OUT_PATHS are always enough. */
 #define ST_SK_MAX_IN_PATHS 33
-#define ST_SK_MAX_OUT_PATHS 39
+#define ST_SK_MAX_OUT_PATHS 40
 size_t st_sk_get_in_stats(st_sk_in_stats_t *out, size_t max);
 size_t st_sk_get_out_stats(st_sk_out_stats_t *out, size_t max);
 

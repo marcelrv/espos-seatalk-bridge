@@ -26,11 +26,13 @@ static const char *TAG = "st_core";
 typedef struct {
     uint8_t len;
     uint8_t b[ST_MAX_DATAGRAM];
+    int64_t expires_us; /* esp_timer time; no attempt starts at or after it */
 } once_item_t;
 
 /* SEND_STALE: a periodic 82/85 frame no longer matched what is held after
- * the quiet-bus wait (st_sched_recheck): not sent, nothing counted. */
-typedef enum { SEND_OK, SEND_COLLISION, SEND_NO_ECHO, SEND_BUSY, SEND_STALE } send_result_t;
+ * the quiet-bus wait (st_sched_recheck): not sent, nothing counted.
+ * SEND_EXPIRED: a one-off reached its expiry while waiting: not sent. */
+typedef enum { SEND_OK, SEND_COLLISION, SEND_NO_ECHO, SEND_BUSY, SEND_STALE, SEND_EXPIRED } send_result_t;
 
 static st_core_config_t s_cfg;
 static SemaphoreHandle_t s_lock; /* guards everything below except the task-only state */
@@ -54,7 +56,7 @@ static volatile bool s_paused;
 /* task-only */
 static st_link_t s_link;
 static int64_t s_low_since_ms; /* 0 = line not low */
-static int64_t s_no_echo_until_ms;
+static int64_t s_no_echo_until_ms; /* written by the task under s_lock; st_core_send_once_ex() reads it under s_lock */
 
 /* self-test handshake */
 static SemaphoreHandle_t s_selftest_done;
@@ -175,8 +177,11 @@ static bool may_send(void)
  * on top of the idle wait (spec 5.2 rule 2). recheck: b is a periodic
  * datagram of the scheduler (b holds ST_MAX_DATAGRAM bytes); after the wait,
  * which can be long, st_sched_recheck() re-encodes an 82/85 from what is held
- * now, or refuses it (SEND_STALE). */
-static send_result_t send_polite(uint8_t *b, uint8_t len, uint8_t retries, bool recheck)
+ * now, or refuses it (SEND_STALE). One-off items never use recheck.
+ * expires_us (0 = none) cuts the wait short: a one-off whose expiry passes
+ * while it waits for a quiet bus, or before st_phy_send(), gives SEND_EXPIRED
+ * and is not sent. */
+static send_result_t send_polite(uint8_t *b, uint8_t len, uint8_t retries, bool recheck, int64_t expires_us)
 {
     LOCK();
     uint32_t quiet = s_idle_us + rand_range(0, s_jitter_us);
@@ -188,7 +193,11 @@ static send_result_t send_polite(uint8_t *b, uint8_t len, uint8_t retries, bool 
      * handled promptly, and the PHY's RX ring never has to hold more than
      * one slice of a busy bus (it is sized for that, see st_phy.c). */
     const int64_t t0 = esp_timer_get_time();
-    const int64_t deadline = t0 + (int64_t)ST_CORE_QUIET_TIMEOUT_MS * 1000;
+    int64_t deadline = t0 + (int64_t)ST_CORE_QUIET_TIMEOUT_MS * 1000;
+    const bool expiry_first = expires_us > 0 && expires_us < deadline;
+    if (expiry_first) {
+        deadline = expires_us;
+    }
     bool quiet_ok = false;
     for (;;) {
         if (st_phy_wait_quiet(quiet, ST_CORE_WAIT_SLICE_MS)) {
@@ -201,6 +210,9 @@ static send_result_t send_polite(uint8_t *b, uint8_t len, uint8_t retries, bool 
         }
     }
     const uint32_t waited = (uint32_t)(esp_timer_get_time() - t0);
+    if (!quiet_ok && expiry_first) {
+        return SEND_EXPIRED; /* the bus was not shown busy for the full timeout */
+    }
 
     LOCK();
     if (waited > s_st.idle_wait_max_us) {
@@ -220,6 +232,11 @@ static send_result_t send_polite(uint8_t *b, uint8_t len, uint8_t retries, bool 
         if (!len) {
             return SEND_STALE;
         }
+    }
+    /* The bus can go quiet only after the expiry, or the task can be
+     * preempted after the checks: never send an expired one-off. */
+    if (expires_us > 0 && esp_timer_get_time() >= expires_us) {
+        return SEND_EXPIRED;
     }
 
     const st_tx_result_t r = st_phy_send(b, len, NULL);
@@ -259,14 +276,25 @@ static void count_result(send_result_t r, uint8_t retries)
     UNLOCK();
 }
 
-/* One-off datagram with the full retry rules. */
+/* One-off datagram with the full retry rules, but no attempt (first or
+ * retry) once it has expired. */
 static void send_once_item(const once_item_t *it)
 {
     for (uint8_t retries = 0;; retries++) {
         process_rx();
-        uint8_t b[sizeof it->b];
-        memcpy(b, it->b, sizeof b);
-        const send_result_t r = send_polite(b, it->len, retries, false);
+        send_result_t r = SEND_EXPIRED;
+        if (esp_timer_get_time() < it->expires_us) {
+            uint8_t b[sizeof it->b];
+            memcpy(b, it->b, sizeof b);
+            r = send_polite(b, it->len, retries, false, it->expires_us);
+        }
+        if (r == SEND_EXPIRED) {
+            LOCK();
+            s_st.once_expired++;
+            UNLOCK();
+            ESP_LOGW(TAG, "one-off %02X expired before it could be sent: dropped", it->b[0]);
+            return;
+        }
         count_result(r, retries);
         if (r == SEND_COLLISION && retries < ST_SCHED_MAX_RETRIES) {
             continue;
@@ -296,7 +324,7 @@ static bool send_periodic(int64_t *next_due)
         return false;
     }
 
-    const send_result_t r = send_polite(buf, len, retries, true);
+    const send_result_t r = send_polite(buf, len, retries, true, 0);
     if (r == SEND_STALE) {
         return true; /* the slot stays due: st_sched_next() decides again */
     }
@@ -337,7 +365,7 @@ static void run_selftest(st_selftest_result_t *res)
         for (int i = 0; i < 16; i++) {
             buf[2 + i] = (uint8_t)(idx * 16 + i);
         }
-        const send_result_t r = may_send() ? send_polite(buf, SELFTEST_LEN, 0, false) : SEND_BUSY;
+        const send_result_t r = may_send() ? send_polite(buf, SELFTEST_LEN, 0, false, 0) : SEND_BUSY;
         switch (r) {
         case SEND_OK:
             res->ok++;
@@ -611,15 +639,25 @@ double st_core_planned_rate(void)
     return r;
 }
 
-esp_err_t st_core_send_once(const uint8_t *b, uint8_t len, st_prio_t prio)
+esp_err_t st_core_send_once_ex(const uint8_t *b, uint8_t len, st_prio_t prio, uint32_t max_age_ms)
 {
-    if (!b || len < 3 || len > ST_MAX_DATAGRAM || len != st_datagram_len(b[1])) {
+    if (!b || len < 3 || len > ST_MAX_DATAGRAM || len != st_datagram_len(b[1]) || max_age_ms == 0) {
         return ESP_ERR_INVALID_ARG;
     }
     if (!s_task) {
         return ESP_ERR_INVALID_STATE;
     }
-    once_item_t it = {.len = len};
+    /* Sending stopped right now: refuse instead of queueing a command that
+     * would only expire. The task ends a no-echo pause lazily (may_send()),
+     * so an elapsed one does not count. */
+    LOCK();
+    const bool stopped =
+        s_st.bus_held_low || (s_st.no_echo_pause && now_ms() < s_no_echo_until_ms);
+    UNLOCK();
+    if (stopped) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    once_item_t it = {.len = len, .expires_us = esp_timer_get_time() + (int64_t)max_age_ms * 1000};
     memcpy(it.b, b, len);
     if (xQueueSend(prio == ST_PRIO_HIGH ? s_once_hi : s_once_lo, &it, 0) != pdTRUE) {
         LOCK();
@@ -629,6 +667,11 @@ esp_err_t st_core_send_once(const uint8_t *b, uint8_t len, st_prio_t prio)
     }
     xTaskNotifyGive(s_task);
     return ESP_OK;
+}
+
+esp_err_t st_core_send_once(const uint8_t *b, uint8_t len, st_prio_t prio)
+{
+    return st_core_send_once_ex(b, len, prio, ST_CORE_ONCE_MAX_AGE_MS);
 }
 
 void st_core_pause(bool pause)

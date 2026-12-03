@@ -81,7 +81,28 @@ Every supported datagram type has its own `mode`:
 - **Value timeout (`stale_ms`):** Default `5000 ms`. If a Signal K value stops updating, the bridge stops sending it so your SeaTalk display blanks instead of showing a frozen number.
 - **Magnetic from true (`mag_fallback`):** Enabled by default. If magnetic heading or COG is missing, the bridge calculates it from true heading/COG minus `navigation.magneticVariation`.
 - **Substitutes (`stw_from_sog`, `hdg_from_cog`):** Optionally feed GPS SOG into boat speed (`20`) or COG into heading (`89`/`9C`), either as `fallback` (only when the primary sensor is stale) or `replace` (always). In `auto` mode, a native log or compass on the bus still wins.
+- **Lamp level from Signal K (`lamp_put`):** Off by default. Lets Signal K set the instruments' lamp (backlight) level; see [below](#lamp-level-from-signal-k). `m_30` only governs receiving the level from the bus.
 - **Quiet bus before sending (`idle_us`) & random extra wait (`jitter_us`):** Default `30 ms` + `0–4 ms`. Do not lower `idle_us` below `24 ms` — Raymarine ST50 instruments wait ~26 ms before talking and can be starved or livelocked if the bridge talks sooner.
+
+#### Lamp level from Signal K
+
+The lamp (backlight) level the instruments share with datagram `30` is published on `environment.seatalk.lampLevel` (`0` = off to `3`), a bridge-specific path (Signal K has none for it), whenever an instrument on the bus sends it and `m_30` forwards it (`to_sk`, `both` or `auto`).
+
+With **`lamp_put`** on (group *30 lamp*, **off by default**) the bridge also accepts a Signal K PUT on that path and sends `30 00 0Y` to the bus **once** (not on a timer); the other instruments follow it. Through the Signal K server's REST API, with a token of a user that may write:
+
+```sh
+TOKEN=$(curl -s -X POST http://<server>:3000/signalk/v1/auth/login \
+  -H 'Content-Type: application/json' -d '{"username":"<user>","password":"..."}' | jq -r .token)
+curl -s -X PUT http://<server>:3000/signalk/v1/api/vessels/self/environment/seatalk/lampLevel \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"value": 2}'
+```
+
+Over plain `http://` the password and the token cross the network unencrypted, so anyone on the same Wi-Fi can read them. Use `https://` if your Signal K server has TLS enabled, and log in as a user that only has the write permission this needs, not as the admin.
+
+- The server routes the PUT to the bridge only after the bridge has published the path on its current connection, which it does (`null` while the level is unknown) on every connect while `lamp_put` is on.
+- A level other than a whole number 0 to 3 is answered 400; a bus that is stopped (held low, no echo) or a full send queue 502; with `lamp_put` off 405.
+- 200 means the datagram was queued: a command that cannot go out within 2 s is dropped, never sent late. The `once_sent`, `once_dropped` and `once_expired` counters in `/api/v1/seatalk` are totals over all one-off sends: they show how many went out, were dropped or expired, not which outcome a particular command had.
+- `m_30` only governs receiving; sending is `lamp_put` alone. Whether all instruments accept a `30` from another device is still to be checked on the bench (see the [`30` notes](datagrams.md#lamp-level-30)).
 
 ### Hardware settings (`Config → SeaTalk hardware`)
 

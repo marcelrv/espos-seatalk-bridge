@@ -18,13 +18,14 @@
 extern "C" {
 #endif
 
-/* Quantity <-> Signal K path. LAMP_LEVEL has no row (no Signal K path). */
+/* Quantity <-> Signal K path. LAMP_LEVEL has a bridge-specific path (the
+ * specification has none): ST_SK_PATH_LAMP_LEVEL. */
 typedef struct {
     st_quantity_t q;
     const char *path;
 } st_sk_qpath_t;
 
-#define ST_SK_N_QPATHS 20
+#define ST_SK_N_QPATHS 21
 const st_sk_qpath_t *st_sk_qpaths(size_t *count);
 const char *st_sk_path_of(st_quantity_t q); /* NULL when q has no path */
 
@@ -144,6 +145,17 @@ double st_sk_wrap_2pi(double x);
 const char *st_sk_defective_path(uint8_t cmd);
 
 typedef enum { ST_SK_VAL_NUMBER = 0, ST_SK_VAL_NULL, ST_SK_VAL_BAD } st_sk_val_t;
+
+/* Instrument lamp level (30), 0 (off) to 3. Not in the Signal K
+ * specification: a bridge-specific path. Published from a forwarded 30, and
+ * the path of the PUT handler that sends 30 (config "lamp_put"). */
+#define ST_SK_PATH_LAMP_LEVEL "environment.seatalk.lampLevel"
+
+/* The value of a lamp level PUT -> 0..3. Only a JSON number that is a whole
+ * number in 0..ST_CODEC_LAMP_MAX ("2", "2.0", "2e0") is taken; null, a
+ * fraction, a string, a bool, anything out of range or trailing garbage is
+ * refused (false, *level untouched). */
+bool st_sk_parse_lamp_level(const char *value_json, int *level);
 
 /* value_json -> number | null | bad (object, string, bool, trailing garbage,
  * NaN/Inf, empty). *out is set only for NUMBER. */
