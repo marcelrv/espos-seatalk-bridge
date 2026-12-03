@@ -234,12 +234,14 @@ Heading encoding (53/89/9C): base `deg = (U & 3)*90 + (VW & 0x3F)*2 + corr`. Per
 **84 and 95** (9 bytes, decode only, period 0, no `p_` key):
 - Heading: as 9C (`U` high nibble of byte 1, `VW` byte 2), including the turning-right flag (`U & 8`).
 - Target heading: `((V & 0xC) >> 2) * 90 + XY / 2` degrees, with `V` the **high** nibble of `VW` (bits 6-7 of byte 2; the heading uses the low 6 bits and `U`, so the two do not overlap). Half degrees are kept; 360 or more is not published.
-- Rudder: `RR` as signed degrees, positive = starboard.
+- Rudder: `RR` as signed degrees, positive = starboard. Knauf: positive values steer right, `FE` = 2° left. The Signal K specification defines `steering.rudderAngle` as positive = rudder to starboard, so the sign is kept and only degrees become radians (as in 9C and SignalK's parser).
 - State from `Z` (low nibble of byte 4): `Z & 2` clear = standby, set = auto, then `Z & 4` = wind, then `Z & 8` = route (later wins). Published as `standby`, `auto`, `wind`, `route`.
 - 84 only: `M & 4` sets the off-course flag and `M & 8` the wind-shift flag (decoded, not published; see issue #14). 95 has no alarm byte.
 - The remaining bytes (`SS`, `TT`, high nibbles of bytes 4 and 5) are ignored.
-- A received 84 or 95 does **not** pause our 89/9C transmission: displays such as the ST50 read heading from 89, so an autopilot that sends 84 must not silence it. There is no scheduler change.
-- Both layouts come from Knauf rev. 3.23 and SignalK's parser; they are **not verified against a bus capture**, and 95 is not decoded by SignalK's parser at all.
+- 84 and 95 publish `navigation.headingMagnetic` and `steering.rudderAngle`, the same paths as 9C (and 89 for the heading). A pilot that sends both 84 and 9C therefore updates each path from both; both arrive under our source label, so Signal K shows whichever came last. Our own published values are never sent back to the bus (own-source rule, §7.2), so a pilot's 84 heading does not come back as our 89/9C.
+- A received 84 or 95 does **not** pause our 89/9C transmission: `auto` detects a native sender per datagram type, and 84 is not 89 or 9C. Displays such as the ST50 read heading from 89, so an autopilot that sends only 84 must not silence it. Whether a pilot's 84 should hold back our 9C (it carries the same heading and rudder) is an open question (§11); there is no scheduler change.
+- Both layouts come from Knauf rev. 3.23 and SignalK's parser; they are **not verified against a bus capture**, and 95 is not decoded by SignalK's parser at all. For 95 the field positions are Knauf's only (bytes 6 and 8 differ from 84: no `0M` alarm byte, no `SS`); it is decoded like 84 until a capture confirms it.
+- The host tests compare the decoder with a C copy of SignalK's `0x84.ts` for every `U`, `VW`, `XY`, `Z` and `RR`. The only differences are ours on purpose: the heading wraps into 0..360 and a target of 360 or more is left out.
 
 **99** (3 bytes, period 0 by default, sendable): `XX` is a signed byte in degrees, positive = **west**; Signal K is east positive, so the published value is −XX in radians (`01` = −1°, `FF` = +1°, `00` = +0). The attribute nibble of byte 1 is ignored. It is sent about every 10 s and only when variation is set on the instrument; no `99` means unknown. Besides being published, a forwarded 99 is also handed to the magnetic fallback (§7.2). Sending: the Signal K variation (radians, east positive) is negated, rounded to whole degrees and clamped to -127..127; `99 00 XX` with byte 1 = `00`, never a negative zero. Send period 0 by default (opt-in, see §7.2). The layout comes from Knauf rev. 3.23 and SignalK's parser and is **not verified against a bus capture**.
 
@@ -371,3 +373,4 @@ Run with the st50-emulator board as the test partner, or with the new firmware i
 3. **Your boat's setup:** which datagram types to set to `to_bus` or `both`, for example wind from an NMEA 2000 sensor, or GPS SOG/COG. With `auto` everything works without configuring anything.
 4. **The `30 70 0X` high nibble:** is it a device ID? Log it per device; it may identify senders.
 5. **Chip:** v1 is the classic ESP32. Decide whether S3/C3 boards are wanted later (that needs PHY re-validation, §3.6).
+6. **Autopilot 84 and our 9C:** an autopilot's 84 carries heading and rudder, as our 9C does, but `auto` mode does not treat it as a native 9C sender, so the bridge keeps sending 89/9C next to a pilot (§6.1). Decide, after a capture on a boat with a pilot, whether a received 84 should hold back our 9C (89 must stay for the ST50).
