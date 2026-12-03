@@ -5,24 +5,19 @@
 @media (prefers-color-scheme: dark) { :root { --st-tx: #9775fa; } }
 
 /* SeaTalk bus activity dot next to the SeaTalk tab, matching espOS's .dot on WiFi and SignalK. */
-:root[data-st-bus] header.top nav a[href="/seatalk"]::after,
-:root[data-st-bus] header.top nav a[href$="?page=/seatalk"]::after {
+header.top nav a[data-st-bus]::after {
   content: "";
   width: 8px;
   height: 8px;
   border-radius: 50%;
   display: inline-block;
 }
-:root[data-st-bus="both"] header.top nav a[href="/seatalk"]::after,
-:root[data-st-bus="both"] header.top nav a[href$="?page=/seatalk"]::after { background: var(--ok); }
-:root[data-st-bus="rx"] header.top nav a[href="/seatalk"]::after,
-:root[data-st-bus="rx"] header.top nav a[href$="?page=/seatalk"]::after { background: var(--accent); }
-:root[data-st-bus="tx"] header.top nav a[href="/seatalk"]::after,
-:root[data-st-bus="tx"] header.top nav a[href$="?page=/seatalk"]::after { background: var(--st-tx); }
-:root[data-st-bus="idle"] header.top nav a[href="/seatalk"]::after,
-:root[data-st-bus="idle"] header.top nav a[href$="?page=/seatalk"]::after { background: var(--warn); }
-:root[data-st-bus="fault"] header.top nav a[href="/seatalk"]::after,
-:root[data-st-bus="fault"] header.top nav a[href$="?page=/seatalk"]::after { background: var(--bad); }
+header.top nav a[data-st-bus="both"]::after { background: var(--ok); }
+header.top nav a[data-st-bus="rx"]::after { background: var(--accent); }
+header.top nav a[data-st-bus="tx"]::after { background: var(--st-tx); }
+header.top nav a[data-st-bus="warn"]::after,
+header.top nav a[data-st-bus="idle"]::after { background: var(--warn); }
+header.top nav a[data-st-bus="fault"]::after { background: var(--bad); }
 
 .st-val { color: var(--fg); border-bottom: 1px dotted var(--muted); }
 .st-val:hover { color: var(--accent); border-bottom-color: var(--accent); }

@@ -9,7 +9,7 @@ export interface BusStatus {
   rx_datagrams: number; rx_errors: number; tx_ok: number; tx_collisions: number; tx_dropped: number;
 }
 
-export type BusActivity = "fault" | "idle" | "rx" | "tx" | "both";
+export type BusActivity = "fault" | "warn" | "idle" | "rx" | "tx" | "both";
 
 export interface ActivityTracker {
   prevRx: number | null;
@@ -49,13 +49,19 @@ export function updateActivity(
 
 /** Map bus health flags and recent RX/TX activity to a nav-dot state and tooltip. */
 export function classifyBus(
-  bus: Pick<BusStatus, "running" | "bus_held_low" | "no_echo_pause">,
+  bus: Pick<BusStatus, "running" | "bus_held_low" | "no_echo_pause" | "paused">,
   rxActive: boolean,
   txActive: boolean,
 ): { state: BusActivity; label: string } {
   if (!bus.running) return { state: "fault", label: "SeaTalk: bus stopped" };
   if (bus.bus_held_low) return { state: "fault", label: "SeaTalk: bus held low" };
-  if (bus.no_echo_pause) return { state: "fault", label: "SeaTalk: no echo (sending paused)" };
+  if (bus.no_echo_pause) return { state: "warn", label: "SeaTalk: no echo (sending paused)" };
+  if (bus.paused) {
+    return {
+      state: "warn",
+      label: rxActive ? "SeaTalk: receiving (sending paused)" : "SeaTalk: sending paused",
+    };
+  }
   if (rxActive && txActive) return { state: "both", label: "SeaTalk: receiving and sending" };
   if (rxActive) return { state: "rx", label: "SeaTalk: receiving from bus" };
   if (txActive) return { state: "tx", label: "SeaTalk: sending to bus" };

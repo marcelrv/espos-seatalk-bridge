@@ -5,12 +5,20 @@ import { describe, it } from "node:test";
 import { ACTIVITY_WINDOW_MS, classifyBus, createTracker, updateActivity } from "./bus_state.ts";
 
 void describe("classifyBus", () => {
-  const healthy = { running: true, bus_held_low: false, no_echo_pause: false };
+  const healthy = { running: true, bus_held_low: false, no_echo_pause: false, paused: false };
 
-  void it("reports fault when bus is stopped, held low, or in no-echo pause", () => {
+  void it("reports fault when bus is stopped or held low", () => {
     assert.equal(classifyBus({ ...healthy, running: false }, true, true).state, "fault");
     assert.equal(classifyBus({ ...healthy, bus_held_low: true }, true, true).state, "fault");
-    assert.equal(classifyBus({ ...healthy, no_echo_pause: true }, true, false).state, "fault");
+  });
+
+  void it("reports warn when sending is paused or in no-echo pause", () => {
+    assert.equal(classifyBus({ ...healthy, no_echo_pause: true }, true, false).state, "warn");
+    assert.equal(classifyBus({ ...healthy, paused: true }, false, false).state, "warn");
+    assert.deepEqual(
+      classifyBus({ ...healthy, paused: true }, true, false),
+      { state: "warn", label: "SeaTalk: receiving (sending paused)" },
+    );
   });
 
   void it("distinguishes both, rx, tx, and idle when healthy", () => {

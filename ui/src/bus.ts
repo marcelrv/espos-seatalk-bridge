@@ -6,7 +6,7 @@
 // Polls GET /api/v1/seatalk while the browser is authenticated and the tab is
 // visible, tracks recent RX/TX activity over a rolling window, and reflects
 // the bus state on the "SeaTalk" tab in espOS's navigation bar via
-// document.documentElement.dataset.stBus (styled in seatalk.css).
+// data-st-bus and title on the tab's anchor (styled in seatalk.css).
 import { useEffect, useState } from "preact/hooks";
 import { ApiFailure, authStore, errText, get } from "../../espos/ui/src/api";
 import { hrefFor } from "../../espos/ui/src/router";
@@ -50,22 +50,40 @@ function emit() {
   for (const l of listeners) l();
 }
 
+function findSeatalkLink(): HTMLAnchorElement | null {
+  const nav = document.querySelector("header.top nav");
+  if (!nav) return null;
+  const want = hrefFor("/seatalk");
+  for (const a of nav.querySelectorAll<HTMLAnchorElement>("a")) {
+    if (a.getAttribute("href") === want) return a;
+  }
+  return null;
+}
+
 function applyNavDot(activity: BusActivity | undefined, label: string) {
   if (typeof document === "undefined") return;
-  const root = document.documentElement;
+  const link = findSeatalkLink();
+  if (!link) return;
   if (activity) {
-    if (root.dataset["stBus"] !== activity) root.dataset["stBus"] = activity;
-  } else if ("stBus" in root.dataset) {
-    delete root.dataset["stBus"];
+    if (link.dataset["stBus"] !== activity) link.dataset["stBus"] = activity;
+  } else if ("stBus" in link.dataset) {
+    delete link.dataset["stBus"];
   }
-  const link = document.querySelector<HTMLAnchorElement>(`header.top nav a[href="${hrefFor("/seatalk")}"]`);
-  if (link) {
-    if (label) {
-      if (link.title !== label) link.title = label;
-    } else if (link.hasAttribute("title")) {
-      link.removeAttribute("title");
-    }
+  if (label) {
+    if (link.title !== label) link.title = label;
+  } else if (link.hasAttribute("title")) {
+    link.removeAttribute("title");
   }
+}
+
+function setPollError(msg: string) {
+  snapshot = {
+    ...snapshot,
+    error: msg,
+    activity: "fault",
+    label: `SeaTalk: status unavailable – ${msg}`,
+  };
+  emit();
 }
 
 function pollOnce() {
@@ -79,8 +97,7 @@ function pollOnce() {
     (v) => {
       if (myGen !== gen) return;
       if (!v) {
-        snapshot = { ...snapshot, error: "unexpected answer" };
-        emit();
+        setPollError("unexpected answer");
         return;
       }
       const act = updateActivity(tracker, v, Date.now());
@@ -96,8 +113,7 @@ function pollOnce() {
     },
     (e: unknown) => {
       if (myGen !== gen) return;
-      snapshot = { ...snapshot, error: failText(e) };
-      emit();
+      setPollError(failText(e));
     },
   ).finally(() => {
     inFlight = false;
@@ -126,6 +142,27 @@ function syncAuth() {
   }
 }
 
+/** Observe only #app (shallow) and header.top nav (shallow) so page content re-renders never trigger work. */
+function watchNav() {
+  const app = document.getElementById("app");
+  if (!app || typeof MutationObserver === "undefined") return;
+  let observedNav: Element | null = null;
+  const navObserver = new MutationObserver(() => {
+    applyNavDot(snapshot.activity, snapshot.label);
+  });
+  const attachNav = () => {
+    const nav = app.querySelector("header.top nav");
+    if (nav !== observedNav) {
+      navObserver.disconnect();
+      observedNav = nav;
+      if (nav) navObserver.observe(nav, { childList: true });
+    }
+    applyNavDot(snapshot.activity, snapshot.label);
+  };
+  new MutationObserver(attachNav).observe(app, { childList: true });
+  attachNav();
+}
+
 /** Start the menu-bar bus status poller. Call once before mount(). */
 export function startBusMonitor(): void {
   if (started || typeof document === "undefined") return;
@@ -135,14 +172,7 @@ export function startBusMonitor(): void {
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) pollOnce();
   });
-  // Re-apply the tooltip if espOS mounts or re-renders the header nav after
-  // login or after gated routes resolve.
-  const app = document.getElementById("app");
-  if (app && typeof MutationObserver !== "undefined") {
-    new MutationObserver(() => {
-      if (snapshot.label) applyNavDot(snapshot.activity, snapshot.label);
-    }).observe(app, { childList: true, subtree: true });
-  }
+  watchNav();
 }
 
 /** Subscribe to the shared /api/v1/seatalk snapshot. */
