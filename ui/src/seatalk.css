@@ -5,12 +5,30 @@
 @media (prefers-color-scheme: dark) { :root { --st-tx: #9775fa; } }
 
 /* SeaTalk bus activity dot next to the SeaTalk tab, matching espOS's .dot on WiFi and SignalK. */
+header.top nav a[data-st-bus] { position: relative; }
 header.top nav a[data-st-bus]::after {
   content: "";
   width: 8px;
   height: 8px;
   border-radius: 50%;
   display: inline-block;
+}
+header.top nav a[data-st-tip]:focus-visible::before {
+  content: attr(data-st-tip);
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  padding: .25rem .5rem;
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, .15);
+  font-size: 12px;
+  font-weight: 400;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 3;
 }
 header.top nav a[data-st-bus="both"]::after { background: var(--ok); }
 header.top nav a[data-st-bus="rx"]::after { background: var(--accent); }

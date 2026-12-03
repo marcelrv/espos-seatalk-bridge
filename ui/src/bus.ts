@@ -71,8 +71,12 @@ function applyNavDot(activity: BusActivity | undefined, label: string) {
   }
   if (label) {
     if (link.title !== label) link.title = label;
-  } else if (link.hasAttribute("title")) {
-    link.removeAttribute("title");
+    if (link.getAttribute("aria-label") !== label) link.setAttribute("aria-label", label);
+    if (link.dataset["stTip"] !== label) link.dataset["stTip"] = label;
+  } else {
+    if (link.hasAttribute("title")) link.removeAttribute("title");
+    if (link.hasAttribute("aria-label")) link.removeAttribute("aria-label");
+    if ("stTip" in link.dataset) delete link.dataset["stTip"];
   }
 }
 
