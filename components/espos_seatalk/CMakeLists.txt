@@ -42,7 +42,7 @@ espos_has_component(_have_net espos_net)
 if(_have_sk AND _have_cfg AND _have_net)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE ESPOS_SEATALK_HAVE_SK=1)
     if(_have_event)
-        # restates raised arrival notifications when the Signal K stream reconnects
+        # restates raised arrival and alarm notifications when the Signal K stream reconnects
         target_compile_definitions(${COMPONENT_LIB} PRIVATE ESPOS_SEATALK_HAVE_EVENT=1)
     endif()
 endif()

@@ -11,18 +11,20 @@
  *    espos_sk_publish_*(), and hands a variation from the bus (99) to the
  *    stream task under the s_mux spinlock (s_bus_var*). The position and
  *    date/time state (s_pair, s_dt) is touched only there, so it needs no
- *    lock. The destination name and arrival state (s_name, s_arrival) is
- *    also touched by the "st_sk" task's housekeeping, so both hold the
- *    s_note_mtx mutex while they change it and publish (only non-blocking
+ *    lock. The destination name, arrival and alarm state (s_name, s_arrival,
+ *    s_alarms) is also touched by the "st_sk" task's housekeeping, so both
+ *    hold the s_note_mtx mutex while they change it and publish (only non-blocking
  *    espos_sk_publish_*() calls, so it is held briefly; one mutex for both
- *    keeps a raise and a clear of one path in order). s_a2_on is written by
- *    the "st_sk" task under s_note_mtx too, when it applies the config.
+ *    keeps a raise and a clear of one path in order). s_a2_on and s_alg_on
+ *    are written by the "st_sk" task under s_note_mtx too, when it applies the
+ *    config.
  *    s_restate is set by the event loop task when the stream reconnects and
  *    taken under s_mux.
  *  - on_sk() runs on espOS's Signal K stream task: it copies nothing it does
  *    not need, takes only st_core_set_value()'s short mutex and a short
- *    spinlock for the source filter, and never calls an espos_sk_* that
- *    waits. The fallback state (s_mag, s_var*) and s_age are touched only
+ *    spinlock for the source filter (and, for an update of notifications.mob,
+ *    s_note_mtx, held briefly by the others), and never calls an espos_sk_*
+ *    that waits. The fallback state (s_mag, s_var*) and s_age are touched only
  *    there, so they need no lock; the exception is the bus variation
  *    (s_bus_var*), written by on_rx() and copied by on_sk(), both under s_mux.
  *    A changed src_variation / src_course resets that state through
@@ -38,7 +40,7 @@
  *    the HTTP server task through st_sk_get_stats() / st_sk_get_in_stats() /
  *    st_sk_get_out_stats() without a lock. s_in is written by the stream task
  *    only. s_out and s_st.published are written by st_task and by the
- *    "st_sk" task (the arrival notifications), so count_published()
+ *    "st_sk" task (the arrival and alarm notifications), so count_published()
  *    increments them atomically. Aligned
  *    32-bit loads and stores are atomic on Xtensa and RISC-V, so a reader sees
  *    an old or a new count, never a torn one. Like s_st, no lock on the hot
@@ -135,18 +137,25 @@ static int64_t s_stw_native_ms = ST_SK_NEVER; /* STW last set from its own path 
 static int64_t s_hdg_native_ms = ST_SK_NEVER; /* heading last set (direct or derived) */
 
 /* Position and date/time pairing: st_task only (on_rx), so no lock. Destination
- * name and arrival: also the st_sk task, under s_note_mtx (see Threading). */
+ * name, arrival and alarms: also the st_sk task, under s_note_mtx (see
+ * Threading). */
 static st_sk_pair_t s_pair;
 static st_sk_dt_t s_dt;
 static st_sk_name_t s_name;
 static st_sk_arrival_t s_arrival;
+static st_sk_alarms_t s_alarms;
 /* A2 is not off (m_a2). Guarded by s_note_mtx. While false, no A2 updates the
  * arrival state and nothing is restated. Off until the config says otherwise,
  * like m_a2's default. */
 static bool s_a2_on;
-/* The stream reconnected: restate the raised arrival notifications (their
- * raise is published live, so one made while offline was dropped). Guarded by
- * s_mux. */
+/* The datagram that raises an alarm group is not off (m_00, m_66, m_84, m_6e;
+ * st_sk_alarm_group_of()). Guarded by s_note_mtx. While false, no datagram
+ * updates the group and nothing of it is restated. Off until the config is
+ * applied (their default is auto). */
+static bool s_alg_on[ST_SK_ALG_N];
+/* The stream reconnected: restate the raised arrival and alarm notifications
+ * (their raise is published live, so one made while offline was dropped).
+ * Guarded by s_mux. */
 static bool s_restate;
 
 /* Which course family feeds 85 and 82, and the waypoint identity and last
@@ -175,8 +184,8 @@ static esp_err_t publish_value(const char *path, const st_value_t *v)
 }
 
 /* One value published on path: the total and the path's own count. Called by
- * st_task and by the st_sk task (the arrival notifications), so atomic: a
- * plain ++ of one task could lose the other's increment. */
+ * st_task and by the st_sk task (the arrival and alarm notifications), so
+ * atomic: a plain ++ of one task could lose the other's increment. */
 static void count_published(const char *path)
 {
     (void)__atomic_fetch_add(&s_st.published, 1, __ATOMIC_RELAXED);
@@ -282,16 +291,137 @@ static void on_waypoint(const st_decoded_t *dec, int64_t now_ms)
     }
 }
 
+/* Whether the stream is up, and which connection it is: espOS counts every
+ * successful connection (reconnects, incremented before anything of the
+ * connection is delivered), so a value seen on the stream belongs to the
+ * count read in its callback. Polled, so it works in every build, with or
+ * without espos_event. espos_sk_ws_get_status() takes espos_sk's short
+ * status lock, which the stream task does not hold while it delivers. */
+static bool stream_conn(uint32_t *gen)
+{
+    espos_sk_ws_status_t ws;
+    if (espos_sk_ws_get_status(&ws) != ESP_OK) {
+        *gen = 0;
+        return false;
+    }
+    *gen = ws.reconnects;
+    return ws.connected;
+}
+
+/* Alarm and man overboard notifications: raised live and cleared through the
+ * buffer, as the arrival ones (publish_arrival()). A publish espos_sk rejects
+ * is retried by the housekeeping (st_sk_alarms_sent(), st_sk_alarms_retry()).
+ * The man overboard clear never comes here: it is held and sent live by
+ * publish_mob_clear(). Call with s_note_mtx held. */
+static void publish_alarms(const st_sk_note_t note[ST_SK_AL_N])
+{
+    static const espos_sk_pub_opts_t live = {.flags = ESPOS_SK_PUB_LIVE};
+    for (int i = 0; i < ST_SK_AL_N; i++) {
+        char json[ST_SK_JSON_ALARM_MAX];
+        const char *path = st_sk_alarm_path((st_sk_alarm_t)i);
+        if (!path || !st_sk_format_alarm((st_sk_alarm_t)i, note[i], s_alarms.silenced[i], json, sizeof json)) {
+            continue;
+        }
+        const esp_err_t err = note[i] == ST_SK_NOTE_RAISE ? espos_sk_publish_json_opts(NULL, path, json, &live)
+                                                          : espos_sk_publish_json(path, json);
+        if (err == ESP_OK) {
+            count_published(path);
+        }
+        st_sk_alarms_sent(&s_alarms, (st_sk_alarm_t)i, note[i], err == ESP_OK);
+    }
+}
+
+/* The man overboard clear, when st_sk_alarms_mob_step() says so: live, never
+ * through the offline buffer (what other sources write while the stream is
+ * down is not seen; a replayed clear could end their man overboard). Call
+ * with s_note_mtx held. */
+static void publish_mob_clear(int64_t now_ms, bool online)
+{
+    static const espos_sk_pub_opts_t live = {.flags = ESPOS_SK_PUB_LIVE};
+    if (s_alarms.mob_clear == ST_SK_MOBC_NONE || !st_sk_alarms_mob_step(&s_alarms, now_ms, online)) {
+        return;
+    }
+    char json[ST_SK_JSON_ALARM_MAX];
+    const char *path = st_sk_alarm_path(ST_SK_AL_MOB);
+    const bool ok = st_sk_format_alarm(ST_SK_AL_MOB, ST_SK_NOTE_CLEAR, false, json, sizeof json) &&
+                    espos_sk_publish_json_opts(NULL, path, json, &live) == ESP_OK;
+    if (ok) {
+        count_published(path);
+    }
+    st_sk_alarms_mob_sent(&s_alarms, ok);
+}
+
+/* Depth (00), wind (66) and autopilot (84) alarms, their acknowledgement (68)
+ * and man overboard (6E, 36). */
+static void on_alarms(uint8_t cmd, const st_decoded_t *dec, int64_t now_ms)
+{
+    st_sk_note_t note[ST_SK_AL_N];
+    const st_value_t *code = NULL;
+    for (uint8_t i = 0; i < dec->n && i < ST_DEC_MAX_VALUES; i++) {
+        if ((dec->v[i].q == ST_Q_WIND_ALARM || dec->v[i].q == ST_Q_ALARM_ACK) && dec->v[i].kind == ST_V_CODE) {
+            code = &dec->v[i];
+        }
+    }
+    const int group = st_sk_alarm_group_of(cmd);
+    if (group >= 0 && !s_alg_on[group]) {
+        return; /* one in flight while its datagram was turned off: dropped */
+    }
+    switch (cmd) {
+    case 0x00:
+        st_sk_alarms_update(&s_alarms, ST_SK_ALG_DEPTH, st_sk_depth_alarm_bits(dec->flags), now_ms, note);
+        break;
+    case 0x84:
+        st_sk_alarms_update(&s_alarms, ST_SK_ALG_PILOT, st_sk_pilot_alarm_bits(dec->flags), now_ms, note);
+        break;
+    case 0x66:
+        if (!code || code->q != ST_Q_WIND_ALARM) {
+            return;
+        }
+        st_sk_alarms_update(&s_alarms, ST_SK_ALG_WIND, st_sk_wind_alarm_bits(code->code), now_ms, note);
+        break;
+    case 0x68:
+        if (!code || code->q != ST_Q_ALARM_ACK || !st_sk_alarms_ack(&s_alarms, code->code, note)) {
+            return;
+        }
+        break;
+    case 0x6E:
+    case 0x36:
+        if (!(dec->flags & (ST_DF_MOB | ST_DF_MOB_CANCEL))) {
+            return;
+        }
+        st_sk_alarms_update(&s_alarms, ST_SK_ALG_MOB,
+                            (dec->flags & ST_DF_MOB) ? ST_SK_ALARM_BIT(ST_SK_AL_MOB) : 0u, now_ms, note);
+        break;
+    default:
+        return;
+    }
+    publish_alarms(note);
+}
+
 /* On every datagram, forwarded or not, and every HOUSEKEEP_MS from the st_sk
- * task (so a silent bus still clears): clear the arrival notifications when A2
- * stopped, restate them after a reconnect (only while A2 is on: turning it off
- * clears them, see set_a2_on()). Call with s_note_mtx held. */
+ * task (so a silent bus still clears): clear the arrival and alarm
+ * notifications whose datagram stopped (man overboard never times out),
+ * restate them after a reconnect (only while their datagram is on: turning it
+ * off clears them, see set_note_on()). Call with s_note_mtx held. */
 static void notification_housekeeping(int64_t now_ms)
 {
     st_sk_note_t note[ST_SK_ARR_N];
+    st_sk_note_t al[ST_SK_AL_N];
     bool restate;
+    uint32_t gen;
+    const bool online = stream_conn(&gen);
+    if (online) {
+        /* first, in every build: what was seen on an older connection is void */
+        st_sk_alarms_mob_connection(&s_alarms, gen, now_ms);
+    }
     if (st_sk_arrival_expire(&s_arrival, now_ms, note)) {
         publish_arrival(note);
+    }
+    if (st_sk_alarms_expire(&s_alarms, now_ms, al)) {
+        publish_alarms(al);
+    }
+    if (st_sk_alarms_retry(&s_alarms, al)) {
+        publish_alarms(al);
     }
     portENTER_CRITICAL(&s_mux);
     restate = s_restate;
@@ -300,19 +430,48 @@ static void notification_housekeeping(int64_t now_ms)
     if (restate && s_a2_on && st_sk_arrival_restate(&s_arrival, note)) {
         publish_arrival(note);
     }
+    if (restate && st_sk_alarms_restate(&s_alarms, al)) {
+        /* Nothing of an off group: set_note_on() emptied it and on_alarms()
+         * drops its datagrams, both under s_note_mtx. */
+        publish_alarms(al);
+    }
+    publish_mob_clear(now_ms, online);
 }
 
-/* m_a2 applied. Turned off: clear the raised arrival notifications now (through
- * the offline buffer, so the clear is not lost) instead of leaving them raised
- * until the hold runs out or restating them on a reconnect; a clear does not
- * advance a route. Config task. */
-static void set_a2_on(bool on)
+/* Which notification gate the mode of cmd sets: s_a2_on for A2, the alarm
+ * group's s_alg_on for 00, 66, 84 and 6E, else NULL. */
+static bool *note_gate(uint8_t cmd)
 {
-    st_sk_note_t note[ST_SK_ARR_N];
+    if (cmd == 0xA2) {
+        return &s_a2_on;
+    }
+    const int g = st_sk_alarm_group_of(cmd);
+    return g >= 0 ? &s_alg_on[g] : NULL;
+}
+
+/* m_a2 or an alarm datagram's mode applied. Turned off: clear its raised
+ * notifications now (through the offline buffer, so the clear is not lost)
+ * instead of leaving them raised until the hold runs out (man overboard has
+ * none) or restating them on a reconnect; a clear does not advance a route.
+ * Config task. */
+static void set_note_on(uint8_t cmd, bool on)
+{
+    bool *gate = note_gate(cmd);
+    if (!gate) {
+        return;
+    }
     xSemaphoreTake(s_note_mtx, portMAX_DELAY);
-    s_a2_on = on;
-    if (!on && st_sk_arrival_stop(&s_arrival, note)) {
-        publish_arrival(note);
+    *gate = on;
+    if (!on && cmd == 0xA2) {
+        st_sk_note_t note[ST_SK_ARR_N];
+        if (st_sk_arrival_stop(&s_arrival, note)) {
+            publish_arrival(note);
+        }
+    } else if (!on) {
+        st_sk_note_t al[ST_SK_AL_N];
+        if (st_sk_alarms_stop(&s_alarms, (st_sk_alg_t)st_sk_alarm_group_of(cmd), al)) {
+            publish_alarms(al);
+        }
     }
     xSemaphoreGive(s_note_mtx);
 }
@@ -361,6 +520,7 @@ static void on_rx(st_link_event_t ev, const st_datagram_t *dg, st_dec_status_t d
     on_gnss(dec);
     xSemaphoreTake(s_note_mtx, portMAX_DELAY);
     on_waypoint(dec, now_ms);
+    on_alarms(dg->b[0], dec, now_ms);
     xSemaphoreGive(s_note_mtx);
     if (dec->flags & ST_DF_SENSOR_DEFECTIVE) {
         const char *path = st_sk_defective_path(dg->b[0]);
@@ -611,6 +771,26 @@ static course_use_t on_course(const st_sk_sub_t *sub, double v, const char *text
     return COURSE_USED;
 }
 
+/* An update of notifications.mob: who wrote it last, for the man overboard
+ * clear (st_sk_alarms_mob_seen()). Our own updates are counted as own, as on
+ * every path, but are read too. No source filter and no age check. */
+static void on_mob_sk(const espos_sk_update_t *u, volatile in_count_t *c)
+{
+    const bool own = st_sk_is_own_source(u->source, s_host);
+    if (own) {
+        s_st.own_ignored++;
+        c->own++;
+    } else {
+        c->used++;
+    }
+    const st_sk_mob_sk_t v = st_sk_parse_mob(u->value_json);
+    uint32_t gen;
+    (void)stream_conn(&gen); /* the connection this value came on */
+    xSemaphoreTake(s_note_mtx, portMAX_DELAY);
+    st_sk_alarms_mob_seen(&s_alarms, own, v, gen);
+    xSemaphoreGive(s_note_mtx);
+}
+
 static void on_sk(const espos_sk_update_t *u, void *arg)
 {
     const st_sk_sub_t *sub = (const st_sk_sub_t *)arg;
@@ -621,6 +801,10 @@ static void on_sk(const espos_sk_update_t *u, void *arg)
     const size_t idx = (size_t)(sub - st_sk_subs(NULL));
     volatile in_count_t *c = &s_in[idx];
     c->received++;
+    if (sub->role == ST_SK_ROLE_MOB) {
+        on_mob_sk(u, c);
+        return;
+    }
     if (st_sk_is_own_source(u->source, s_host)) {
         s_st.own_ignored++;
         c->own++;
@@ -701,6 +885,8 @@ static void on_sk(const espos_sk_update_t *u, void *arg)
     case ST_SK_ROLE_DATETIME: /* unix seconds in both, see st_codec.h */
         set_q(ST_Q_TIME, is_null ? NAN : v);
         set_q(ST_Q_DATE, is_null ? NAN : v);
+        break;
+    case ST_SK_ROLE_MOB: /* on_mob_sk() */
         break;
     case ST_SK_ROLE_COURSE:
     case ST_SK_ROLE_WP_NAME:
@@ -811,26 +997,26 @@ static void apply_config(void)
         } else {
             c.period_ms = 0;
         }
-        /* A2 on: s_a2_on before st_core, so an A2 forwarded right after the
-         * mode changes is not dropped (one sent once would raise nothing).
-         * A2 off: after st_core, so no new A2 is forwarded once the state is
-         * cleared. s_a2_on is written only by this task, so reading it here
-         * needs no lock. */
-        const bool a2 = t->cmd == 0xA2;
-        const bool a2_was = s_a2_on;
-        const bool a2_on = c.mode != ST_MODE_OFF && c.mode != ST_MODE_TO_BUS;
-        if (a2 && a2_on) {
-            set_a2_on(true);
+        /* A notification gate (A2, an alarm group) on: set before st_core,
+         * so a datagram forwarded right after the mode changes is not dropped
+         * (an A2 sent once would raise nothing). Off: after st_core, so none
+         * is forwarded once the state is cleared. The gates are written only
+         * by this task, so reading one here needs no lock. */
+        const bool *gate = note_gate(t->cmd);
+        const bool gate_was = gate && *gate;
+        const bool fwd = c.mode != ST_MODE_OFF && c.mode != ST_MODE_TO_BUS;
+        if (gate && fwd) {
+            set_note_on(t->cmd, true);
         }
         const esp_err_t err = st_core_set_dgram_cfg(t->cmd, &c);
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "datagram %02X (%s): st_core refused mode %s period %u ms: %s", t->cmd, t->name,
                      st_mode_name(c.mode), (unsigned)c.period_ms, esp_err_to_name(err));
-            if (a2 && a2_on && !a2_was) {
-                set_a2_on(false); /* st_core kept the old mode, which is off */
+            if (gate && fwd && !gate_was) {
+                set_note_on(t->cmd, false); /* st_core kept the old mode, which is off */
             }
-        } else if (a2 && !a2_on) {
-            set_a2_on(false);
+        } else if (gate && !fwd) {
+            set_note_on(t->cmd, false);
         }
     }
 
@@ -1118,7 +1304,7 @@ esp_err_t st_sk_start(void)
 #ifdef ESPOS_SEATALK_HAVE_EVENT
     err = espos_event_subscribe(ESPOS_EVENT_SK_STREAM_CONNECTED, on_stream_connected, NULL);
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "stream event subscribe failed (%s): raised arrival notifications are not restated",
+        ESP_LOGW(TAG, "stream event subscribe failed (%s): raised notifications are not restated",
                  esp_err_to_name(err));
     }
 #endif
@@ -1246,6 +1432,7 @@ const char *st_sk_own_label(void)
 #include "st_sk_map.h"
 
 _Static_assert(ST_SK_N_SUBS == ST_SK_MAX_IN_PATHS, "update ST_SK_MAX_IN_PATHS in st_sk.h");
+_Static_assert(ST_SK_N_SUBS <= ESPOS_SK_MAX_SUBS, "more subscriptions than espOS allows");
 _Static_assert(ST_SK_N_OUT == ST_SK_MAX_OUT_PATHS, "update ST_SK_MAX_OUT_PATHS in st_sk.h");
 
 const char *st_sk_src_name(st_quantity_t q)

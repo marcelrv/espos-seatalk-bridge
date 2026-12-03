@@ -12,7 +12,7 @@ Complete reference of SeaTalk 1 datagrams supported by `espos-seatalk-bridge`, t
 
 | Cmd | Layout | Meaning | Signal K path(s) | Dir. | Default TX | ST50 ✓ |
 |---|---|---|---|---|---|---|
-| **`00`** | `00 02 YZ XX XX` | Depth below transducer (`XXXX/10` ft) | `environment.depth.belowTransducer` | ↔ | 1000 ms | ✓ |
+| **`00`** | `00 02 YZ XX XX` | Depth below transducer (`XXXX/10` ft); alarms: anchor (`Y & 8`), deep (`Z & 2`), shallow (`Z & 1`) | `environment.depth.belowTransducer`; alarms *(→ SK only)*: `notifications.instrument.ShallowDepth`, `.DeepDepth`, `.Anchor` | ↔ | 1000 ms | ✓ |
 | **`10`** | `10 01 XX YY` | Apparent wind angle (`XXYY/2` °, big-endian) | `environment.wind.angleApparent` | ↔ | 500 ms | ✓ |
 | **`11`** | `11 01 XX 0Y` | Apparent wind speed (`(XX&0x7F) + Y/10` kn; `0x80` = m/s) | `environment.wind.speedApparent` | ↔ | 500 ms | ✓ |
 | **`20`** | `20 01 XX XX` | Speed through water (`XXXX/10` kn) | `navigation.speedThroughWater` | ↔ | 1000 ms | ✓ |
@@ -23,6 +23,7 @@ Complete reference of SeaTalk 1 datagrams supported by `espos-seatalk-bridge`, t
 | **`26`** | `26 04 XX XX YY YY DE` | Precise STW (`/100` kn, current & average) | `navigation.speedThroughWater` | ↔ | 0 (opt-in) | ✓ |
 | **`27`** | `27 01 XX XX` | Water temperature (`(XXXX − 100)/10` °C) | `environment.water.temperature` | ↔ | 5000 ms | ✓ |
 | **`30`** | `30 X0 0Y` | Instrument lamp level (`ST50` sends `30 70 0X`) | *(internal / optional)* | → SK | – | RX ✓ |
+| **`36`** | `36 00 01` | Cancel man overboard | clears `notifications.mob` | → SK | – | – |
 | **`50`** | `50 Z2 XX YY YY` | Latitude (`XX`° + `(YYYY&0x7FFF)/100`', bit 15 = S) | `navigation.position` *(paired with `51`)* | ↔ | 0 (opt-in) | – |
 | **`51`** | `51 Z2 XX YY YY` | Longitude (same format; bit 15 = **E**) | `navigation.position` *(paired with `50`)* | ↔ | 0 (opt-in) | – |
 | **`52`** | `52 01 XX XX` | Speed over ground (`XXXX/10` kn) | `navigation.speedOverGround` | ↔ | 1000 ms | ✓ |
@@ -31,11 +32,14 @@ Complete reference of SeaTalk 1 datagrams supported by `espos-seatalk-bridge`, t
 | **`56`** | `56 M1 DD YY` | UTC date (`2000 + YY`) | `navigation.datetime` *(paired with `54`)* | ↔ | 0 (opt-in) | – |
 | **`57`** | `57 S0 DD` | GPS satellite count (`S`); raw `DD` not published | `navigation.gnss.satellites` | → SK | – | – |
 | **`58`** | `58 Z5 LA XX YY LO QQ RR` | Raw (unfiltered) latitude + longitude | `navigation.position` *(fallback to `50`/`51`)* | → SK | – | – |
+| **`66`** | `66 00 XY` | Wind alarm: `X` apparent, `Y` true; `8` angle low, `4` angle high, `2` speed low, `1` speed high; `00` = ended (sent once) | `notifications.instrument.AWALow`, `.AWAHigh`, `.AWSLow`, `.AWSHigh`, `.TWALow`, `.TWAHigh`, `.TWSLow`, `.TWSHigh` | → SK | – | – |
+| **`68`** | `68 X1 YY 00` | Alarm acknowledged at an instrument (`X` = which alarm) | silences the raised notification *(no path of its own)* | → SK | – | – |
+| **`6E`** | `6E 07 00 00 00 00 00 00 00 00` | Man overboard | `notifications.mob` | → SK | – | – |
 | **`82`** | `82 05 XX xx YY yy ZZ zz` | Waypoint name (four 6-bit chars + complements) | `navigation.courseRhumbline.nextPoint.ID` | ↔ | 0 (opt-in) | – |
-| **`84`** | `84 U6 VW XY 0Z 0M RR SS TT` | Autopilot status (heading, target, rudder, mode) | `navigation.headingMagnetic`, `steering.autopilot.target.headingMagnetic`, `steering.rudderAngle`, `steering.autopilot.state` | → SK | – | – |
+| **`84`** | `84 U6 VW XY 0Z 0M RR SS TT` | Autopilot status (heading, target, rudder, mode); alarms: off course (`M & 4`), wind shift (`M & 8`) | `navigation.headingMagnetic`, `steering.autopilot.target.headingMagnetic`, `steering.rudderAngle`, `steering.autopilot.state`; alarms: `notifications.steering.autopilot.heading`, `.wind` | → SK | – | – |
 | **`85`** | `85 X6 XX VU ZW ZZ YF 00 yf` | Navigation to waypoint (XTE, bearing, distance) | `navigation.courseRhumbline.crossTrackError`, `.nextPoint.bearingTrue` / `.bearingMagnetic`, `.nextPoint.distance` | ↔ | 0 (opt-in) | – |
 | **`89`** | `89 U2 VW XY 2Z` | Compass heading (magnetic) | `navigation.headingMagnetic` | ↔ | 1000 ms | ✓ |
-| **`95`** | `95 U6 VW XY 0Z 00 RR 00 0T` | Autopilot status while adjusting a setting (replaces `84`) | Same as `84` | → SK | – | – |
+| **`95`** | `95 U6 VW XY 0Z 00 RR 00 0T` | Autopilot status while adjusting a setting (replaces `84`) | Same as `84`, except the alarm notifications | → SK | – | – |
 | **`99`** | `99 00 XX` | Compass magnetic variation (signed °, + = West) | `navigation.magneticVariation` *(east positive)* | ↔ | 0 (opt-in) | – |
 | **`9C`** | `9C U1 VW RR` | Compass heading (magnetic) + rudder angle | `navigation.headingMagnetic`, `steering.rudderAngle` | ↔ | 0 (opt-in) | ✓ |
 | **`A1`** | `A1 XD 49 49 GG HH II JJ C1 C2 C3 C4 C5 C6 C7 C8` | Destination waypoint name, in one or two records (`X`), joined by the bridge | `navigation.courseRhumbline.nextPoint.name` | → SK | – | – |
@@ -59,6 +63,7 @@ Base angle is `(U & 3) * 90 + (VW & 0x3F) * 2 + corr` degrees. Per Knauf rev. 3.
 - Decode-only (implemented from Knauf rev. 3.23 and cross-checked in host unit tests against Signal K's `0x84.ts` for every field combination; not yet verified against a live bus capture, and `95` is not decoded by Signal K's parser).
 - Extracts magnetic heading (using `9C` rules, wrapped into `0..360`), target heading (`((V & 0xC) >> 2) * 90 + XY / 2` °, half-degree precision; values ≥ 360 are omitted), signed rudder angle (`RR` in degrees, positive = starboard / steer right, `0xFE` = 2° left, converted to radians matching Signal K `steering.rudderAngle`), and autopilot state (`standby`, `auto`, `wind`, `route` from `Z`).
 - `84` and `95` publish to the same `navigation.headingMagnetic` and `steering.rudderAngle` paths as `9C` (and `89` for heading). Own-source loop prevention ensures values published from `84`/`95` never bounce back onto the bus as `89`/`9C`.
+- `84` only: `M & 4` is the off course alarm and `M & 8` the wind shift alarm; the Signal K adapter turns them into [notifications](architecture.md#alarm-and-man-overboard-notifications-00-66-84-68-6e-36). `95` has no alarm byte.
 - Receiving `84` or `95` does **not** pause the bridge's `89`/`9C` transmission (`auto` detects native senders per datagram type, and displays such as the ST50 read heading from `89`; whether `84` should pause `9C` remains an open question pending a real autopilot bus capture).
 
 ### Waypoint name (`82`) and navigation (`85`)
@@ -84,6 +89,16 @@ Base angle is `(U & 3) * 90 + (VW & 0x3F) * 2 + corr` degrees. Per Knauf rev. 3.
 - **`m_a2` is `off` by default** (unlike every other type): its notifications use the paths of signalk-server's course provider, and a raised `arrivalCircleEntered` can make Freeboard-SK advance its route. Enable it only when no Signal K course provider manages the route.
 - **`9E`** (waypoint definition, `9E FC 49 49 03 XX AA BB YY OO PP GG HH II JJ`) is **not decoded**: Knauf gives the latitude and longitude minutes as `AA + (BB & 0x1F) * 256` (and the same for `OO`, `PP`) but calls them "min&sec" without a scale. A received `9E` stays an unknown datagram (raw callback only) until a bus capture shows what that number means.
 
+### Alarms and man overboard (`00`, `66`, `68`, `6E`, `36`)
+- Implemented from Knauf rev. 3.23 only (Signal K's parser does not decode `36`, `66`, `68` or `6E`); **not verified against a bus capture**: in particular how often `6E` and `66` repeat while the condition lasts is not known.
+- `36`, `66`, `68` and `6E` are decode only, with no send period, and **on (`auto`) by default**, so a man overboard reaches Signal K without configuration. The `00` and `84` alarms follow `m_00` and `m_84`. The adapter turns all of them into [notifications](architecture.md#alarm-and-man-overboard-notifications-00-66-84-68-6e-36).
+- **`00` alarms:** besides the depth, `Y & 8` is the anchor alarm, `Z & 2` the deep alarm and `Z & 1` the shallow alarm (also when the sensor is defective, `Z & 4`). The anchor alarm is one bit: Knauf does not say whether the depth went below the shallow or above the deep anchor limit.
+- **`6E`** (10 bytes): man overboard, sent by an ST80. It carries no values. Knauf shows every other byte as `00`, but the decoder ignores them: a man overboard is never dropped for a byte whose meaning is unknown. Knauf says a "waypoint 999" `82 A5 40 BF 92 6D 24 DB` comes before it: that is an ordinary `82` (only the low nibble of `A5` is the length) and is published as `nextPoint.ID` = `999` like any other.
+- **`36`** (3 bytes): cancel man overboard. Only the exact form `36 00 01` is accepted; anything else is rejected as invalid, because a false cancel would lose a man overboard. The raise is lenient and the cancel strict on purpose.
+- **`66`** (3 bytes): wind alarm. `XY` (byte 2) is one code: `X` (apparent) and `Y` (true) each have `8` angle low, `4` angle high, `2` speed low, `1` speed high. `XY` = `00` means the alarm ended and, per Knauf, is sent only once. Byte 1 must be `00`; a high nibble there is not a form Knauf knows and is rejected.
+- **`68`** (4 bytes): an alarm was acknowledged with a keystroke at an instrument (Knauf: `68 X1 01 00` and `68 X1 03 00` from an ST80, `68 41 15 00` from an ST40 wind instrument). `X` is the alarm: 1 shallow, 2 deep, 3 anchor, 4 true wind speed high, 5 true wind speed low, 6 true wind angle high, 7 true wind angle low, 8 apparent wind speed high, 9 apparent wind speed low, A apparent wind angle high, B apparent wind angle low. Knauf's list is laid out badly; "True Wind High" and "Apparent Wind high" are read as the speed alarms since the angle alarms are listed separately, which fits the ST40 example (`X` = 4 for the wind-high alarm that `66` `Y & 1` causes on an ST40). `X` = 0 or C..F is rejected. `YY` (01, 03, 15) and byte 3 are not understood and ignored.
+- **`83`** (course computer failure, `83 07 XX 00 00 00 00 00 80 00 00`) is **not decoded**: Knauf prints 11 bytes, but attribute `07` means 10. Until a bus capture shows which is right, decoding it would either drop every real `83` as a length error or read a byte that is not there. A received `83` stays an unknown datagram (raw callback only).
+
 ### GPS position (`50`, `51`, `58`), time/date (`54`, `56`), and fix (`57`, `A5`)
 - Implemented from Knauf rev. 3.23 (not yet verified against a live bus capture).
 - **`50` / `51` / `54` / `56`** are opt-in for transmit (`p_XX = 0` by default) so firmware updates never inject unexpected GPS traffic onto a boat's bus.
@@ -96,6 +111,7 @@ Base angle is `(U & 3) * 90 + (VW & 0x3F) * 2 + corr` degrees. Per Knauf rev. 3.
 - Foreign `99` datagrams forwarded to Signal K also feed the bridge's [magnetic fallback](architecture.md#magnetic-fallback-mag_fallback).
 
 ### Planned / future
+- **`83` (course computer failure):** once a bus capture settles its length (see [above](#alarms-and-man-overboard-00-66-68-6e-36)).
 - **`9E` (waypoint definition):** once a bus capture gives the scale of its position (see [above](#destination-name-a1-and-arrival-a2)).
 - **`86` (keystrokes):** Autopilot control (`Auto`, `Standby`, `-1`, `+1`, `-10`, `+10`) via Signal K PUT handlers at `HIGH` priority.
 - **NMEA 0183 / `$STALK`:** Standalone TCP/UART `$STALK` raw stream and NMEA 0183 sentence output.

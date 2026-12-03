@@ -31,9 +31,10 @@ const char *st_sk_path_of(st_quantity_t q); /* NULL when q has no path */
 /* Every path the adapter publishes, for the per-path counters: the
  * st_sk_qpaths() rows in table order (0..ST_SK_N_QPATHS-1; the defective-
  * sensor paths are among them), then ST_SK_PATH_POSITION,
- * ST_SK_PATH_DATETIME, ST_SK_PATH_DEST_NAME, ST_SK_PATH_ARRIVAL_CIRCLE and
- * ST_SK_PATH_PERPENDICULAR. */
-#define ST_SK_N_OUT (ST_SK_N_QPATHS + 5)
+ * ST_SK_PATH_DATETIME, ST_SK_PATH_DEST_NAME, ST_SK_PATH_ARRIVAL_CIRCLE,
+ * ST_SK_PATH_PERPENDICULAR, then the ST_SK_AL_N (14) alarm paths in
+ * st_sk_alarm_t order. */
+#define ST_SK_N_OUT (ST_SK_N_QPATHS + 5 + 14)
 /* Index of path (compared as a string) in that list; -1 when it is not one. */
 int st_sk_out_index(const char *path);
 /* Path of out index i; NULL when i is out of range. */
@@ -69,6 +70,7 @@ typedef enum {
     ST_SK_ROLE_COURSE,     /* a number of the course to the next waypoint (85), from one course family */
     ST_SK_ROLE_WP_NAME,    /* ...nextPoint.ID / .name: a string (or whole number) feeds WAYPOINT_NAME (82) */
     ST_SK_ROLE_WP_POINT,   /* navigation.course.nextPoint: the "name" member of the object feeds WAYPOINT_NAME */
+    ST_SK_ROLE_MOB,        /* notifications.mob: who wrote it last, so a 36 never clears another source's */
 } st_sk_role_t;
 
 /* Where the course to the next waypoint comes from. One family is used at a
@@ -94,7 +96,7 @@ typedef struct {
     uint8_t course; /* st_sk_course_t */
 } st_sk_sub_t;
 
-#define ST_SK_N_SUBS 32
+#define ST_SK_N_SUBS 33
 const st_sk_sub_t *st_sk_subs(size_t *count);
 
 /* The source filter an update of this subscription must pass, -1 = none.
@@ -625,6 +627,199 @@ const char *st_sk_arrival_path(st_sk_arr_t which);
  * is then "") for NONE, an unknown notification, id not printable ASCII or
  * longer than ST_TEXT_MAX, or a buffer that is too small. */
 size_t st_sk_format_arrival(st_sk_arr_t which, st_sk_note_t note, const char *id, char *buf, size_t size);
+
+/* ---- alarms (00, 66, 84) and man overboard (6E, 36) as notifications. ----
+ * Paths (docs/architecture.md, alarm notifications): the instrument alarms as n2k-signalk names the
+ * same Raymarine alarms from SeaTalkNG (PGN 65288, notifications.instrument.*),
+ * the autopilot ones at signalk-server's normalised autopilot paths, man
+ * overboard at the specification's well-known notifications.mob. */
+typedef enum {
+    ST_SK_AL_SHALLOW = 0, /* 00 Z&1 */
+    ST_SK_AL_DEEP,        /* 00 Z&2 */
+    ST_SK_AL_ANCHOR,      /* 00 Y&8 */
+    ST_SK_AL_AWA_LOW,     /* 66 X&8 */
+    ST_SK_AL_AWA_HIGH,    /* 66 X&4 */
+    ST_SK_AL_AWS_LOW,     /* 66 X&2 */
+    ST_SK_AL_AWS_HIGH,    /* 66 X&1 */
+    ST_SK_AL_TWA_LOW,     /* 66 Y&8 */
+    ST_SK_AL_TWA_HIGH,    /* 66 Y&4 */
+    ST_SK_AL_TWS_LOW,     /* 66 Y&2 */
+    ST_SK_AL_TWS_HIGH,    /* 66 Y&1 */
+    ST_SK_AL_OFF_COURSE,  /* 84 M&4 */
+    ST_SK_AL_WIND_SHIFT,  /* 84 M&8 */
+    ST_SK_AL_MOB,         /* 6E raises, 36 clears */
+    ST_SK_AL_N
+} st_sk_alarm_t;
+
+/* Alarms that one datagram type reports together. */
+typedef enum {
+    ST_SK_ALG_DEPTH = 0, /* 00: shallow, deep, anchor */
+    ST_SK_ALG_WIND,      /* 66: the eight wind alarms */
+    ST_SK_ALG_PILOT,     /* 84: off course, wind shift */
+    ST_SK_ALG_MOB,       /* 6E / 36 */
+    ST_SK_ALG_N
+} st_sk_alg_t;
+
+#define ST_SK_ALARM_BIT(a) (1u << (unsigned)(a))
+#define ST_SK_DEPTH_ALARM_HOLD_MS 10000 /* no 00 for longer than this: its alarms are cleared */
+#define ST_SK_WIND_ALARM_HOLD_MS 30000  /* no 66 for longer than this: its alarms are cleared */
+#define ST_SK_PILOT_ALARM_HOLD_MS 10000 /* no 84 for longer than this: its alarms are cleared */
+#define ST_SK_JSON_ALARM_MAX 128
+
+/* Who wrote notifications.mob last, as far as the stream showed: unknown
+ * after a raise of ours until it is accepted, and after a reconnect until the
+ * first value of the new connection. */
+typedef enum { ST_SK_MOB_OWNER_UNKNOWN = 0, ST_SK_MOB_OWNER_OURS, ST_SK_MOB_OWNER_OTHER } st_sk_mob_owner_t;
+
+/* Our man overboard's clear (st_sk_alarms_mob_step()):
+ *  NONE nothing to clear;
+ *  HOLD a 36 (or 6E off) arrived: held ST_SK_MOB_HOLD_MS, so updates of
+ *       notifications.mob in flight arrive first;
+ *  WAIT after a reconnect (or a hold that ended with the owner unknown):
+ *       until the first value of the connection, at most ST_SK_MOB_PENDING_MS
+ *       once the stream is up;
+ *  SEND publish it live, retried until accepted. */
+typedef enum { ST_SK_MOBC_NONE = 0, ST_SK_MOBC_HOLD, ST_SK_MOBC_WAIT, ST_SK_MOBC_SEND } st_sk_mobc_t;
+
+typedef struct {
+    bool raised[ST_SK_AL_N];    /* last published state */
+    bool silenced[ST_SK_AL_N];  /* raised and acknowledged at an instrument (68) */
+    bool seen[ST_SK_ALG_N];     /* a datagram of the group arrived, and the hold has not run out since */
+    int64_t last_ms[ST_SK_ALG_N]; /* local time of the group's last datagram */
+    bool unsent[ST_SK_AL_N];    /* its last raise or clear was rejected: retried (st_sk_alarms_retry()) */
+    uint8_t mob_owner;          /* st_sk_mob_owner_t: who wrote notifications.mob last, as far as seen */
+    bool mob_sk_clear;          /* the last value of ours seen there is a clear */
+    uint32_t mob_obs_gen;       /* the connection mob_owner / mob_sk_clear were seen on */
+    uint32_t mob_conn_gen;      /* the current connection (st_sk_alarms_mob_connection()) */
+    uint8_t mob_clear;          /* st_sk_mobc_t: our man overboard's clear */
+    int64_t mob_until;          /* end of HOLD or WAIT (local ms); ST_SK_NEVER: not started */
+} st_sk_alarms_t; /* zeroed = nothing raised */
+
+/* The group's datagram arrived; set holds ST_SK_ALARM_BIT() of its alarms
+ * that are on (bits of other groups are ignored). out[i] says what to publish:
+ *  - a raise when an alarm is on and was not (it sounds again: not silenced);
+ *  - a clear when a raised alarm is off;
+ *  - for DEPTH, WIND and PILOT, the first datagram (since start or since the
+ *    hold ran out) also clears the alarms that are off, so a notification left
+ *    raised from before a restart is cleared. Not for MOB: after a restart a
+ *    36 clears nothing, since this run did not raise it (docs 7.2). The MOB
+ *    clear of a 36 is never in out: it is held (st_sk_alarms_mob_step()),
+ *    or dropped at once when another source wrote notifications.mob last;
+ *    a MOB raise ends a held clear;
+ *  - else nothing (the datagrams repeat). */
+void st_sk_alarms_update(st_sk_alarms_t *a, st_sk_alg_t group, uint32_t set, int64_t now_ms,
+                         st_sk_note_t out[ST_SK_AL_N]);
+
+/* Called often (on every datagram): for each group with a hold (all but MOB,
+ * which never times out) whose datagram did not arrive for longer than its
+ * hold, a clear for each raised alarm, and its next datagram counts as the
+ * first. True when out holds anything to publish. */
+bool st_sk_alarms_expire(st_sk_alarms_t *a, int64_t now_ms, st_sk_note_t out[ST_SK_AL_N]);
+
+/* A raise for each raised alarm (silenced ones stay silenced): to restate them
+ * after the Signal K stream reconnects. True when out holds anything. */
+bool st_sk_alarms_restate(const st_sk_alarms_t *a, st_sk_note_t out[ST_SK_AL_N]);
+
+/* The datagram of group was turned off (its m_xx mode is off or to_bus): a
+ * clear for each raised alarm of the group, and the group's state is emptied
+ * (not silenced, not seen), so nothing of it is restated or expired later, and
+ * its next datagram after it is turned on again counts as the first. Other
+ * groups are untouched. MOB: its clear is held as for a 36 (the hold starts
+ * at the next st_sk_alarms_mob_step()), never in out. True when out holds
+ * anything to publish. */
+bool st_sk_alarms_stop(st_sk_alarms_t *a, st_sk_alg_t group, st_sk_note_t out[ST_SK_AL_N]);
+
+/* The group whose alarms datagram cmd raises (its mode gates the group): 00
+ * DEPTH, 66 WIND, 84 PILOT, 6E MOB. -1 for any other, also 68 (it only
+ * silences a raised alarm) and 36 (it only clears man overboard). */
+int st_sk_alarm_group_of(uint8_t cmd);
+
+/* What an update of notifications.mob holds (st_sk_parse_mob()). */
+typedef enum { ST_SK_MOB_SK_BAD = 0, ST_SK_MOB_SK_RAISED, ST_SK_MOB_SK_CLEARED } st_sk_mob_sk_t;
+
+/* The value of a notifications.mob update. CLEARED: null or an object whose
+ * "state" is exactly "normal" or "nominal" (compared as written: not trimmed,
+ * not cut). RAISED: an object with any other "state" string. BAD: anything
+ * else. */
+st_sk_mob_sk_t st_sk_parse_mob(const char *value_json);
+
+#define ST_SK_MOB_HOLD_MS 2000      /* a man overboard clear is held this long after the 36 */
+#define ST_SK_MOB_PENDING_MS 10000  /* at most this long for the first value after a reconnect */
+
+/* The publish of a raise or clear of which (from any of the calls above) was
+ * accepted (ok) or rejected by espos_sk. Rejected: retried by
+ * st_sk_alarms_retry() until accepted or the alarm changes state again. Our
+ * man overboard raise, accepted: the path is ours (we wrote it last). */
+void st_sk_alarms_sent(st_sk_alarms_t *a, st_sk_alarm_t which, st_sk_note_t note, bool ok);
+
+/* For each alarm whose last publish was rejected: its current state again
+ * (raise or clear). Not the man overboard clear (st_sk_alarms_mob_step() has
+ * it), nor its raise once another source wrote the path. Called by the
+ * housekeeping. True when out holds anything. */
+bool st_sk_alarms_retry(st_sk_alarms_t *a, st_sk_note_t out[ST_SK_AL_N]);
+
+/* The current Signal K connection, gen counting the connections (espOS's
+ * reconnect counter), from the housekeeping, polled in every build. On a new
+ * one, ownership seen on an older connection no longer counts (it is UNKNOWN
+ * until a value of this connection, which may have arrived before this call
+ * and then counts at once); a clear about to be sent waits for it again
+ * (WAIT, at most ST_SK_MOB_PENDING_MS once the stream is up); a HOLD keeps its
+ * deadline. When no value comes the path holds nothing of ours to clear
+ * (never set, or the server lost it), or the server does not send our updates
+ * back: the clear is dropped, so it never acts on a much later, unrelated
+ * update. */
+void st_sk_alarms_mob_connection(st_sk_alarms_t *a, uint32_t gen, int64_t now_ms);
+
+/* An update of notifications.mob arrived on the Signal K stream (own: from
+ * the bridge's own $source, st_sk_is_own_source(); v: its value; gen: the
+ * connection it came on), in the order the stream delivers: another source
+ * (any value) makes the path theirs, ours (readable) makes it ours and
+ * records whether our last value there is a clear. Only the latest
+ * observation is kept, and it counts only for its connection. It never ends
+ * or changes our man overboard: the bus is the source of truth. */
+void st_sk_alarms_mob_seen(st_sk_alarms_t *a, bool own, st_sk_mob_sk_t v, uint32_t gen);
+
+/* The man overboard clear, called by the housekeeping (every second and on
+ * every datagram) after st_sk_alarms_mob_connection(); online: the stream is
+ * up. True: publish the clear now, live, and report it with
+ * st_sk_alarms_mob_sent(). Using what was seen on the current connection:
+ *  - HOLD: dropped as soon as another source wrote the path; else held to its
+ *    deadline (kept across a reconnect), then as WAIT;
+ *  - WAIT: dropped when another source wrote it or our clear is there; sent
+ *    when our raise is (stream up); else waits (offline however long, online
+ *    at most ST_SK_MOB_PENDING_MS);
+ *  - SEND: sent while the path is ours and the stream is up; once the owner
+ *    is not known on this connection, back to WAIT.
+ * Never through the offline buffer: what other sources write while the
+ * stream is down is not seen. */
+bool st_sk_alarms_mob_step(st_sk_alarms_t *a, int64_t now_ms, bool online);
+
+/* The clear st_sk_alarms_mob_step() asked for was accepted (done) or not
+ * (asked for again at the next step). */
+void st_sk_alarms_mob_sent(st_sk_alarms_t *a, bool ok);
+
+/* An alarm was acknowledged at an instrument (68, code st_alarm_ack_t). The
+ * condition is not over, so it stays raised: when it is raised and not yet
+ * silenced it is silenced, and out gets a raise for it (republished without
+ * "sound" in its method). Else nothing. True when out holds anything. */
+bool st_sk_alarms_ack(st_sk_alarms_t *a, int32_t code, st_sk_note_t out[ST_SK_AL_N]);
+
+/* The alarms that are on, as ST_SK_ALARM_BIT()s: from the flags of a 00
+ * (depth group) or an 84 (pilot group), and from the code of a 66. */
+uint32_t st_sk_depth_alarm_bits(uint32_t dec_flags);
+uint32_t st_sk_pilot_alarm_bits(uint32_t dec_flags);
+uint32_t st_sk_wind_alarm_bits(int32_t code);
+
+/* Path of an alarm; NULL for an unknown one. */
+const char *st_sk_alarm_path(st_sk_alarm_t which);
+
+/* The notification value:
+ * raise {"state":"alarm","method":["visual","sound"],"message":"Shallow water"}
+ *       (MOB: "state":"emergency"; silenced: "method":["visual"])
+ * clear {"state":"normal","method":[],"message":""}
+ * Returns the length, or 0 (buf is then "") for NONE, an unknown alarm or a
+ * buffer that is too small. */
+size_t st_sk_format_alarm(st_sk_alarm_t which, st_sk_note_t note, bool silenced, char *buf, size_t size);
 
 #ifdef __cplusplus
 }

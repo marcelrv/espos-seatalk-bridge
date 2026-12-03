@@ -63,6 +63,8 @@ typedef enum {
     ST_Q_DEST_NAME_RECORD = 31,      /* code   which record of the name this A1 is (ST_V_CODE, st_dest_record_t), no path */
     ST_Q_DEST_NAME_KEY = 32,         /* text   last four characters of the name (A1 GG..JJ), no path: joins records */
     ST_Q_ARRIVAL_WAYPOINT = 33,      /* text   waypoint of an arrival (A2 WW..ZZ), no path: in the notification message */
+    ST_Q_WIND_ALARM = 34,            /* code   wind alarm bits (66 XY, ST_WA_*), no path: the adapter raises notifications */
+    ST_Q_ALARM_ACK = 35,             /* code   alarm acknowledged at an instrument (68 X, st_alarm_ack_t), no path */
     ST_Q_COUNT
 } st_quantity_t;
 
@@ -87,6 +89,34 @@ typedef enum {
     ST_DEST_FIRST = 1,  /* first part, one more record follows */
     ST_DEST_LAST = 3,   /* last part */
 } st_dest_record_t;
+
+/* Bits of ST_Q_WIND_ALARM (66 XY). Never renumber. XY = 0: the alarm ended. */
+enum {
+    ST_WA_TWS_HIGH = 0x01, /* true wind speed high */
+    ST_WA_TWS_LOW = 0x02,  /* true wind speed low */
+    ST_WA_TWA_HIGH = 0x04, /* true wind angle high */
+    ST_WA_TWA_LOW = 0x08,  /* true wind angle low */
+    ST_WA_AWS_HIGH = 0x10, /* apparent wind speed high */
+    ST_WA_AWS_LOW = 0x20,  /* apparent wind speed low */
+    ST_WA_AWA_HIGH = 0x40, /* apparent wind angle high */
+    ST_WA_AWA_LOW = 0x80,  /* apparent wind angle low */
+};
+
+/* Codes of ST_Q_ALARM_ACK (68 X): which alarm was acknowledged. Never
+ * renumber. */
+typedef enum {
+    ST_ACK_SHALLOW = 1,
+    ST_ACK_DEEP = 2,
+    ST_ACK_ANCHOR = 3,
+    ST_ACK_TWS_HIGH = 4, /* Knauf: "True Wind High" */
+    ST_ACK_TWS_LOW = 5,
+    ST_ACK_TWA_HIGH = 6,
+    ST_ACK_TWA_LOW = 7,
+    ST_ACK_AWS_HIGH = 8, /* Knauf: "Apparent Wind high" */
+    ST_ACK_AWS_LOW = 9,
+    ST_ACK_AWA_HIGH = 10,
+    ST_ACK_AWA_LOW = 11,
+} st_alarm_ack_t;
 
 /* What a value holds. NUMBER is 0, so a cleared value is the number 0. */
 typedef enum {
@@ -133,12 +163,15 @@ enum {
                                       does not match its complement (then n = 0); 50, 51, 58, 54, 56:
                                       a value out of range (then n = 0); A1, A2: a character that is not
                                       printable ASCII, or an unknown record type (then n = 0, and no
-                                      A2 flags) */
+                                      A2 flags); 36: not 36 00 01 (then no ST_DF_MOB_CANCEL); 66: a high
+                                      nibble in byte 1; 68: an unknown alarm type (both then n = 0) */
     ST_DF_TURNING_RIGHT = 0x0100,    /* 9C, 84, 95 U&8 */
-    ST_DF_OFF_COURSE = 0x0200,       /* 84 M&4 (decoded, not published) */
-    ST_DF_WIND_SHIFT = 0x0400,       /* 84 M&8 (decoded, not published) */
+    ST_DF_OFF_COURSE = 0x0200,       /* 84 M&4 */
+    ST_DF_WIND_SHIFT = 0x0400,       /* 84 M&8 */
     ST_DF_PERPENDICULAR_PASSED = 0x0800, /* A2 X&2: the perpendicular of the waypoint was passed */
     ST_DF_ARRIVAL_CIRCLE = 0x1000,   /* A2 X&4: the arrival circle was entered */
+    ST_DF_MOB = 0x2000,              /* 6E: man overboard */
+    ST_DF_MOB_CANCEL = 0x4000,       /* 36 00 01: man overboard cancelled */
 };
 
 typedef enum {
