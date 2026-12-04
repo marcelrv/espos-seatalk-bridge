@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "app": "seatalk_bridge",
+  "builds": [
+    {
+      "version": "0.7.0",
+      "target": "esp32",
+      "url": "https://raw.githubusercontent.com/marcelrv/espos-seatalk-bridge/release-assets/v0.7.0/seatalk-bridge-esp32-v0.7.0-ota.bin",
+      "size": 1445888,
+      "sha256": "5af1b9722b334aa4c18aa2a58f66d18b4e7b7fe026ca8dc3a86d6e498c7b6178",
+      "date": "2026-12-04",
+      "channel": "stable"
+    },
+    {
+      "version": "0.7.0",
+      "target": "esp32s3",
+      "url": "https://raw.githubusercontent.com/marcelrv/espos-seatalk-bridge/release-assets/v0.7.0/seatalk-bridge-esp32s3-v0.7.0-ota.bin",
+      "size": 1445888,
+      "sha256": "2266f1c363bfc6e6921457440b178561c829ec753005836c7bc92f56fc3ec9ba",
+      "date": "2026-12-04",
+      "channel": "stable"
+    },
+    {
+      "version": "0.7.0",
+      "target": "esp32",
+      "url": "https://raw.githubusercontent.com/marcelrv/espos-seatalk-bridge/release-assets/v0.7.0/seatalk-bridge-esp32-v0.7.0-ota.bin",
+      "size": 1445888,
+      "sha256": "5af1b9722b334aa4c18aa2a58f66d18b4e7b7fe026ca8dc3a86d6e498c7b6178",
+      "date": "2026-12-04",
+      "channel": "beta"
+    },
+    {
+      "version": "0.7.0",
+      "target": "esp32s3",
+      "url": "https://raw.githubusercontent.com/marcelrv/espos-seatalk-bridge/release-assets/v0.7.0/seatalk-bridge-esp32s3-v0.7.0-ota.bin",
+      "size": 1445888,
+      "sha256": "2266f1c363bfc6e6921457440b178561c829ec753005836c7bc92f56fc3ec9ba",
+      "date": "2026-12-04",
+      "channel": "beta"
+    }
+  ]
+}
