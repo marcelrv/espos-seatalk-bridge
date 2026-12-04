@@ -84,6 +84,8 @@ jobs:
         working-directory: ui
       - run: npm run lint
         working-directory: ui
+      - run: npm test
+        working-directory: ui
       - run: npm run build
         working-directory: ui
       # Staged whole, so a stale file the build no longer makes (asset names
