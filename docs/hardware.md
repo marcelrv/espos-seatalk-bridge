@@ -67,7 +67,7 @@ Key hardware improvements over the basic circuit:
 - **Switching 5 V power:** `U2` (XL1509-5.0 buck converter + `L1` 68 µH 1.3 A inductor) replaces the linear 7805 so the board runs cool even at 14.4 V charging voltage (also has an optional footprint `U3` for a 7805 or R-78E drop-in regulator if `R13`/`R14` are removed).
 - **High-voltage transistors:** Uses MMBT5551 NPN transistors (`Q1`–`Q3`) with series protection diodes (`1N4148W`) on the bus lines.
 - **Activity & status LEDs:** Dedicated **RX (green)** and **TX (red)** bus activity LEDs switched via GPIO 11 (`led_en_pin`), plus the SuperMini's onboard RGB status LED on GPIO 48.
-- **Daisy-chain wiring:** Dual 3-pin screw terminals (`GND`, `DATA`, `+12 V` ×2) inside a compact 3D-printed enclosure with USB-C access.
+- **Daisy-chain wiring & enclosure:** Dual 3-pin screw terminals (`GND`, `DATA`, `+12 V` ×2) inside a compact 3D-printed enclosure with USB-C access ([`SeaTalkS3Remote_housing_v3.2.3mf`](models/SeaTalkS3Remote_housing_v3.2.3mf)).
 
 | Feature | Basic ESP32 DevKit | SeaTalk S3 Remote rev B |
 |---|---|---|
