@@ -37,12 +37,24 @@
  *  - the per-path counters (s_in, s_out) and the published total are read by
  *    the HTTP server task through st_sk_get_stats() / st_sk_get_in_stats() /
  *    st_sk_get_out_stats() without a lock. s_in is written by the stream task
- *    only. s_out and s_st.published are written by st_task and by the
- *    "st_sk" task (the arrival and alarm notifications), so count_published()
- *    increments them atomically. Aligned
- *    32-bit loads and stores are atomic on Xtensa and RISC-V, so a reader sees
- *    an old or a new count, never a torn one. Like s_st, no lock on the hot
- *    paths.
+ *    only. s_out and s_st.published are written by st_task, by the "st_sk"
+ *    task (the arrival and alarm notifications) and, for the lamp level, by
+ *    the stream task too (see below), so count_published() increments them
+ *    atomically. Aligned 32-bit loads and stores are atomic on Xtensa and
+ *    RISC-V, so a reader sees an old or a new count, never a torn one. Like
+ *    s_st, no lock on the hot paths.
+ *  - the lamp level (30, ST_SK_PATH_LAMP_LEVEL) is published from three
+ *    tasks: st_task (a level from the bus), the stream task (on_lamp_put(),
+ *    the PUT handler) and the housekeeping (lamp_announce(), on st_task or
+ *    the st_sk task). All hold s_note_mtx while they write or read
+ *    s_lamp_level and s_lamp_due and publish the level, so it is published
+ *    in the order it changed (an announcement never publishes an older level
+ *    after a newer one). on_lamp_put() queues its 30 in the same section, so
+ *    a level received after it went out is published after the PUT's (lock
+ *    order: s_note_mtx, then st_core's lock, never the reverse: st_core
+ *    calls on_rx() outside its lock). s_lamp_put is a single aligned value
+ *    (last writer wins); the handler registration (s_lamp_registered) is
+ *    changed only by apply_config(), which runs on one task at a time.
  */
 #include "st_sk.h"
 
@@ -149,6 +161,17 @@ static bool s_a2_on;
  * applied (their default is auto). */
 static bool s_alg_on[ST_SK_ALG_N];
 
+/* Lamp level (30). s_lamp_put mirrors config "lamp_put" (off by default);
+ * s_lamp_level is the last level seen on the bus or sent from a PUT, -1 while
+ * unknown, guarded by s_note_mtx. See the threading note at the top. */
+static volatile bool s_lamp_put;
+static int8_t s_lamp_level = -1;
+static bool s_lamp_registered;
+/* The level is still to be announced on this connection (lamp_announce()),
+ * and when it was last tried. Guarded by s_note_mtx. */
+static bool s_lamp_due = true;
+static int64_t s_lamp_try_ms = ST_SK_NEVER;
+
 /* Which course family feeds 85 and 82, and the waypoint identity and last
  * name of every family (also those not in use). Stream task only. */
 static st_sk_course_sel_t s_course;
@@ -193,6 +216,41 @@ static bool publish_json_counted(const char *path, const char *json)
         return true;
     }
     return false;
+}
+
+/* Publish the lamp level (level < 0: null, unknown) and count it. live: only
+ * while the stream is up (the announcement after a connect), never replayed
+ * from the offline buffer. Call with s_note_mtx held: see the threading note. */
+static bool lamp_publish(int level, bool live)
+{
+    static const espos_sk_pub_opts_t live_opts = {.flags = ESPOS_SK_PUB_LIVE};
+    char json[12];
+    if (level >= 0) {
+        snprintf(json, sizeof json, "%d", level);
+    } else {
+        snprintf(json, sizeof json, "null");
+    }
+    const esp_err_t err = live ? espos_sk_publish_json_opts(NULL, ST_SK_PATH_LAMP_LEVEL, json, &live_opts)
+                               : espos_sk_publish_json(ST_SK_PATH_LAMP_LEVEL, json);
+    if (err == ESP_OK) {
+        count_published(ST_SK_PATH_LAMP_LEVEL);
+    }
+    return err == ESP_OK;
+}
+
+/* Remember a new lamp level and publish it. Call with s_note_mtx held, so
+ * the publications follow the order of the changes. */
+static void lamp_set_locked(int level)
+{
+    s_lamp_level = (int8_t)level;
+    (void)lamp_publish(level, false);
+}
+
+static void lamp_set(int level)
+{
+    xSemaphoreTake(s_note_mtx, portMAX_DELAY);
+    lamp_set_locked(level);
+    xSemaphoreGive(s_note_mtx);
 }
 
 /* Latitude/longitude (50, 51), raw position (58), time (54) and date (56):
@@ -412,6 +470,29 @@ static void on_alarms(uint8_t cmd, const st_decoded_t *dec, int64_t now_ms)
     publish_alarms(note);
 }
 
+/* signalk-server routes a PUT only to a device it has seen publish that path
+ * on the current connection, so while lamp_put is on, the level (null while
+ * unknown) is announced once per connection: after each (re)connect (fresh,
+ * the housekeeping's connection generation) and when the setting is turned
+ * on. Live, never from the offline buffer; a rejected one is retried at most
+ * every HOUSEKEEP_MS. Call with s_note_mtx held (the housekeeping). */
+static void lamp_announce(int64_t now_ms, bool online, bool fresh)
+{
+    if (!s_lamp_put || fresh) {
+        s_lamp_due = true; /* off: announce again when it is turned back on */
+    }
+    if (!s_lamp_put || !s_lamp_due || !online) {
+        return;
+    }
+    if (s_lamp_try_ms != ST_SK_NEVER && now_ms - s_lamp_try_ms < HOUSEKEEP_MS && !fresh) {
+        return;
+    }
+    s_lamp_try_ms = now_ms;
+    if (lamp_publish(s_lamp_level, true)) {
+        s_lamp_due = false;
+    }
+}
+
 /* On every datagram, forwarded or not, and every HOUSEKEEP_MS from the st_sk
  * task (so a silent bus still clears), in two halves around the datagram's
  * own notification updates (on_rx()):
@@ -419,7 +500,8 @@ static void on_alarms(uint8_t cmd, const st_decoded_t *dec, int64_t now_ms)
  *    notifications whose datagram stopped (man overboard never times out),
  *    before the datagram counts as the next one, and on a new connection
  *    restate the raised arrival notifications (before the datagram, so an
- *    A2 raise in it is not published twice). True: a new connection;
+ *    A2 raise in it is not published twice), and announce the lamp level
+ *    (lamp_announce()). True: a new connection;
  *  - housekeeping_end(): retry rejected publishes (at most every
  *    ST_SK_ALARM_RETRY_MS), restate the raised alarms on a new connection
  *    (only while their datagram is on: turning it off clears them, see
@@ -432,7 +514,8 @@ static bool housekeeping_begin(int64_t now_ms)
     st_sk_note_t note[ST_SK_ARR_N];
     st_sk_note_t al[ST_SK_AL_N];
     uint32_t gen;
-    if (stream_conn(&gen)) {
+    const bool online = stream_conn(&gen);
+    if (online) {
         /* first, in every build: what was seen on an older connection is void */
         st_sk_alarms_mob_connection(&s_alarms, gen, now_ms);
     }
@@ -448,6 +531,7 @@ static bool housekeeping_begin(int64_t now_ms)
     if (fresh && s_a2_on && st_sk_arrival_restate(&s_arrival, note)) {
         publish_arrival(note);
     }
+    lamp_announce(now_ms, online, fresh);
     return fresh;
 }
 
@@ -533,6 +617,12 @@ static void on_rx(st_link_event_t ev, const st_datagram_t *dg, st_dec_status_t d
             s_bus_var = var;
             s_bus_var_ms = var_ms;
             portEXIT_CRITICAL(&s_mux);
+        }
+        if (dec->v[i].q == ST_Q_LAMP_LEVEL && dec->v[i].kind == ST_V_NUMBER) {
+            /* Another device's 30 (st_link drops our own echo): the level the
+             * instruments follow now. */
+            lamp_set((int)dec->v[i].value);
+            continue;
         }
         const char *path = st_sk_path_of(dec->v[i].q);
         if (path && publish_value(path, &dec->v[i]) == ESP_OK) {
@@ -965,6 +1055,53 @@ static void on_sk(const espos_sk_update_t *u, void *arg)
     }
 }
 
+/* ----------------------------------------------------- lamp level PUT */
+
+/* PUT on ST_SK_PATH_LAMP_LEVEL, registered only while config "lamp_put" is
+ * on. Runs on the Signal K stream task: parses, queues one 30 and returns at
+ * once (espos_sk answers: ESP_OK = 200, ESP_ERR_INVALID_ARG = 400, anything
+ * else = 502). 200 means the datagram was queued for the bus; it expires
+ * after ST_CORE_ONCE_MAX_AGE_MS, so a command that cannot go out within that
+ * time is dropped (once_expired), never sent later. The expiry is the only
+ * limit: a Signal K reconnect does not cancel a command still queued. */
+static esp_err_t on_lamp_put(const char *path, const char *value_json, void *arg)
+{
+    (void)path;
+    (void)arg;
+    if (!s_lamp_put) {
+        return ESP_ERR_NOT_SUPPORTED; /* turned off while the request was on its way */
+    }
+    int level = -1;
+    if (!st_sk_parse_lamp_level(value_json, &level)) {
+        ESP_LOGW(TAG, "PUT %s: %.16s is not a lamp level 0..%d", ST_SK_PATH_LAMP_LEVEL,
+                 value_json ? value_json : "(none)", ST_CODEC_LAMP_MAX);
+        return ESP_ERR_INVALID_ARG;
+    }
+    uint8_t b[3];
+    if (st_codec_encode_lamp(level, b) != sizeof b) {
+        return ESP_FAIL; /* cannot happen after the parse: not the client's fault */
+    }
+    /* Once, not periodically: NORMAL priority, the default expiry. Queued
+     * and remembered in one s_note_mtx section: once queued, st_task may send
+     * it and receive another device's 30 at once, and its lamp_set() then
+     * waits here, so that newer level is published after ours, never
+     * overwritten by it. st_core_send_once() does not block (a short
+     * st_core lock, which st_core never holds while it calls on_rx()). A
+     * refused command changes nothing. */
+    xSemaphoreTake(s_note_mtx, portMAX_DELAY);
+    const esp_err_t err = st_core_send_once(b, sizeof b, ST_PRIO_NORMAL);
+    if (err == ESP_OK) {
+        lamp_set_locked(level);
+    }
+    xSemaphoreGive(s_note_mtx);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "PUT %s = %d not sent: %s", ST_SK_PATH_LAMP_LEVEL, level, esp_err_to_name(err));
+        return err == ESP_ERR_INVALID_ARG ? ESP_FAIL : err; /* a 502, never a 400 */
+    }
+    ESP_LOGI(TAG, "PUT %s = %d: 30 %02X %02X queued", ST_SK_PATH_LAMP_LEVEL, level, b[1], b[2]);
+    return ESP_OK;
+}
+
 /* --------------------------------------------------------------- config */
 
 static void apply_config(void)
@@ -978,6 +1115,23 @@ static void apply_config(void)
     st_core_set_idle((uint32_t)idle_us, (uint32_t)jitter_us);
     s_stale_ms = (uint32_t)stale_ms;
     s_mag_fallback = mag_fb;
+
+    /* Lamp level PUT: the handler exists only while it is on, so a PUT to a
+     * bridge with it off is answered 405 by espos_sk. */
+    bool lamp_put = false;
+    (void)espos_config_get_bool(CFG_NS, "lamp_put", &lamp_put);
+    s_lamp_put = lamp_put;
+    if (lamp_put != s_lamp_registered) {
+        const esp_err_t err = lamp_put ? espos_sk_put_handler_register(ST_SK_PATH_LAMP_LEVEL, on_lamp_put, NULL)
+                                       : espos_sk_put_handler_unregister(ST_SK_PATH_LAMP_LEVEL);
+        if (err == ESP_OK || (!lamp_put && err == ESP_ERR_NOT_FOUND)) {
+            s_lamp_registered = lamp_put;
+            ESP_LOGI(TAG, "lamp level PUT on %s %s", ST_SK_PATH_LAMP_LEVEL, lamp_put ? "enabled" : "disabled");
+        } else {
+            ESP_LOGW(TAG, "lamp level PUT handler not %s: %s", lamp_put ? "registered" : "removed",
+                     esp_err_to_name(err));
+        }
+    }
 
     static const struct {
         const char *key;
@@ -1112,7 +1266,7 @@ static void check_descriptor(void)
         }
     }
     static const char *const extra[] = {"idle_us", "jitter_us", "stale_ms", "mag_fallback", "stw_from_sog",
-                                        "hdg_from_cog"};
+                                        "hdg_from_cog", "lamp_put"};
     for (size_t i = 0; i < sizeof extra / sizeof extra[0]; i++) {
         if (!espos_config_find_key(ns, extra[i])) {
             ESP_LOGE(TAG, "descriptor lacks key %s", extra[i]);
@@ -1313,7 +1467,9 @@ esp_err_t st_sk_start(void)
     snprintf(s_diag_base, sizeof s_diag_base, "espos.%s.seatalk.", s_host);
     ESP_LOGI(TAG, "own Signal K source: %s (and %s.*)", s_host, s_host);
 
-    if (!s_note_mtx) { /* before apply_config(): it takes it */
+    /* Before apply_config(): it takes it, and it may register the lamp PUT
+     * handler, which publishes under it. */
+    if (!s_note_mtx) {
         s_note_mtx = xSemaphoreCreateMutex();
         if (!s_note_mtx) {
             ESP_LOGE(TAG, "mutex create failed");

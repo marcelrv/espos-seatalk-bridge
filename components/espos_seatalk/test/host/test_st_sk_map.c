@@ -83,13 +83,18 @@ static void test_path_table(void)
             CHECK(st_sk_path_of(none[i]) == NULL);
         }
     }
-    CHECK(st_sk_path_of(ST_Q_LAMP_LEVEL) == NULL);
+    /* The lamp level (30) has a bridge-specific path and no source filter: it
+     * only goes to the bus as a one-off PUT. */
+    CHECK(strcmp(st_sk_path_of(ST_Q_LAMP_LEVEL), "environment.seatalk.lampLevel") == 0);
+    CHECK(strcmp(st_sk_path_of(ST_Q_LAMP_LEVEL), ST_SK_PATH_LAMP_LEVEL) == 0);
+    CHECK(st_sk_src_name_of(ST_Q_LAMP_LEVEL) == NULL);
+    CHECK_EQ_INT(st_sk_src_index(ST_Q_LAMP_LEVEL), -1);
     CHECK(st_sk_path_of(ST_Q_NONE) == NULL);
 
     /* At most one row per quantity. */
     size_t n = 0;
     const st_sk_qpath_t *t = st_sk_qpaths(&n);
-    CHECK_EQ_INT(n, 20);
+    CHECK_EQ_INT(n, 21);
     for (size_t i = 0; i < n; i++) {
         CHECK(t[i].q > ST_Q_NONE && t[i].q < ST_Q_COUNT);
         CHECK(t[i].path != NULL && t[i].path[0] != '\0');
@@ -1220,6 +1225,31 @@ static void test_variation_loop(void)
     CHECK(st_sk_pick_variation(1000, 0.05, 900, 0.5, 950, &v, &ms) && v == 0.05 && ms == 900);
     CHECK(st_sk_pick_variation(1000, 0.05, ST_SK_NEVER, 0.5, 950, &v, &ms) && v == 0.5 && ms == 950);
     CHECK(!st_sk_pick_variation(1000, 0.05, ST_SK_NEVER, 0.5, ST_SK_NEVER, &v, &ms));
+}
+
+static void test_parse_lamp_level(void)
+{
+    static const struct {
+        const char *json;
+        int level;
+    } ok[] = {{"0", 0}, {"1", 1}, {"2", 2}, {"3", 3}, {" 3 ", 3}, {"2.0", 2}, {"2e0", 2}, {"-0", 0}, {"0.0", 0}};
+    for (size_t i = 0; i < sizeof ok / sizeof ok[0]; i++) {
+        int lvl = -7;
+        CHECK(st_sk_parse_lamp_level(ok[i].json, &lvl));
+        CHECK_EQ_INT(lvl, ok[i].level);
+    }
+    static const char *const bad[] = {"4", "-1", "3.0001", "2.5", "0.5", "-0.5", "1e1", "99999999999", "null",
+                                      "\"2\"", "true", "false", "[2]", "{\"value\":2}", "", " ", "2x", "2 3",
+                                      "NaN", "0x2", "1e999"};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        int lvl = -7;
+        CHECK(!st_sk_parse_lamp_level(bad[i], &lvl));
+        CHECK_EQ_INT(lvl, -7); /* untouched */
+    }
+    int lvl = -7;
+    CHECK(!st_sk_parse_lamp_level(NULL, &lvl));
+    CHECK(!st_sk_parse_lamp_level("1", NULL));
+    CHECK_EQ_INT(lvl, -7);
 }
 
 static void test_own_source(void)
@@ -4073,12 +4103,17 @@ static void test_descriptor_matches_codec(void)
               line_has(k, "\"enum\": [\"off\", \"fallback\", \"replace\"]"));
     }
 
-    /* Key count: 4 general + 2 substitutes + 33 modes + 21 periods + 15 sources. */
+    /* Sending 30 from Signal K: its own switch, off by default, in 30's group. */
+    k = find_key_line("lamp_put");
+    CHECK(k && line_has(k, "\"type\": \"bool\"") && line_has(k, "\"default\": false") &&
+          line_has(k, "\"group\": \"30 lamp\""));
+
+    /* Key count: 4 general + 2 substitutes + 1 lamp switch + 33 modes + 21 periods + 15 sources. */
     int keys = 0;
     for (const char *p = s_json; (p = strstr(p, "{\"name\": \"")) != NULL; p++) {
         keys++;
     }
-    CHECK_EQ_INT(keys, 4 + 2 + 33 + 21 + 15);
+    CHECK_EQ_INT(keys, 4 + 2 + 1 + 33 + 21 + 15);
     free(s_json);
 }
 
@@ -4103,6 +4138,7 @@ int main(void)
     RUN(test_parse_position);
     RUN(test_parse_datetime);
     RUN(test_variation_loop);
+    RUN(test_parse_lamp_level);
     RUN(test_own_source);
     RUN(test_wrap);
     RUN(test_parse_value);

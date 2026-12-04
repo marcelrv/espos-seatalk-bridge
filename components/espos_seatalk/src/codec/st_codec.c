@@ -830,6 +830,15 @@ static bool enc_waypoint_name(st_text_get_fn get_text, void *arg, uint8_t *out)
         if (!get((q), &(var), arg) || !isfinite(var)) return 0;      \
     } while (0)
 
+uint8_t st_codec_encode_lamp(int level, uint8_t out[3])
+{
+    if (!out || level < 0 || level > ST_CODEC_LAMP_MAX) return 0;
+    out[0] = 0x30;
+    out[1] = 0x00; /* Knauf's X0 with X = 0; the ST50 sends 70 (an open bench question) */
+    out[2] = (uint8_t)(level << 2);
+    return 3;
+}
+
 uint8_t st_codec_encode(uint8_t cmd, st_value_get_fn get, void *arg, uint8_t *out)
 {
     return st_codec_encode_ex(cmd, get, NULL, arg, out);

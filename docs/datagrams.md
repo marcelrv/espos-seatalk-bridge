@@ -22,7 +22,7 @@ Complete reference of SeaTalk 1 datagrams supported by `espos-seatalk-bridge`, t
 | **`25`** | `25 Z4 XX YY UU VV AW` | Total log (`/10` nm) + trip log (`/100` nm) | `navigation.log`, `navigation.trip.log` | ↔ | 5000 ms | ✓ |
 | **`26`** | `26 04 XX XX YY YY DE` | Precise STW (`/100` kn, current & average) | `navigation.speedThroughWater` | ↔ | 0 (opt-in) | ✓ |
 | **`27`** | `27 01 XX XX` | Water temperature (`(XXXX − 100)/10` °C) | `environment.water.temperature` | ↔ | 5000 ms | ✓ |
-| **`30`** | `30 X0 0Y` | Instrument lamp level (`ST50` sends `30 70 0X`) | *(internal / optional)* | → SK | – | RX ✓ |
+| **`30`** | `30 X0 0Y` | Instrument lamp level: `Y` = `0` L0 (off), `4` L1, `8` L2, `C` L3 (`ST50` sends `30 70 0X`) | `environment.seatalk.lampLevel` *(bridge-specific, 0..3)* | → SK; → bus once on a Signal K PUT (opt-in, `lamp_put`) | – *(never periodic)* | RX ✓ |
 | **`36`** | `36 00 01` | Cancel man overboard | clears `notifications.mob` | → SK | – | – |
 | **`50`** | `50 Z2 XX YY YY` | Latitude (`XX`° + `(YYYY&0x7FFF)/100`', bit 15 = S) | `navigation.position` *(paired with `51`)* | ↔ | 0 (opt-in) | – |
 | **`51`** | `51 Z2 XX YY YY` | Longitude (same format; bit 15 = **E**) | `navigation.position` *(paired with `50`)* | ↔ | 0 (opt-in) | – |
@@ -58,6 +58,12 @@ Complete reference of SeaTalk 1 datagrams supported by `espos-seatalk-bridge`, t
 Base angle is `(U & 3) * 90 + (VW & 0x3F) * 2 + corr` degrees. Per Knauf rev. 3.23:
 - For **`53`** and **`89`**: `corr = (U & 0xC) / 8` (e.g., `89 82 00 00 20` → 1°).
 - For **`9C`**: `corr` is the number of set bits in `U & 0xC` (`0` for `0x0`, `1` for `0x4`/`0x8`, `2` for `0xC`, e.g., `9C 81 00 00` → 1°).
+
+### Lamp level (`30`)
+- **Decode:** the level is `(Y & 0xC) >> 2`, 0..3; the high nibble of byte 1 and the low bits of `Y` are ignored. The ST50 on the bench sends `30 70 0X` on each press of its light key (measured). Published on `environment.seatalk.lampLevel`; Signal K has no standard path for it.
+- **Encode** (`st_codec_encode_lamp()`): `30 00 0Y` with `Y` = level × 4 (`30 00 00` off, `30 00 04`, `30 00 08`, `30 00 0C`); a level outside 0..3 is refused. Byte 1 is `00`, Knauf's layout `X0` with `X` = 0.
+- **Never sent periodically:** there is no send period (`p_30`) and the scheduler never sends `30`. It goes to the bus only once per Signal K PUT, with `lamp_put` on (off by default); `m_30` governs receiving only. See [lamp level](architecture.md#lamp-level-30) and [setting it from Signal K](getting-started.md#lamp-level-from-signal-k).
+- **Open bench question:** the ST50 sends `70` in byte 1, so `X` may be a device ID. Whether the ST50 and other instruments accept a `30` with `X` = 0 from another device, whether `X` must copy the ST50's `7`, and whether an instrument answers with its own `30` (which `auto` would then count as a native sender of `30`) is not yet checked.
 
 ### Autopilot status (`84` and `95`)
 - Decode-only (implemented from Knauf rev. 3.23 and cross-checked in host unit tests against Signal K's `0x84.ts` for every field combination; not yet verified against a live bus capture, and `95` is not decoded by Signal K's parser).
@@ -113,5 +119,6 @@ Base angle is `(U & 3) * 90 + (VW & 0x3F) * 2 + corr` degrees. Per Knauf rev. 3.
 ### Planned / future
 - **`83` (course computer failure):** once a bus capture settles its length (see [above](#alarms-and-man-overboard-00-66-68-6e-36)).
 - **`9E` (waypoint definition):** once a bus capture gives the scale of its position (see [above](#destination-name-a1-and-arrival-a2)).
-- **`86` (keystrokes):** Autopilot control (`Auto`, `Standby`, `-1`, `+1`, `-10`, `+10`) via Signal K PUT handlers at `HIGH` priority.
+- **`86` (keystrokes):** Autopilot control (`Auto`, `Standby`, `-1`, `+1`, `-10`, `+10`) via Signal K PUT handlers at `HIGH` priority, with the same one-off expiry as the lamp level.
+- **`30` (lamp level):** settle the high nibble of byte 1 on the bench (see [above](#lamp-level-30)).
 - **NMEA 0183 / `$STALK`:** Standalone TCP/UART `$STALK` raw stream and NMEA 0183 sentence output.

@@ -31,6 +31,7 @@ static const st_sk_qpath_t k_qpaths[] = {
     {ST_Q_WAYPOINT_DISTANCE, "navigation.courseRhumbline.nextPoint.distance"},
     {ST_Q_WAYPOINT_NAME, "navigation.courseRhumbline.nextPoint.ID"},
     {ST_Q_SATELLITES, "navigation.gnss.satellites"},
+    {ST_Q_LAMP_LEVEL, ST_SK_PATH_LAMP_LEVEL},
 };
 #define N_QPATHS (sizeof k_qpaths / sizeof k_qpaths[0])
 _Static_assert(N_QPATHS == ST_SK_N_QPATHS, "update ST_SK_N_QPATHS");
@@ -423,6 +424,19 @@ st_sk_val_t st_sk_parse_value(const char *s, double *out)
     }
     *out = v;
     return ST_SK_VAL_NUMBER;
+}
+
+bool st_sk_parse_lamp_level(const char *value_json, int *level)
+{
+    double v;
+    if (!level || st_sk_parse_value(value_json, &v) != ST_SK_VAL_NUMBER) {
+        return false;
+    }
+    if (v < 0.0 || v > (double)ST_CODEC_LAMP_MAX || v != floor(v)) {
+        return false;
+    }
+    *level = (int)v;
+    return true;
 }
 
 /* n digits at *s as a number, or -1; advances *s. */

@@ -97,9 +97,27 @@ esp_err_t st_core_get_slot(uint8_t cmd, st_slot_t *out);
 bool st_core_slot_ready(uint8_t cmd);
 double st_core_planned_rate(void);
 
-/* Queue one datagram (e.g. autopilot key 0x86 at HIGH, $STALK at NORMAL).
- * Sent politely, before periodic slots of the same or lower priority, with
- * the same retry rules. ESP_ERR_NO_MEM when the queue is full. */
+/* Queue one datagram (e.g. autopilot key 0x86 at HIGH, $STALK at NORMAL,
+ * the lamp level 30 from Signal K). Sent politely, before periodic slots of
+ * the same or lower priority, with the same retry rules.
+ *
+ * A one-off is a command for now, never for later: it expires max_age_ms
+ * after this call. An item still queued then (sending was blocked: bus held
+ * low, the no-echo pause, a busy bus) is dropped and counted as once_expired,
+ * and no attempt or collision retry starts after it; the quiet-bus wait of an
+ * attempt is cut short at the expiry too. So nothing is sent more than
+ * max_age_ms late, and nothing is replayed when sending resumes.
+ *
+ * ESP_OK means queued, not sent: the outcome shows only in the once_*
+ * counters. ESP_ERR_INVALID_ARG for a bad datagram or max_age_ms 0;
+ * ESP_ERR_INVALID_STATE when the core is not running or sending is stopped
+ * right now (bus held low, no-echo pause), so the caller can report it;
+ * ESP_ERR_NO_MEM when the queue is full. Neither st_core_pause() nor the
+ * per-type mode applies: the caller checks its own enable setting. */
+esp_err_t st_core_send_once_ex(const uint8_t *b, uint8_t len, st_prio_t prio, uint32_t max_age_ms);
+
+/* st_core_send_once_ex() with max_age_ms = ST_CORE_ONCE_MAX_AGE_MS. */
+#define ST_CORE_ONCE_MAX_AGE_MS 2000
 esp_err_t st_core_send_once(const uint8_t *b, uint8_t len, st_prio_t prio);
 
 /* Stop / resume periodic sending (one-offs and RX keep running). */
@@ -121,6 +139,7 @@ typedef struct {
     uint32_t once_sent;
     uint32_t once_dropped;
     uint32_t once_queue_full;
+    uint32_t once_expired;   /* one-offs dropped at their expiry, never sent */
     uint32_t idle_wait_max_us; /* longest wait for a quiet gap */
     bool bus_held_low;
     bool no_echo_pause;
