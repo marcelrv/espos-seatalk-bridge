@@ -3500,7 +3500,13 @@ static void test_mob_clear(void)
     /* a 36 after another source wrote: dropped at once */
     MOB_RAISED(8000);
     st_sk_alarms_mob_seen(&a, false, ST_SK_MOB_SK_CLEARED, gen); /* a clear in Signal K */
-    CHECK(a.raised[ST_SK_AL_MOB] && st_sk_alarms_restate(&a, n)); /* the bus decides */
+    CHECK(a.raised[ST_SK_AL_MOB]); /* the bus decides: restated on the next connection */
+    {
+        st_sk_alarms_t next = a;
+        st_sk_alarms_mob_connection(&next, gen + 1, 8000);
+        CHECK(st_sk_alarms_restate(&next, n));
+        ALARMS(AB(MOB), 0);
+    }
     st_sk_alarms_update(&a, ST_SK_ALG_MOB, AB(MOB), 8500, n); /* a repeat: nothing */
     ALARMS(0, 0);
     st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 9000, n);
@@ -3936,6 +3942,51 @@ static void test_alarm_restate_mob(void)
     ALARMS(AB(MOB), 0);
 }
 
+/* on_rx() on the datagram that notices a reconnect: housekeeping_begin()
+ * notes the connection, the datagram raises a new alarm (published), then
+ * housekeeping_end() restates: the new one is not published twice, the ones
+ * raised before are restated. */
+static void test_alarm_restate_once(void)
+{
+    uint32_t gen = 1;
+    st_sk_alarms_t a;
+    st_sk_note_t n[ST_SK_AL_N];
+    memset(&a, 0, sizeof a);
+    st_sk_alarms_mob_connection(&a, gen, 0);
+    CHECK(st_sk_alarms_reconnected(&a));
+    update_ok(&a, ST_SK_ALG_WIND, AB(AWS_HIGH), 0, n); /* raised on connection 1 */
+    ALARMS(AB(AWS_HIGH), 0);
+    /* connection 2, noticed on a 00 that raises shallow */
+    st_sk_alarms_mob_connection(&a, ++gen, 1000);
+    update_ok(&a, ST_SK_ALG_DEPTH, AB(SHALLOW), 1000, n);
+    ALARMS(AB(SHALLOW), 0);
+    CHECK(st_sk_alarms_reconnected(&a));
+    CHECK(st_sk_alarms_restate(&a, n));
+    ALARMS(AB(AWS_HIGH), 0); /* not shallow again */
+    /* the same for a new 6E */
+    st_sk_alarms_mob_connection(&a, ++gen, 2000);
+    update_ok(&a, ST_SK_ALG_MOB, AB(MOB), 2000, n);
+    ALARMS(AB(MOB), 0);
+    CHECK(st_sk_alarms_reconnected(&a));
+    CHECK(st_sk_alarms_restate(&a, n));
+    ALARMS(AB(AWS_HIGH) | AB(SHALLOW), 0);
+    /* a raise the datagram made but espos_sk rejected is still restated */
+    st_sk_alarms_mob_connection(&a, ++gen, 3000);
+    st_sk_alarms_update(&a, ST_SK_ALG_DEPTH, AB(SHALLOW) | AB(DEEP), 3000, n);
+    ALARMS(AB(DEEP), 0);
+    st_sk_alarms_sent(&a, ST_SK_AL_DEEP, ST_SK_NOTE_RAISE, false);
+    CHECK(st_sk_alarms_reconnected(&a));
+    CHECK(st_sk_alarms_restate(&a, n));
+    ALARMS(AB(AWS_HIGH) | AB(SHALLOW) | AB(DEEP) | AB(MOB), 0);
+    /* an acknowledgement (68) republished in that datagram: not again */
+    st_sk_alarms_mob_connection(&a, ++gen, 4000);
+    CHECK(st_sk_alarms_ack(&a, ST_ACK_AWS_HIGH, n));
+    st_sk_alarms_sent(&a, ST_SK_AL_AWS_HIGH, ST_SK_NOTE_RAISE, true);
+    CHECK(st_sk_alarms_reconnected(&a));
+    CHECK(st_sk_alarms_restate(&a, n));
+    ALARMS(AB(SHALLOW) | AB(DEEP) | AB(MOB), 0);
+}
+
 static long line_number_after(const char *line, const char *label)
 {
     const char *eol = strchr(line, '\n');
@@ -4096,6 +4147,7 @@ int main(void)
     RUN(test_alarm_retry);
     RUN(test_alarm_reconnected);
     RUN(test_alarm_restate_mob);
+    RUN(test_alarm_restate_once);
     RUN(test_descriptor_matches_codec);
     return test_report();
 }

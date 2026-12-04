@@ -689,6 +689,7 @@ typedef struct {
     int64_t last_ms[ST_SK_ALG_N]; /* local time of the group's last datagram */
     bool unsent[ST_SK_AL_N];    /* its last raise or clear was rejected: retried (st_sk_alarms_retry()) */
     bool posted[ST_SK_AL_N];    /* a raise of ours was accepted and no clear since: only then is it cleared */
+    uint32_t raise_gen[ST_SK_AL_N]; /* the connection (mob_conn_gen) our last accepted raise went out on */
     bool retry_armed;           /* a rejected publish is waiting for retry_at */
     int64_t retry_at;           /* local ms of the next retry (st_sk_alarms_retry()) */
     uint32_t restated_gen;      /* the connection the raised notifications were restated on */
@@ -722,7 +723,9 @@ void st_sk_alarms_update(st_sk_alarms_t *a, st_sk_alg_t group, uint32_t set, int
 bool st_sk_alarms_expire(st_sk_alarms_t *a, int64_t now_ms, st_sk_note_t out[ST_SK_AL_N]);
 
 /* A raise for each raised alarm (silenced ones stay silenced): to restate them
- * after the Signal K stream reconnects. Not our man overboard while the new
+ * after the Signal K stream reconnects. Not one whose raise was already
+ * accepted on the current connection (the datagram that noticed the
+ * reconnect raised it: published once). Not our man overboard while the new
  * connection already showed another source's active one on the path: it is
  * kept pending instead (as a rejected raise, st_sk_alarms_retry()). True when
  * out holds anything. */

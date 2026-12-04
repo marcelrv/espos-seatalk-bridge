@@ -2086,7 +2086,10 @@ bool st_sk_alarms_restate(st_sk_alarms_t *a, st_sk_note_t out[ST_SK_AL_N])
     }
     for (int i = 0; i < ST_SK_AL_N; i++) {
         out[i] = (a && a->raised[i]) ? ST_SK_NOTE_RAISE : ST_SK_NOTE_NONE;
-        if (out[i] == ST_SK_NOTE_RAISE && i == ST_SK_AL_MOB && mob_foreign_active(a)) {
+        if (out[i] == ST_SK_NOTE_RAISE && a->posted[i] && a->mob_conn_gen != 0 &&
+            a->raise_gen[i] == a->mob_conn_gen) {
+            out[i] = ST_SK_NOTE_NONE; /* already published on this connection */
+        } else if (out[i] == ST_SK_NOTE_RAISE && i == ST_SK_AL_MOB && mob_foreign_active(a)) {
             out[i] = ST_SK_NOTE_NONE;
             a->unsent[i] = true; /* pending: st_sk_alarms_retry() sends it once that source clears */
         }
@@ -2180,6 +2183,9 @@ void st_sk_alarms_sent(st_sk_alarms_t *a, st_sk_alarm_t which, st_sk_note_t note
     a->unsent[which] = !ok;
     if (ok) {
         a->posted[which] = note == ST_SK_NOTE_RAISE;
+    }
+    if (ok && note == ST_SK_NOTE_RAISE) {
+        a->raise_gen[which] = a->mob_conn_gen;
     }
     if (ok && which == ST_SK_AL_MOB && note == ST_SK_NOTE_RAISE) {
         mob_observe(a, ST_SK_MOB_OWNER_OURS, false); /* we wrote the path last */

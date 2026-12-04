@@ -460,7 +460,8 @@ static void housekeeping_end(int64_t now_ms, bool fresh)
     if (fresh) {
         if (st_sk_alarms_restate(&s_alarms, al)) {
             /* Nothing of an off group: set_note_on() emptied it and on_alarms()
-             * drops its datagrams, both under s_note_mtx. */
+             * drops its datagrams, both under s_note_mtx. Nothing this
+             * datagram's on_alarms() already published on this connection. */
             publish_alarms(al);
         }
     }
