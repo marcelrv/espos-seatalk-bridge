@@ -413,15 +413,21 @@ static void on_alarms(uint8_t cmd, const st_decoded_t *dec, int64_t now_ms)
 }
 
 /* On every datagram, forwarded or not, and every HOUSEKEEP_MS from the st_sk
- * task (so a silent bus still clears): clear the arrival and alarm
- * notifications whose datagram stopped (man overboard never times out),
- * retry rejected publishes (at most every ST_SK_ALARM_RETRY_MS), restate them
- * on each new connection (only while their datagram is on: turning it off
- * clears them, see set_note_on()), and with mob_clear send a due man
- * overboard clear. on_rx() sends that one itself after it has applied the
- * datagram, so a new 6E ends a held clear before it can go out. Call with
- * s_note_mtx held. */
-static void notification_housekeeping(int64_t now_ms, bool mob_clear)
+ * task (so a silent bus still clears), in two halves around the datagram's
+ * own notification updates (on_rx()):
+ *  - housekeeping_begin(): note a new connection, clear the arrival and alarm
+ *    notifications whose datagram stopped (man overboard never times out),
+ *    before the datagram counts as the next one, and on a new connection
+ *    restate the raised arrival notifications (before the datagram, so an
+ *    A2 raise in it is not published twice). True: a new connection;
+ *  - housekeeping_end(): retry rejected publishes (at most every
+ *    ST_SK_ALARM_RETRY_MS), restate the raised alarms on a new connection
+ *    (only while their datagram is on: turning it off clears them, see
+ *    set_note_on()), and send a due man overboard clear. After the datagram,
+ *    so a 36 in it is applied before a stale man overboard is restated, and
+ *    a 6E ends a held clear before it can go out.
+ * Call both with s_note_mtx held, in one section. */
+static bool housekeeping_begin(int64_t now_ms)
 {
     st_sk_note_t note[ST_SK_ARR_N];
     st_sk_note_t al[ST_SK_AL_N];
@@ -436,24 +442,34 @@ static void notification_housekeeping(int64_t now_ms, bool mob_clear)
     if (st_sk_alarms_expire(&s_alarms, now_ms, al)) {
         publish_alarms(al);
     }
+    /* A new connection (polled, so in every build, with or without espos_event):
+     * the raises are live, so one made while the stream was down is lost. */
+    const bool fresh = st_sk_alarms_reconnected(&s_alarms);
+    if (fresh && s_a2_on && st_sk_arrival_restate(&s_arrival, note)) {
+        publish_arrival(note);
+    }
+    return fresh;
+}
+
+static void housekeeping_end(int64_t now_ms, bool fresh)
+{
+    st_sk_note_t al[ST_SK_AL_N];
     if (st_sk_alarms_retry(&s_alarms, now_ms, al)) {
         publish_alarms(al);
     }
-    /* A new connection (polled, so in every build, with or without espos_event):
-     * the raises are live, so one made while the stream was down is lost. */
-    if (st_sk_alarms_reconnected(&s_alarms)) {
-        if (s_a2_on && st_sk_arrival_restate(&s_arrival, note)) {
-            publish_arrival(note);
-        }
+    if (fresh) {
         if (st_sk_alarms_restate(&s_alarms, al)) {
             /* Nothing of an off group: set_note_on() emptied it and on_alarms()
              * drops its datagrams, both under s_note_mtx. */
             publish_alarms(al);
         }
     }
-    if (mob_clear) {
-        publish_mob_clear(now_ms);
-    }
+    publish_mob_clear(now_ms);
+}
+
+static void notification_housekeeping(int64_t now_ms)
+{
+    housekeeping_end(now_ms, housekeeping_begin(now_ms));
 }
 
 /* Which notification gate the mode of cmd sets: s_a2_on for A2, the alarm
@@ -504,7 +520,7 @@ static void on_rx(st_link_event_t ev, const st_datagram_t *dg, st_dec_status_t d
     const int64_t now_ms = esp_timer_get_time() / 1000;
     if (!forward || ds != ST_DEC_OK || !dec) {
         xSemaphoreTake(s_note_mtx, portMAX_DELAY);
-        notification_housekeeping(now_ms, true);
+        notification_housekeeping(now_ms);
         xSemaphoreGive(s_note_mtx);
         return;
     }
@@ -523,13 +539,15 @@ static void on_rx(st_link_event_t ev, const st_datagram_t *dg, st_dec_status_t d
         }
     }
     on_gnss(dec);
-    /* One section: the st_sk task cannot send a due man overboard clear
-     * between the housekeeping and a 6E that ends it. */
+    /* One section, the datagram's updates between the two halves of the
+     * housekeeping: a 36 (or 6E) is applied before a restate or retry can
+     * publish a stale man overboard, and before a held clear can go out; the
+     * st_sk task cannot run its housekeeping in between. */
     xSemaphoreTake(s_note_mtx, portMAX_DELAY);
-    notification_housekeeping(now_ms, false);
+    const bool fresh = housekeeping_begin(now_ms);
     on_waypoint(dec, now_ms);
     on_alarms(dg->b[0], dec, now_ms);
-    publish_mob_clear(now_ms); /* after a 6E that ends it */
+    housekeeping_end(now_ms, fresh);
     xSemaphoreGive(s_note_mtx);
     if (dec->flags & ST_DF_SENSOR_DEFECTIVE) {
         const char *path = st_sk_defective_path(dg->b[0]);
@@ -1249,7 +1267,7 @@ static void sk_task(void *arg)
         now = xTaskGetTickCount();
         if (ticks_until(now, next_house) <= 0) {
             xSemaphoreTake(s_note_mtx, portMAX_DELAY);
-            notification_housekeeping(esp_timer_get_time() / 1000, true);
+            notification_housekeeping(esp_timer_get_time() / 1000);
             xSemaphoreGive(s_note_mtx);
             next_house += house_every;
             if (ticks_until(now, next_house) < 0) {
@@ -1434,7 +1452,9 @@ const char *st_sk_own_label(void)
 #include "st_sk_map.h"
 
 _Static_assert(ST_SK_N_SUBS == ST_SK_MAX_IN_PATHS, "update ST_SK_MAX_IN_PATHS in st_sk.h");
+#ifdef ESPOS_SEATALK_HAVE_SK /* espOS's limit: only where espos_sk.h is there */
 _Static_assert(ST_SK_N_SUBS <= ESPOS_SK_MAX_SUBS, "more subscriptions than espOS allows");
+#endif
 _Static_assert(ST_SK_N_OUT == ST_SK_MAX_OUT_PATHS, "update ST_SK_MAX_OUT_PATHS in st_sk.h");
 
 const char *st_sk_src_name(st_quantity_t q)

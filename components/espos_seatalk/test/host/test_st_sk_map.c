@@ -2875,7 +2875,11 @@ static void test_arrival_notes(void)
     NOTES(RAISE, NONE);
     a2(&a, 4, "WP12", 3000, n);
     NOTES(NONE, NONE);
-    /* then the perpendicular too */
+    /* then the perpendicular too, in the datagram that notices a reconnect:
+     * on_rx() restates first (only the raised circle), then applies the A2
+     * (only the new perpendicular), so each raise is published once */
+    CHECK(st_sk_arrival_restate(&a, n));
+    NOTES(RAISE, NONE);
     a2(&a, 6, "WP12", 4000, n);
     NOTES(NONE, RAISE);
     /* restate after a reconnect: both raised ones */
@@ -3904,6 +3908,32 @@ static void test_alarm_restate_mob(void)
     CHECK(st_sk_alarms_restate(&a, n));
     ALARMS(AB(SHALLOW), 0);
     CHECK(a.unsent[ST_SK_AL_MOB]);
+
+    /* on_rx() order on the datagram that notices a reconnect: the connection,
+     * then the datagram's 36, then the restate and retry: nothing of the
+     * ended man overboard is published, its clear is held */
+    memset(&a, 0, sizeof a);
+    gen = 1;
+    st_sk_alarms_mob_connection(&a, gen, 0);
+    update_ok(&a, ST_SK_ALG_MOB, AB(MOB), 0, n);
+    st_sk_alarms_mob_seen(&a, true, ST_SK_MOB_SK_RAISED, gen);
+    st_sk_alarms_sent(&a, ST_SK_AL_MOB, ST_SK_NOTE_RAISE, false); /* a restate rejected */
+    st_sk_alarms_mob_connection(&a, ++gen, 10000);
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 10000, n); /* the 36 */
+    ALARMS(0, 0);
+    CHECK(st_sk_alarms_reconnected(&a));
+    CHECK(!st_sk_alarms_restate(&a, n));
+    ALARMS(0, 0);
+    CHECK(!st_sk_alarms_retry(&a, 10000, n));
+    CHECK(!st_sk_alarms_retry(&a, 20000, n));
+    ALARMS(0, 0);
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_HOLD);
+    /* without a 36 the raise is restated at once */
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, AB(MOB), 30000, n);
+    st_sk_alarms_mob_connection(&a, ++gen, 31000);
+    CHECK(st_sk_alarms_reconnected(&a));
+    CHECK(st_sk_alarms_restate(&a, n));
+    ALARMS(AB(MOB), 0);
 }
 
 static long line_number_after(const char *line, const char *label)
