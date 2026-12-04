@@ -8,7 +8,7 @@ This guide covers building the firmware and web UI from source, running host uni
 
 ## 1. Building firmware from source
 
-Requires ESP-IDF matching [`.idf-version`](../.idf-version) (`v6.1.1`, matching espOS `v0.33.0`).
+Requires ESP-IDF matching [`.idf-version`](../.idf-version) (`v6.1.1`, matching espOS `v0.37.0`).
 
 ### Linux
 
@@ -68,6 +68,7 @@ cd ui
 npm ci
 npm run build                        # typecheck, bundle, gzip into ui/dist-gz/
 npm run lint
+npm test
 ESPOS_API=http://<device> npm run dev  # live dev server proxied to a real device
 ```
 

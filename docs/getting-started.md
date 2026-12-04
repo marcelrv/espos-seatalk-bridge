@@ -43,7 +43,9 @@ Once approved, the device web UI is available at `http://<device>.local/` (for e
 
 ### The SeaTalk overview tab
 
-The **SeaTalk** tab gives you the complete picture on one screen: the bus state, a summary of your hardware and general settings, and a live table with one row per datagram type.
+The **SeaTalk** tab gives you the complete picture on one screen: the bus state, a live table with one row per datagram type, per-path Signal K counts, and a summary of your bridge and hardware settings at the bottom.
+
+In the top menu bar, a coloured **status dot** next to **SeaTalk** shows live bus activity from any page: **green** = receiving and sending, **blue** = receiving only, **violet** = sending only, **yellow** = idle or sending paused, **red** = bus fault or status unavailable (hover or focus the tab for the exact reason).
 
 ![Live SeaTalk overview tab showing per-datagram status](images/seatalk-tab.png)
 
@@ -105,6 +107,8 @@ On boards with an addressable RGB status LED (such as the ESP32-S3 SuperMini on 
 | 4 | **Red, blinking** | Signal K connected, but SeaTalk bus is held low or failed to start |
 | 5 | **Yellow, solid** | Signal K connected, no SeaTalk bus traffic in the last 5 s |
 | 6 | **Green, solid** | Signal K connected and SeaTalk bus data flowing |
+
+On boards with separate bus activity LEDs (such as the SeaTalk S3 Remote), the **green RX LED** blinks on all bus traffic (including the bridge's own transmissions, since SeaTalk echoes TX on the shared wire) and the **red TX LED** blinks when the bridge transmits.
 
 *(On ESP32-S3 SuperMini modules, the separate **red** power LED and **blue** TP4054 charge LED next to the USB port are hardware-driven and not controlled by the firmware; the blue LED normally blinks ~1 Hz when no battery is connected.)*
 
