@@ -34,6 +34,10 @@ static const st_dgram_info_t k_table[] = {
     {0x30, 3, "lamp", true, false, {ST_Q_LAMP_LEVEL, ST_Q_NONE}, 0},
     {0x52, 4, "sog", true, true, {ST_Q_SPEED_OVER_GROUND, ST_Q_NONE}, 1000},
     {0x53, 3, "cog", true, true, {ST_Q_COURSE_OVER_GROUND_MAGNETIC, ST_Q_NONE}, 1000},
+    {0x36, 3, "mob_cancel", true, false, {ST_Q_NONE}, 0},  /* flag only: ST_DF_MOB_CANCEL */
+    {0x66, 3, "wind_alarm", true, false, {ST_Q_WIND_ALARM, ST_Q_NONE}, 0},
+    {0x68, 4, "alarm_ack", true, false, {ST_Q_ALARM_ACK, ST_Q_NONE}, 0},
+    {0x6E, 10, "mob", true, false, {ST_Q_NONE}, 0},        /* flag only: ST_DF_MOB */
     {0x50, 5, "latitude", true, true, {ST_Q_LATITUDE, ST_Q_NONE}, 0},
     {0x51, 5, "longitude", true, true, {ST_Q_LONGITUDE, ST_Q_NONE}, 0},
     {0x54, 4, "gps_time", true, true, {ST_Q_TIME, ST_Q_NONE}, 0},
@@ -109,6 +113,8 @@ const char *st_quantity_name(st_quantity_t q)
         "dest_name_record",
         "dest_name_key",
         "arrival_waypoint",
+        "wind_alarm",
+        "alarm_ack",
     };
     if ((int)q < 0 || (int)q >= (int)ST_Q_COUNT) return "?";
     return names[q];
@@ -411,6 +417,34 @@ static void decode_arrival(const uint8_t *b, st_decoded_t *out)
     add_text(out, ST_Q_ARRIVAL_WAYPOINT, (const char *)&b[3], (size_t)id);
 }
 
+/* 66 (Knauf): 66 00 XY, wind alarm. X: 8 apparent angle low, 4 apparent
+ * angle high, 2 apparent speed low, 1 apparent speed high; Y the same for
+ * true wind. XY = 00: the alarm ended (sent once). Published as one code,
+ * ST_WA_* bits (X in the high nibble). A high nibble in byte 1 is not a form
+ * Knauf knows: rejected. Not verified against a bus capture. */
+static void decode_wind_alarm(const uint8_t *b, st_decoded_t *out)
+{
+    if (b[1] != 0x00) {
+        out->flags |= ST_DF_INVALID;
+        return;
+    }
+    add_code(out, ST_Q_WIND_ALARM, (int32_t)b[2]);
+}
+
+/* 68 (Knauf): 68 X1 YY 00, alarm acknowledged at an instrument (ST80: YY 01
+ * or 03; ST40 wind: 68 41 15 00). X is the alarm, st_alarm_ack_t (1..B); any
+ * other X is rejected. YY and byte 3 are not understood and ignored. Not
+ * verified against a bus capture. */
+static void decode_alarm_ack(const uint8_t *b, st_decoded_t *out)
+{
+    const unsigned x = b[1] >> 4;
+    if (x < ST_ACK_SHALLOW || x > ST_ACK_AWA_LOW) {
+        out->flags |= ST_DF_INVALID;
+        return;
+    }
+    add_code(out, ST_Q_ALARM_ACK, (int32_t)x);
+}
+
 st_dec_status_t st_codec_decode(const uint8_t *b, uint8_t len, st_decoded_t *out)
 {
     const st_dgram_info_t *info;
@@ -520,6 +554,27 @@ st_dec_status_t st_codec_decode(const uint8_t *b, uint8_t len, st_decoded_t *out
         break;
     case 0x82:
         decode_waypoint_name(b, out);
+        break;
+    case 0x36:
+        /* 36 00 01 (Knauf): cancel man overboard. Only that exact form: a
+         * false cancel would lose a man overboard. */
+        if (b[1] == 0x00 && b[2] == 0x01) {
+            out->flags |= ST_DF_MOB_CANCEL;
+        } else {
+            out->flags |= ST_DF_INVALID;
+        }
+        break;
+    case 0x66:
+        decode_wind_alarm(b, out);
+        break;
+    case 0x68:
+        decode_alarm_ack(b, out);
+        break;
+    case 0x6E:
+        /* 6E 07 00 00 00 00 00 00 00 00 (Knauf, from an ST80): man
+         * overboard. The other bytes are ignored on purpose: a man overboard
+         * is never dropped for a byte whose meaning is unknown. */
+        out->flags |= ST_DF_MOB;
         break;
     case 0x84:
         if (b[5] & 4) out->flags |= ST_DF_OFF_COURSE;
