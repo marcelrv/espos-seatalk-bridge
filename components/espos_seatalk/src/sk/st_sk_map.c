@@ -1945,17 +1945,25 @@ static const struct {
     [ST_SK_AL_MOB] = {ST_SK_ALG_MOB, "notifications.mob", "Man overboard"},
 };
 
-/* Per group: how long it holds without its datagram (0 = forever), and
- * whether its first datagram clears what is off. */
-static const struct {
-    int64_t hold_ms;
-    bool clear_first;
-} k_alarm_group[ST_SK_ALG_N] = {
-    [ST_SK_ALG_DEPTH] = {ST_SK_DEPTH_ALARM_HOLD_MS, true},
-    [ST_SK_ALG_WIND] = {ST_SK_WIND_ALARM_HOLD_MS, true},
-    [ST_SK_ALG_PILOT] = {ST_SK_PILOT_ALARM_HOLD_MS, true},
-    [ST_SK_ALG_MOB] = {0, false},
+/* Per group: how long it holds without its datagram (0 = forever). */
+static const int64_t k_alarm_hold_ms[ST_SK_ALG_N] = {
+    [ST_SK_ALG_DEPTH] = ST_SK_DEPTH_ALARM_HOLD_MS,
+    [ST_SK_ALG_WIND] = ST_SK_WIND_ALARM_HOLD_MS,
+    [ST_SK_ALG_PILOT] = ST_SK_PILOT_ALARM_HOLD_MS,
+    [ST_SK_ALG_MOB] = 0,
 };
+
+/* A raised alarm i ends: a clear, but only for a raise of ours that was
+ * accepted; one never accepted is dropped (nothing of ours to clear, and a
+ * clear could end another source's alarm on the path). */
+static st_sk_note_t clear_of(st_sk_alarms_t *a, int i)
+{
+    if (a->posted[i]) {
+        return ST_SK_NOTE_CLEAR;
+    }
+    a->unsent[i] = false;
+    return ST_SK_NOTE_NONE;
+}
 
 static void notes_none(st_sk_note_t out[ST_SK_AL_N])
 {
@@ -1978,6 +1986,13 @@ static st_sk_mob_owner_t mob_owner_now(const st_sk_alarms_t *a)
 static bool mob_sk_clear_now(const st_sk_alarms_t *a)
 {
     return a->mob_obs_gen == a->mob_conn_gen && a->mob_sk_clear;
+}
+
+/* Another source's active (or unreadable) man overboard is on the path, as
+ * seen on the current connection: ours is not published over it. */
+static bool mob_foreign_active(const st_sk_alarms_t *a)
+{
+    return mob_owner_now(a) == ST_SK_MOB_OWNER_OTHER && !mob_sk_clear_now(a);
 }
 
 /* What was seen (or written by us) on the current connection. */
@@ -2009,7 +2024,6 @@ void st_sk_alarms_update(st_sk_alarms_t *a, st_sk_alg_t group, uint32_t set, int
     if (!a || (int)group < 0 || group >= ST_SK_ALG_N) {
         return;
     }
-    const bool first = !a->seen[group] && k_alarm_group[group].clear_first;
     for (int i = 0; i < ST_SK_AL_N; i++) {
         if (k_alarm[i].group != group) {
             continue;
@@ -2018,17 +2032,18 @@ void st_sk_alarms_update(st_sk_alarms_t *a, st_sk_alg_t group, uint32_t set, int
         if (on && !a->raised[i]) {
             out[i] = ST_SK_NOTE_RAISE;
             a->silenced[i] = false;
-        } else if (!on && (a->raised[i] || first)) {
-            out[i] = ST_SK_NOTE_CLEAR;
+        } else if (!on && a->raised[i]) {
+            /* MOB: never at once, held, see st_sk_alarms_mob_step() */
+            out[i] = i == ST_SK_AL_MOB ? ST_SK_NOTE_NONE : clear_of(a, i);
             a->silenced[i] = false;
+            if (i == ST_SK_AL_MOB) {
+                mob_cancel(a, now_ms);
+            }
         }
         if (i == ST_SK_AL_MOB && out[i] == ST_SK_NOTE_RAISE) {
             /* a new man overboard: the old clear no longer matters; ours once accepted */
             a->mob_clear = ST_SK_MOBC_NONE;
             mob_observe(a, ST_SK_MOB_OWNER_UNKNOWN, false);
-        } else if (i == ST_SK_AL_MOB && out[i] == ST_SK_NOTE_CLEAR) {
-            out[i] = ST_SK_NOTE_NONE; /* never at once: held, see st_sk_alarms_mob_step() */
-            mob_cancel(a, now_ms);
         }
         a->raised[i] = on;
     }
@@ -2047,15 +2062,15 @@ bool st_sk_alarms_expire(st_sk_alarms_t *a, int64_t now_ms, st_sk_note_t out[ST_
         return false;
     }
     for (int g = 0; g < ST_SK_ALG_N; g++) {
-        if (k_alarm_group[g].hold_ms == 0 || !a->seen[g] || now_ms - a->last_ms[g] <= k_alarm_group[g].hold_ms) {
+        if (k_alarm_hold_ms[g] == 0 || !a->seen[g] || now_ms - a->last_ms[g] <= k_alarm_hold_ms[g]) {
             continue;
         }
         for (int i = 0; i < ST_SK_AL_N; i++) {
             if (k_alarm[i].group == (st_sk_alg_t)g && a->raised[i]) {
-                out[i] = ST_SK_NOTE_CLEAR;
+                out[i] = clear_of(a, i);
                 a->raised[i] = false;
                 a->silenced[i] = false;
-                any = true;
+                any = any || out[i] != ST_SK_NOTE_NONE;
             }
         }
         a->seen[g] = false;
@@ -2063,7 +2078,7 @@ bool st_sk_alarms_expire(st_sk_alarms_t *a, int64_t now_ms, st_sk_note_t out[ST_
     return any;
 }
 
-bool st_sk_alarms_restate(const st_sk_alarms_t *a, st_sk_note_t out[ST_SK_AL_N])
+bool st_sk_alarms_restate(st_sk_alarms_t *a, st_sk_note_t out[ST_SK_AL_N])
 {
     bool any = false;
     if (!out) {
@@ -2071,6 +2086,10 @@ bool st_sk_alarms_restate(const st_sk_alarms_t *a, st_sk_note_t out[ST_SK_AL_N])
     }
     for (int i = 0; i < ST_SK_AL_N; i++) {
         out[i] = (a && a->raised[i]) ? ST_SK_NOTE_RAISE : ST_SK_NOTE_NONE;
+        if (out[i] == ST_SK_NOTE_RAISE && i == ST_SK_AL_MOB && mob_foreign_active(a)) {
+            out[i] = ST_SK_NOTE_NONE;
+            a->unsent[i] = true; /* pending: st_sk_alarms_retry() sends it once that source clears */
+        }
         any = any || out[i] != ST_SK_NOTE_NONE;
     }
     return any;
@@ -2090,20 +2109,17 @@ bool st_sk_alarms_stop(st_sk_alarms_t *a, st_sk_alg_t group, st_sk_note_t out[ST
         if (k_alarm[i].group != group) {
             continue;
         }
-        if (a->raised[i]) {
-            out[i] = ST_SK_NOTE_CLEAR;
-            any = true;
+        if (a->raised[i] && i == ST_SK_AL_MOB) {
+            mob_cancel(a, ST_SK_NEVER); /* as for a 36: held; the hold starts at the next step */
+        } else if (a->raised[i]) {
+            out[i] = clear_of(a, i);
+            any = any || out[i] != ST_SK_NOTE_NONE;
         }
         a->raised[i] = false;
         a->silenced[i] = false;
     }
     a->seen[group] = false;
     a->last_ms[group] = 0;
-    if (group == ST_SK_ALG_MOB && out[ST_SK_AL_MOB] == ST_SK_NOTE_CLEAR) {
-        out[ST_SK_AL_MOB] = ST_SK_NOTE_NONE; /* as for a 36: held */
-        any = false;
-        mob_cancel(a, ST_SK_NEVER); /* the hold starts at the next step */
-    }
     return any;
 }
 
@@ -2162,12 +2178,15 @@ void st_sk_alarms_sent(st_sk_alarms_t *a, st_sk_alarm_t which, st_sk_note_t note
         return;
     }
     a->unsent[which] = !ok;
+    if (ok) {
+        a->posted[which] = note == ST_SK_NOTE_RAISE;
+    }
     if (ok && which == ST_SK_AL_MOB && note == ST_SK_NOTE_RAISE) {
         mob_observe(a, ST_SK_MOB_OWNER_OURS, false); /* we wrote the path last */
     }
 }
 
-bool st_sk_alarms_retry(st_sk_alarms_t *a, st_sk_note_t out[ST_SK_AL_N])
+bool st_sk_alarms_retry(st_sk_alarms_t *a, int64_t now_ms, st_sk_note_t out[ST_SK_AL_N])
 {
     bool any = false;
     if (!out) {
@@ -2181,14 +2200,34 @@ bool st_sk_alarms_retry(st_sk_alarms_t *a, st_sk_note_t out[ST_SK_AL_N])
         if (!a->unsent[i]) {
             continue;
         }
-        if (i == ST_SK_AL_MOB && (!a->raised[i] || mob_owner_now(a) == ST_SK_MOB_OWNER_OTHER)) {
-            a->unsent[i] = false; /* its clear has its own state; or the path is not ours */
+        if (i == ST_SK_AL_MOB && !a->raised[i]) {
+            a->unsent[i] = false; /* its clear has its own state */
+            continue;
+        }
+        if (i == ST_SK_AL_MOB && mob_foreign_active(a)) {
+            continue; /* another source's man overboard is there: kept pending until it clears */
+        }
+        if (!a->raised[i] && !a->posted[i]) {
+            a->unsent[i] = false; /* nothing of ours there to clear */
             continue;
         }
         out[i] = a->raised[i] ? ST_SK_NOTE_RAISE : ST_SK_NOTE_CLEAR;
         any = true;
     }
-    return any;
+    if (!any) {
+        a->retry_armed = false;
+        return false;
+    }
+    if (!a->retry_armed) {
+        a->retry_armed = true; /* the first retry a period after the rejection was found */
+        a->retry_at = now_ms + ST_SK_ALARM_RETRY_MS;
+    }
+    if (now_ms < a->retry_at) {
+        notes_none(out);
+        return false;
+    }
+    a->retry_at = now_ms + ST_SK_ALARM_RETRY_MS;
+    return true;
 }
 
 void st_sk_alarms_mob_connection(st_sk_alarms_t *a, uint32_t gen, int64_t now_ms)
@@ -2209,6 +2248,15 @@ void st_sk_alarms_mob_connection(st_sk_alarms_t *a, uint32_t gen, int64_t now_ms
     /* HOLD keeps its deadline; at its end the owner of this connection counts. */
 }
 
+bool st_sk_alarms_reconnected(st_sk_alarms_t *a)
+{
+    if (!a || a->restated_gen == a->mob_conn_gen) {
+        return false;
+    }
+    a->restated_gen = a->mob_conn_gen;
+    return true;
+}
+
 void st_sk_alarms_mob_seen(st_sk_alarms_t *a, bool own, st_sk_mob_sk_t v, uint32_t gen)
 {
     if (!a) {
@@ -2216,7 +2264,7 @@ void st_sk_alarms_mob_seen(st_sk_alarms_t *a, bool own, st_sk_mob_sk_t v, uint32
     }
     if (!own) {
         a->mob_owner = ST_SK_MOB_OWNER_OTHER; /* any value: the path is not ours */
-        a->mob_sk_clear = false;
+        a->mob_sk_clear = v == ST_SK_MOB_SK_CLEARED; /* a clear does not stop our raise's retry */
         a->mob_obs_gen = gen;
         return;
     }
@@ -2262,6 +2310,7 @@ bool st_sk_alarms_mob_step(st_sk_alarms_t *a, int64_t now_ms, bool online)
         }
         if (owner == ST_SK_MOB_OWNER_OURS) {
             a->mob_clear = ST_SK_MOBC_SEND;
+            a->mob_until = now_ms + ST_SK_ALARM_RETRY_MS; /* the next try, if this one is rejected */
             return true;
         }
         if (a->mob_until == ST_SK_NEVER) {
@@ -2277,7 +2326,11 @@ bool st_sk_alarms_mob_step(st_sk_alarms_t *a, int64_t now_ms, bool online)
             a->mob_until = online ? now_ms + ST_SK_MOB_PENDING_MS : ST_SK_NEVER;
             return st_sk_alarms_mob_step(a, now_ms, online);
         }
-        return online;
+        if (!online || now_ms < a->mob_until) {
+            return false; /* a rejected clear: retried at most every ST_SK_ALARM_RETRY_MS */
+        }
+        a->mob_until = now_ms + ST_SK_ALARM_RETRY_MS;
+        return true;
     }
     return false;
 }

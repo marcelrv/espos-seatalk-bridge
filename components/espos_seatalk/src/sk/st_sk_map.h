@@ -665,6 +665,7 @@ typedef enum {
 #define ST_SK_WIND_ALARM_HOLD_MS 30000  /* no 66 for longer than this: its alarms are cleared */
 #define ST_SK_PILOT_ALARM_HOLD_MS 10000 /* no 84 for longer than this: its alarms are cleared */
 #define ST_SK_JSON_ALARM_MAX 128
+#define ST_SK_ALARM_RETRY_MS 1000 /* a rejected publish is retried at most this often */
 
 /* Who wrote notifications.mob last, as far as the stream showed: unknown
  * after a raise of ours until it is accepted, and after a reconnect until the
@@ -687,8 +688,12 @@ typedef struct {
     bool seen[ST_SK_ALG_N];     /* a datagram of the group arrived, and the hold has not run out since */
     int64_t last_ms[ST_SK_ALG_N]; /* local time of the group's last datagram */
     bool unsent[ST_SK_AL_N];    /* its last raise or clear was rejected: retried (st_sk_alarms_retry()) */
+    bool posted[ST_SK_AL_N];    /* a raise of ours was accepted and no clear since: only then is it cleared */
+    bool retry_armed;           /* a rejected publish is waiting for retry_at */
+    int64_t retry_at;           /* local ms of the next retry (st_sk_alarms_retry()) */
+    uint32_t restated_gen;      /* the connection the raised notifications were restated on */
     uint8_t mob_owner;          /* st_sk_mob_owner_t: who wrote notifications.mob last, as far as seen */
-    bool mob_sk_clear;          /* the last value of ours seen there is a clear */
+    bool mob_sk_clear;          /* the last value seen there (ours or another source's) is a clear */
     uint32_t mob_obs_gen;       /* the connection mob_owner / mob_sk_clear were seen on */
     uint32_t mob_conn_gen;      /* the current connection (st_sk_alarms_mob_connection()) */
     uint8_t mob_clear;          /* st_sk_mobc_t: our man overboard's clear */
@@ -698,32 +703,35 @@ typedef struct {
 /* The group's datagram arrived; set holds ST_SK_ALARM_BIT() of its alarms
  * that are on (bits of other groups are ignored). out[i] says what to publish:
  *  - a raise when an alarm is on and was not (it sounds again: not silenced);
- *  - a clear when a raised alarm is off;
- *  - for DEPTH, WIND and PILOT, the first datagram (since start or since the
- *    hold ran out) also clears the alarms that are off, so a notification left
- *    raised from before a restart is cleared. Not for MOB: after a restart a
- *    36 clears nothing, since this run did not raise it (docs 7.2). The MOB
- *    clear of a 36 is never in out: it is held (st_sk_alarms_mob_step()),
- *    or dropped at once when another source wrote notifications.mob last;
- *    a MOB raise ends a held clear;
+ *  - a clear when a raised alarm is off, only when our raise of it was
+ *    accepted (posted): the bridge never clears a notification it did not
+ *    raise in this run, so it does not end another source's alarm on the same
+ *    path (an autopilot provider on the 84 paths) nor one left from before a
+ *    restart. A raise that was never accepted is dropped silently (no retry);
+ *  - MOB: the clear of a 36 is never in out: it is held
+ *    (st_sk_alarms_mob_step()), or dropped at once when another source wrote
+ *    notifications.mob last; a MOB raise ends a held clear;
  *  - else nothing (the datagrams repeat). */
 void st_sk_alarms_update(st_sk_alarms_t *a, st_sk_alg_t group, uint32_t set, int64_t now_ms,
                          st_sk_note_t out[ST_SK_AL_N]);
 
 /* Called often (on every datagram): for each group with a hold (all but MOB,
  * which never times out) whose datagram did not arrive for longer than its
- * hold, a clear for each raised alarm, and its next datagram counts as the
- * first. True when out holds anything to publish. */
+ * hold, a clear for each raised alarm (only when posted, as above). True when
+ * out holds anything to publish. */
 bool st_sk_alarms_expire(st_sk_alarms_t *a, int64_t now_ms, st_sk_note_t out[ST_SK_AL_N]);
 
 /* A raise for each raised alarm (silenced ones stay silenced): to restate them
- * after the Signal K stream reconnects. True when out holds anything. */
-bool st_sk_alarms_restate(const st_sk_alarms_t *a, st_sk_note_t out[ST_SK_AL_N]);
+ * after the Signal K stream reconnects. Not our man overboard while the new
+ * connection already showed another source's active one on the path: it is
+ * kept pending instead (as a rejected raise, st_sk_alarms_retry()). True when
+ * out holds anything. */
+bool st_sk_alarms_restate(st_sk_alarms_t *a, st_sk_note_t out[ST_SK_AL_N]);
 
 /* The datagram of group was turned off (its m_xx mode is off or to_bus): a
- * clear for each raised alarm of the group, and the group's state is emptied
- * (not silenced, not seen), so nothing of it is restated or expired later, and
- * its next datagram after it is turned on again counts as the first. Other
+ * clear for each raised alarm of the group (only when posted, as above), and
+ * the group's state is emptied (not silenced, not seen), so nothing of it is
+ * restated or expired later. Other
  * groups are untouched. MOB: its clear is held as for a 36 (the hold starts
  * at the next st_sk_alarms_mob_step()), never in out. True when out holds
  * anything to publish. */
@@ -747,16 +755,23 @@ st_sk_mob_sk_t st_sk_parse_mob(const char *value_json);
 #define ST_SK_MOB_PENDING_MS 10000  /* at most this long for the first value after a reconnect */
 
 /* The publish of a raise or clear of which (from any of the calls above) was
- * accepted (ok) or rejected by espos_sk. Rejected: retried by
- * st_sk_alarms_retry() until accepted or the alarm changes state again. Our
- * man overboard raise, accepted: the path is ours (we wrote it last). */
+ * accepted (ok) or rejected by espos_sk (or not tried: a raise while the
+ * stream is down). Rejected: retried by st_sk_alarms_retry() until accepted
+ * or the alarm changes state again. A raise accepted: posted (its clear will
+ * be published); a clear accepted: no longer posted. Our man overboard raise,
+ * accepted: the path is ours (we wrote it last). */
 void st_sk_alarms_sent(st_sk_alarms_t *a, st_sk_alarm_t which, st_sk_note_t note, bool ok);
 
 /* For each alarm whose last publish was rejected: its current state again
  * (raise or clear). Not the man overboard clear (st_sk_alarms_mob_step() has
- * it), nor its raise once another source wrote the path. Called by the
- * housekeeping. True when out holds anything. */
-bool st_sk_alarms_retry(st_sk_alarms_t *a, st_sk_note_t out[ST_SK_AL_N]);
+ * it), nor its raise while another source's active man overboard is on the
+ * path: it stays pending and is retried once that source's clear is seen (or
+ * the owner is unknown after a reconnect), since the bus is the source of
+ * truth; it is dropped only when our man overboard ends (36, m_6e off).
+ * Called by the housekeeping, which runs on every datagram: retried at most
+ * every ST_SK_ALARM_RETRY_MS, the first ST_SK_ALARM_RETRY_MS after a call
+ * that finds one. True when out holds anything. */
+bool st_sk_alarms_retry(st_sk_alarms_t *a, int64_t now_ms, st_sk_note_t out[ST_SK_AL_N]);
 
 /* The current Signal K connection, gen counting the connections (espOS's
  * reconnect counter), from the housekeeping, polled in every build. On a new
@@ -770,11 +785,18 @@ bool st_sk_alarms_retry(st_sk_alarms_t *a, st_sk_note_t out[ST_SK_AL_N]);
  * update. */
 void st_sk_alarms_mob_connection(st_sk_alarms_t *a, uint32_t gen, int64_t now_ms);
 
+/* True once per connection st_sk_alarms_mob_connection() was told about
+ * (also the first): restate the raised notifications on it (their raises are
+ * live, so one made while the stream was down is lost). Polled, so it works
+ * in every build. */
+bool st_sk_alarms_reconnected(st_sk_alarms_t *a);
+
 /* An update of notifications.mob arrived on the Signal K stream (own: from
  * the bridge's own $source, st_sk_is_own_source(); v: its value; gen: the
  * connection it came on), in the order the stream delivers: another source
- * (any value) makes the path theirs, ours (readable) makes it ours and
- * records whether our last value there is a clear. Only the latest
+ * (any value) makes the path theirs, ours (readable) makes it ours; either
+ * records whether the value is a clear (another source's unreadable value
+ * counts as raised). Only the latest
  * observation is kept, and it counts only for its connection. It never ends
  * or changes our man overboard: the bus is the source of truth. */
 void st_sk_alarms_mob_seen(st_sk_alarms_t *a, bool own, st_sk_mob_sk_t v, uint32_t gen);
@@ -788,8 +810,9 @@ void st_sk_alarms_mob_seen(st_sk_alarms_t *a, bool own, st_sk_mob_sk_t v, uint32
  *  - WAIT: dropped when another source wrote it or our clear is there; sent
  *    when our raise is (stream up); else waits (offline however long, online
  *    at most ST_SK_MOB_PENDING_MS);
- *  - SEND: sent while the path is ours and the stream is up; once the owner
- *    is not known on this connection, back to WAIT.
+ *  - SEND: sent while the path is ours and the stream is up, at once and then
+ *    (rejected) at most every ST_SK_ALARM_RETRY_MS; once the owner is not
+ *    known on this connection, back to WAIT.
  * Never through the offline buffer: what other sources write while the
  * stream is down is not seen. */
 bool st_sk_alarms_mob_step(st_sk_alarms_t *a, int64_t now_ms, bool online);
