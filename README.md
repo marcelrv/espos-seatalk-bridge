@@ -11,7 +11,7 @@ Connect legacy Raymarine / Autohelm SeaTalk 1 instruments (such as ST50/ST60 dis
 - **Bidirectional bridging** for depth, apparent wind, boat speed (STW), trip & total log, water temperature, SOG, COG, compass heading, rudder angle, GPS position/time/date, magnetic variation, and waypoint navigation; lamp level, GPS fix info, autopilot status, the destination waypoint name and arrival, and instrument alarms and man overboard (as Signal K notifications) are received only. See the [full datagram reference](docs/datagrams.md).
 - **Safe, polite bus sharing** — uses hardware UART 9-bit framing with per-byte self-echo collision detection, waits for native Raymarine instruments to go first, and holds TX released at boot so it never jams your bus.
 - **Zero-config defaults (`auto` mode)** — forwards SeaTalk instruments to Signal K automatically and only transmits Signal K data onto the bus when no native SeaTalk instrument is already sending that datagram.
-- **Built-in web UI** — live per-datagram status table, per-type direction and send-rate controls, `$source` filters, SOG/COG substitutes, and automatic or one-click OTA firmware updates.
+- **Built-in web UI** — menu-bar bus status dot, live per-datagram and Signal K path tables, per-type direction and send-rate controls, `$source` filters, SOG/COG substitutes, Help/docs links, and automatic or one-click OTA firmware updates.
 
 ## Hardware options
 
@@ -28,6 +28,19 @@ To use the bridge you need an **ESP32** (rev 3+, e.g. ESP32-WROOM-32E) or **ESP3
 2. **Connect to your SeaTalk 1 bus** following [docs/connecting.md](docs/connecting.md) (check voltages first!).
 3. **Join Wi-Fi & approve in Signal K** — connect to `espOS-xxxx`, pick your boat's Wi-Fi at `http://192.168.4.1`, and approve the device in Signal K **Security → Access Requests**.
 4. **Check live status** at `http://<device>.local/` under the **SeaTalk** tab.
+
+**Status LEDs at a glance** (highest-priority state on boards with an RGB status LED):
+
+| RGB LED | Meaning |
+|---|---|
+| **Blue, blinking** | Setup portal active (`espOS-xxxx`) |
+| **Red, solid** | No Wi-Fi connection |
+| **Orange, solid** | Wi-Fi connected, waiting for Signal K |
+| **Red, blinking** | SeaTalk bus fault (held low or failed to start) |
+| **Yellow, solid** | Signal K connected, no SeaTalk bus traffic (5 s) |
+| **Green, solid** | Signal K connected and SeaTalk bus data flowing |
+
+On boards with separate bus activity LEDs (such as the SeaTalk S3 Remote), the **green RX LED** blinks on all bus traffic (including the bridge's own transmissions, since SeaTalk echoes TX on the shared wire) and the **red TX LED** blinks when the bridge transmits.
 
 See [docs/getting-started.md](docs/getting-started.md) for the complete step-by-step setup, configuration, status LED guide, and troubleshooting.
 
@@ -47,12 +60,12 @@ Choose the guide that fits what you want to do:
 
 ## Project status
 
-Tested on the bench with a Raymarine ST50 Multi display and `signalk-server`:
+Active pre-1.0 release, bench-tested with a Raymarine ST50 Multi display and `signalk-server`:
 - PHY self-test and extended soak runs on a real bus (0 RX errors under Wi-Fi and flash stress);
-- Signal K → SeaTalk verified on the ST50 for depth, wind, speed, SOG, COG, and heading;
-- SOG/COG substitutes (`stw_from_sog`, `hdg_from_cog`) and stable heap over time.
+- Signal K → SeaTalk verified on the ST50 for depth, wind, speed, log, water temperature, SOG, COG, and heading;
+- SOG/COG substitutes (`stw_from_sog`, `hdg_from_cog`), RGB status LED, web UI overview, and stable heap over time.
 
-SeaTalk → Signal K is implemented and unit-tested, and awaiting extended on-boat testing with transmitting SeaTalk instruments.
+All remaining datagram decoders/encoders (GPS, waypoint navigation, autopilot status, alarms/MOB, and lamp control) and Signal K loop-prevention rules are implemented and covered by host unit tests. Extended on-boat testing with transmitting SeaTalk instruments and autopilots is still in progress — in particular, check the cross-track error sign of `85` with your autopilot in **STANDBY** before relying on Track mode (see [docs/datagrams.md](docs/datagrams.md#waypoint-name-82-and-navigation-85)).
 
 ## License
 
