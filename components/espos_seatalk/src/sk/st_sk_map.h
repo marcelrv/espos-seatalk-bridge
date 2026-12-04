@@ -12,6 +12,7 @@
 #include <stdint.h>
 
 #include "st_codec.h"
+#include "st_sched.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -566,6 +567,12 @@ typedef struct {
 size_t st_sk_name_record(st_sk_name_t *s, int32_t record, const char *part, const char *key, int64_t now_ms,
                          char *buf, size_t size);
 
+/* Mode of datagram cmd when its m_xx setting is missing or unreadable, the
+ * default in config/seatalk.json: off for A2 (its notifications share the
+ * paths of the Signal K course provider and can advance a route), auto for
+ * the rest. */
+st_mode_t st_sk_default_mode(uint8_t cmd);
+
 /* ---- arrival (A2) as Signal K notifications. ---- */
 #define ST_SK_PATH_ARRIVAL_CIRCLE "notifications.navigation.course.arrivalCircleEntered"
 #define ST_SK_PATH_PERPENDICULAR "notifications.navigation.course.perpendicularPassed"
@@ -601,6 +608,12 @@ bool st_sk_arrival_expire(st_sk_arrival_t *a, int64_t now_ms, st_sk_note_t out[S
 /* A raise for each notification that is raised: to restate them after the
  * Signal K stream reconnects. True when out holds anything to publish. */
 bool st_sk_arrival_restate(const st_sk_arrival_t *a, st_sk_note_t out[ST_SK_ARR_N]);
+
+/* A2 was turned off: a clear for each raised notification, and the state is
+ * emptied (so nothing is restated or expired later, and the next A2 after it
+ * is turned on again counts as the first). True when out holds anything to
+ * publish. */
+bool st_sk_arrival_stop(st_sk_arrival_t *a, st_sk_note_t out[ST_SK_ARR_N]);
 
 /* Path of a notification; NULL for an unknown one. */
 const char *st_sk_arrival_path(st_sk_arr_t which);

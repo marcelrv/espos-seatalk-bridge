@@ -1849,6 +1849,34 @@ bool st_sk_arrival_restate(const st_sk_arrival_t *a, st_sk_note_t out[ST_SK_ARR_
     return any;
 }
 
+bool st_sk_arrival_stop(st_sk_arrival_t *a, st_sk_note_t out[ST_SK_ARR_N])
+{
+    bool any = false;
+    if (!out) {
+        return false;
+    }
+    for (int i = 0; i < ST_SK_ARR_N; i++) {
+        out[i] = ST_SK_NOTE_NONE;
+    }
+    if (!a) {
+        return false;
+    }
+    for (int i = 0; i < ST_SK_ARR_N; i++) {
+        if (a->seen && a->raised[i]) {
+            out[i] = ST_SK_NOTE_CLEAR;
+            any = true;
+        }
+        a->raised[i] = false;
+    }
+    a->seen = false;
+    return any;
+}
+
+st_mode_t st_sk_default_mode(uint8_t cmd)
+{
+    return cmd == 0xA2 ? ST_MODE_OFF : ST_MODE_AUTO;
+}
+
 const char *st_sk_arrival_path(st_sk_arr_t which)
 {
     switch (which) {

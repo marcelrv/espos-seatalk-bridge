@@ -2903,6 +2903,35 @@ static void test_arrival_notes(void)
     memset(&a, 0, sizeof a);
     CHECK(!st_sk_arrival_expire(&a, 1000000, n));
 
+    /* A2 turned off: the raised ones are cleared at once, nothing is left to restate or expire */
+    memset(&a, 0, sizeof a);
+    a2(&a, 6, "WP12", 1000, n);
+    NOTES(RAISE, RAISE);
+    CHECK(st_sk_arrival_stop(&a, n));
+    NOTES(CLEAR, CLEAR);
+    CHECK(!a.seen);
+    CHECK(!st_sk_arrival_restate(&a, n));
+    NOTES(NONE, NONE);
+    CHECK(!st_sk_arrival_expire(&a, 1000000, n));
+    CHECK(!st_sk_arrival_stop(&a, n)); /* once */
+    NOTES(NONE, NONE);
+    /* turned on again: the next A2 counts as the first */
+    a2(&a, 4, "WP12", 2000, n);
+    NOTES(RAISE, CLEAR);
+    /* only the raised one is cleared */
+    CHECK(st_sk_arrival_stop(&a, n));
+    NOTES(CLEAR, NONE);
+    /* nothing raised: nothing to publish */
+    a2(&a, 0, "WP12", 3000, n);
+    NOTES(CLEAR, CLEAR);
+    CHECK(!st_sk_arrival_stop(&a, n));
+    NOTES(NONE, NONE);
+    memset(&a, 0, sizeof a);
+    CHECK(!st_sk_arrival_stop(&a, n));
+    CHECK(!st_sk_arrival_stop(NULL, n));
+    NOTES(NONE, NONE);
+    CHECK(!st_sk_arrival_stop(&a, NULL));
+
     /* a bad id changes nothing */
     memset(&a, 0, sizeof a);
     st_sk_arrival_update(&a, true, false, "W\x01", 0, n);
@@ -2982,8 +3011,12 @@ static void test_descriptor_matches_codec(void)
             } else {
                 CHECK(line_has(m, "\"enum\": [\"off\", \"to_sk\", \"auto\"]"));
             }
-            /* A2 is off by default: its notifications share the course provider's paths */
+            /* A2 is off by default: its notifications share the course provider's paths.
+             * The firmware's fallback for an unreadable setting is the same. */
             CHECK(line_has(m, tab[i].cmd == 0xA2 ? "\"default\": \"off\"" : "\"default\": \"auto\""));
+            CHECK_EQ_INT(st_sk_default_mode(tab[i].cmd), tab[i].cmd == 0xA2 ? ST_MODE_OFF : ST_MODE_AUTO);
+            CHECK(line_has(m, st_sk_default_mode(tab[i].cmd) == ST_MODE_OFF ? "\"default\": \"off\""
+                                                                            : "\"default\": \"auto\""));
             CHECK(line_has(m, grp));
         }
         snprintf(key, sizeof key, "p_%02x", tab[i].cmd);
