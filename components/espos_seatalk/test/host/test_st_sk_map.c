@@ -75,7 +75,10 @@ static void test_path_table(void)
     CHECK_EQ_INT(st_sk_src_index(ST_Q_SATELLITES), -1);
     {
         static const st_quantity_t none[] = {ST_Q_LATITUDE,  ST_Q_LONGITUDE, ST_Q_LATITUDE_RAW, ST_Q_LONGITUDE_RAW,
-                                             ST_Q_TIME,      ST_Q_DATE,      ST_Q_HDOP_RAW,     ST_Q_GNSS_QUALITY};
+                                             ST_Q_TIME,      ST_Q_DATE,      ST_Q_HDOP_RAW,     ST_Q_GNSS_QUALITY,
+                                             /* joined or turned into notifications by the adapter */
+                                             ST_Q_DEST_NAME_PART, ST_Q_DEST_NAME_RECORD, ST_Q_DEST_NAME_KEY,
+                                             ST_Q_ARRIVAL_WAYPOINT, ST_Q_WIND_ALARM, ST_Q_ALARM_ACK};
         for (size_t i = 0; i < sizeof none / sizeof none[0]; i++) {
             CHECK(st_sk_path_of(none[i]) == NULL);
         }
@@ -166,14 +169,19 @@ static void test_src_filters(void)
         CHECK(used);
     }
 
-    /* Per subscription: every one has a filter. The variation (q = NONE)
-     * has its own; every course path, of each family and the names too,
+    /* Per subscription: every one but notifications.mob has a filter (a
+     * clear of a man overboard counts from any source). The variation (q =
+     * NONE) has its own; every course path, of each family and the names too,
      * goes through "course"; the true paths through hdg / cog. */
     size_t n = 0;
     const st_sk_sub_t *s = st_sk_subs(&n);
     int per_f[ST_SK_N_SRC] = {0};
     for (size_t i = 0; i < n; i++) {
         const int f = st_sk_sub_src_index(&s[i]);
+        if (s[i].role == ST_SK_ROLE_MOB) {
+            CHECK_EQ_INT(f, -1);
+            continue;
+        }
         CHECK(f >= 0 && f < ST_SK_N_SRC);
         if (f < 0 || f >= ST_SK_N_SRC) {
             continue;
@@ -247,9 +255,9 @@ static void test_subs(void)
 {
     size_t n = 0;
     const st_sk_sub_t *s = st_sk_subs(&n);
-    CHECK_EQ_INT(n, 32);
+    CHECK_EQ_INT(n, 33);
     CHECK_EQ_INT(n, ST_SK_N_SUBS);
-    int direct = 0, hdg = 0, cog = 0, var = 0, pos = 0, dt = 0, course = 0, name = 0, point = 0;
+    int direct = 0, hdg = 0, cog = 0, var = 0, pos = 0, dt = 0, course = 0, name = 0, point = 0, mob = 0;
     int per_family[ST_SK_N_COURSE + 1][ST_Q_COUNT] = {{0}};
     for (size_t i = 0; i < n; i++) {
         for (size_t j = i + 1; j < n; j++) {
@@ -319,6 +327,12 @@ static void test_subs(void)
             CHECK_EQ_INT(s[i].q, ST_Q_TIME);
             CHECK(strcmp(s[i].path, "navigation.datetime") == 0);
             break;
+        case ST_SK_ROLE_MOB:
+            mob++;
+            CHECK_EQ_INT(s[i].q, ST_Q_NONE);
+            CHECK(strcmp(s[i].path, st_sk_alarm_path(ST_SK_AL_MOB)) == 0);
+            CHECK_EQ_INT(st_sk_sub_src_index(&s[i]), -1); /* no source filter */
+            break;
         }
         const bool wind = s[i].q == ST_Q_WIND_ANGLE_APPARENT || s[i].q == ST_Q_WIND_SPEED_APPARENT;
         CHECK_EQ_INT(s[i].period_ms, wind ? 500 : 1000);
@@ -329,6 +343,7 @@ static void test_subs(void)
     CHECK_EQ_INT(var, 1);
     CHECK_EQ_INT(pos, 1);
     CHECK_EQ_INT(dt, 1);
+    CHECK_EQ_INT(mob, 1);
     CHECK_EQ_INT(course, 12);
     CHECK_EQ_INT(name, 3);
     CHECK_EQ_INT(point, 1);
@@ -344,15 +359,17 @@ static void test_subs(void)
 
     /* The name paths skip the timestamp age check; every other role has it. */
     for (size_t i = 0; i < n; i++) {
-        CHECK_EQ_INT(st_sk_age_checked(s[i].role), s[i].role != ST_SK_ROLE_WP_NAME && s[i].role != ST_SK_ROLE_WP_POINT);
+        CHECK_EQ_INT(st_sk_age_checked(s[i].role), s[i].role != ST_SK_ROLE_WP_NAME &&
+                                                       s[i].role != ST_SK_ROLE_WP_POINT && s[i].role != ST_SK_ROLE_MOB);
     }
-    CHECK(!st_sk_age_checked(ST_SK_ROLE_WP_NAME) && !st_sk_age_checked(ST_SK_ROLE_WP_POINT));
+    CHECK(!st_sk_age_checked(ST_SK_ROLE_WP_NAME) && !st_sk_age_checked(ST_SK_ROLE_WP_POINT) &&
+          !st_sk_age_checked(ST_SK_ROLE_MOB));
     CHECK(st_sk_age_checked(ST_SK_ROLE_COURSE) && st_sk_age_checked(ST_SK_ROLE_DIRECT) &&
           st_sk_age_checked(ST_SK_ROLE_VARIATION));
 
     /* Age states: one per row, one per course family; the course rows come last. */
     CHECK_EQ_INT(course + name + point, ST_SK_N_COURSE_SUBS);
-    CHECK_EQ_INT(ST_SK_N_AGE, 16 + 3);
+    CHECK_EQ_INT(ST_SK_N_AGE, 17 + 3);
     for (size_t i = 0; i < n; i++) {
         const size_t a = st_sk_age_index(&s[i]);
         CHECK(a < ST_SK_N_AGE);
@@ -2029,10 +2046,18 @@ static void test_out_paths(void)
         snprintf(copy, sizeof copy, "%s", qp[i].path);
         CHECK_EQ_INT(st_sk_out_index(copy), (int)i);
     }
-    /* then position and date/time */
+    /* then position, date/time, destination name and the arrival notifications */
     CHECK_EQ_INT(st_sk_out_index(ST_SK_PATH_POSITION), ST_SK_N_QPATHS);
     CHECK_EQ_INT(st_sk_out_index(ST_SK_PATH_DATETIME), ST_SK_N_QPATHS + 1);
-    CHECK(strcmp(st_sk_out_path(ST_SK_N_OUT - 1), ST_SK_PATH_DATETIME) == 0);
+    CHECK_EQ_INT(st_sk_out_index(ST_SK_PATH_DEST_NAME), ST_SK_N_QPATHS + 2);
+    CHECK_EQ_INT(st_sk_out_index(st_sk_arrival_path(ST_SK_ARR_CIRCLE)), ST_SK_N_QPATHS + 3);
+    CHECK_EQ_INT(st_sk_out_index(st_sk_arrival_path(ST_SK_ARR_PERP)), ST_SK_N_QPATHS + 4);
+    /* then the alarm paths, in st_sk_alarm_t order */
+    for (int a = 0; a < ST_SK_AL_N; a++) {
+        CHECK(st_sk_out_path(ST_SK_N_QPATHS + 5 + (size_t)a) == st_sk_alarm_path((st_sk_alarm_t)a));
+        CHECK_EQ_INT(st_sk_out_index(st_sk_alarm_path((st_sk_alarm_t)a)), ST_SK_N_QPATHS + 5 + a);
+    }
+    CHECK(strcmp(st_sk_out_path(ST_SK_N_OUT - 1), "notifications.mob") == 0);
     CHECK(st_sk_out_path(ST_SK_N_OUT) == NULL);
     /* the defective-sensor paths count on their quantity's row */
     CHECK_EQ_INT(st_sk_out_index(st_sk_defective_path(0x00)), st_sk_out_index("environment.depth.belowTransducer"));
@@ -2711,6 +2736,1257 @@ static void test_datetime_pairing(void)
     st_sk_datetime_date(NULL, 2026, 12, 2, 0);
 }
 
+/* A1 records through the codec, then joined. */
+static size_t a1(st_sk_name_t *s, unsigned x, const char *key, const char *part, int64_t now_ms, char *buf,
+                 size_t size)
+{
+    uint8_t b[16] = {0xA1, 0x0D, 0x49, 0x49};
+    st_decoded_t d;
+    b[1] = (uint8_t)((x << 4) | 0x0D);
+    for (size_t i = 0; i < 4 && key[i]; i++) b[4 + i] = (uint8_t)key[i];
+    for (size_t i = 0; i < 8 && part[i]; i++) b[8 + i] = (uint8_t)part[i];
+    if (st_codec_decode(b, 16, &d) != ST_DEC_OK || d.n != 3) {
+        buf[0] = '\0';
+        return 0;
+    }
+    return st_sk_name_record(s, d.v[1].code, d.v[0].text, d.v[2].text, now_ms, buf, size);
+}
+
+static void test_dest_name(void)
+{
+    st_sk_name_t s;
+    char b[ST_SK_JSON_NAME_MAX];
+
+    CHECK(strcmp(ST_SK_PATH_DEST_NAME, "navigation.courseRhumbline.nextPoint.name") == 0);
+    CHECK_EQ_INT(ST_SK_NAME_JOIN_MS, 2000);
+    CHECK_EQ_INT(ST_SK_JSON_NAME_MAX, 35);
+
+    /* a single record is the name */
+    memset(&s, 0, sizeof s);
+    CHECK_EQ_INT(a1(&s, 0, "WP12", "HOMEWP12", 0, b, sizeof b), 10);
+    CHECK(strcmp(b, "\"HOMEWP12\"") == 0);
+
+    /* two records within the window, same key: joined */
+    CHECK_EQ_INT(a1(&s, 1, "NCE1", "NORTH EN", 1000, b, sizeof b), 0);
+    CHECK_EQ_INT(b[0], 0);
+    CHECK_EQ_INT(a1(&s, 3, "NCE1", "TRANCE1", 1500, b, sizeof b), 17);
+    CHECK(strcmp(b, "\"NORTH ENTRANCE1\"") == 0);
+    /* the held record was used up: a second last record alone gives nothing */
+    CHECK_EQ_INT(a1(&s, 3, "NCE1", "TRANCE1", 1600, b, sizeof b), 0);
+
+    /* exactly 2000 ms apart still joins, 2001 does not */
+    a1(&s, 1, "NCE1", "NORTH EN", 10000, b, sizeof b);
+    CHECK_EQ_INT(a1(&s, 3, "NCE1", "TRANCE1", 12000, b, sizeof b), 17);
+    a1(&s, 1, "NCE1", "NORTH EN", 20000, b, sizeof b);
+    CHECK_EQ_INT(a1(&s, 3, "NCE1", "TRANCE1", 22001, b, sizeof b), 0);
+    CHECK_EQ_INT(b[0], 0);
+    /* a clock that went back does not join either */
+    a1(&s, 1, "NCE1", "NORTH EN", 30000, b, sizeof b);
+    CHECK_EQ_INT(a1(&s, 3, "NCE1", "TRANCE1", 29999, b, sizeof b), 0);
+
+    /* records of different waypoints are never combined */
+    a1(&s, 1, "NCE1", "NORTH EN", 40000, b, sizeof b);
+    CHECK_EQ_INT(a1(&s, 3, "NCE2", "TRANCE2", 40100, b, sizeof b), 0);
+    /* nor is a first record joined after a single record came in between */
+    a1(&s, 1, "NCE1", "NORTH EN", 50000, b, sizeof b);
+    CHECK_EQ_INT(a1(&s, 0, "WP12", "WP12", 50100, b, sizeof b), 6);
+    CHECK_EQ_INT(a1(&s, 3, "NCE1", "TRANCE1", 50200, b, sizeof b), 0);
+    /* a newer first record replaces the held one */
+    a1(&s, 1, "NCE1", "NORTH EN", 60000, b, sizeof b);
+    a1(&s, 1, "UTH1", "SOUTH EN", 60100, b, sizeof b);
+    CHECK_EQ_INT(a1(&s, 3, "NCE1", "TRANCE1", 60200, b, sizeof b), 0);
+    a1(&s, 1, "NCE1", "NORTH EN", 61000, b, sizeof b);
+    a1(&s, 1, "UTH1", "SOUTH EN", 61100, b, sizeof b);
+    CHECK_EQ_INT(a1(&s, 3, "UTH1", "TRANCE1", 61200, b, sizeof b), 17);
+    CHECK(strcmp(b, "\"SOUTH ENTRANCE1\"") == 0);
+
+    /* escaped; 16 characters that all need escaping just fit */
+    memset(&s, 0, sizeof s);
+    CHECK(st_sk_name_record(&s, ST_DEST_FIRST, "\"\"\"\"\"\"\"\"", "\\\\\\\\", 0, b, sizeof b) == 0);
+    CHECK_EQ_INT(st_sk_name_record(&s, ST_DEST_LAST, "\\\\\\\\\\\\\\\\", "\\\\\\\\", 1, b, sizeof b), 34);
+    CHECK(strcmp(b, "\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"") == 0);
+    /* and one byte less does not */
+    st_sk_name_record(&s, ST_DEST_FIRST, "\"\"\"\"\"\"\"\"", "K", 0, b, sizeof b);
+    memset(b, 'x', sizeof b);
+    CHECK_EQ_INT(st_sk_name_record(&s, ST_DEST_LAST, "\\\\\\\\\\\\\\\\", "K", 1, b, sizeof b - 1), 0);
+    CHECK_EQ_INT(b[0], 0);
+
+    /* text that is not printable ASCII, too long, or an unknown record: nothing, held record dropped */
+    st_sk_name_record(&s, ST_DEST_FIRST, "AB", "K", 0, b, sizeof b);
+    CHECK_EQ_INT(st_sk_name_record(&s, ST_DEST_LAST, "C\x01", "K", 1, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_name_record(&s, ST_DEST_SINGLE, "A\x7F", "K", 1, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_name_record(&s, ST_DEST_SINGLE, "123456789", "K", 1, b, sizeof b), 0);
+    st_sk_name_record(&s, ST_DEST_FIRST, "AB", "K", 0, b, sizeof b);
+    CHECK_EQ_INT(st_sk_name_record(&s, 2, "CD", "K", 1, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_name_record(&s, ST_DEST_LAST, "CD", "K", 2, b, sizeof b), 0);
+    st_sk_name_record(&s, ST_DEST_FIRST, "AB", "K", 0, b, sizeof b);
+    CHECK_EQ_INT(st_sk_name_record(&s, ST_DEST_LAST, "CD", NULL, 1, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_name_record(&s, ST_DEST_LAST, "CD", "K", 2, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_name_record(NULL, ST_DEST_SINGLE, "CD", "K", 2, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_name_record(&s, ST_DEST_SINGLE, "CD", "K", 2, NULL, 0), 0);
+}
+
+static void notes_are(const st_sk_note_t *n, st_sk_note_t circle, st_sk_note_t perp, int line)
+{
+    if (n[ST_SK_ARR_CIRCLE] != circle || n[ST_SK_ARR_PERP] != perp) {
+        printf("%s:%d: notes %d %d, wanted %d %d\n", __FILE__, line, (int)n[0], (int)n[1], (int)circle, (int)perp);
+        g_failures++;
+    }
+}
+#define NOTES(c, p) notes_are(n, ST_SK_NOTE_##c, ST_SK_NOTE_##p, __LINE__)
+
+/* An A2 through the codec into the state. */
+static void a2(st_sk_arrival_t *a, unsigned x, const char *id, int64_t now_ms, st_sk_note_t *n)
+{
+    uint8_t b[7] = {0xA2, 0x04, 0x00};
+    st_decoded_t d;
+    b[1] = (uint8_t)((x << 4) | 0x04);
+    for (size_t i = 0; i < 4 && id[i]; i++) b[3 + i] = (uint8_t)id[i];
+    CHECK_EQ_INT(st_codec_decode(b, 7, &d), ST_DEC_OK);
+    CHECK_EQ_INT(d.n, 1);
+    st_sk_arrival_update(a, (d.flags & ST_DF_ARRIVAL_CIRCLE) != 0, (d.flags & ST_DF_PERPENDICULAR_PASSED) != 0,
+                         d.v[0].text, now_ms, n);
+}
+
+static void test_arrival_notes(void)
+{
+    st_sk_arrival_t a;
+    st_sk_note_t n[ST_SK_ARR_N];
+    char b[ST_SK_JSON_ARRIVAL_MAX];
+
+    CHECK(strcmp(ST_SK_PATH_ARRIVAL_CIRCLE, "notifications.navigation.course.arrivalCircleEntered") == 0);
+    CHECK(strcmp(ST_SK_PATH_PERPENDICULAR, "notifications.navigation.course.perpendicularPassed") == 0);
+    CHECK(strcmp(st_sk_arrival_path(ST_SK_ARR_CIRCLE), ST_SK_PATH_ARRIVAL_CIRCLE) == 0);
+    CHECK(strcmp(st_sk_arrival_path(ST_SK_ARR_PERP), ST_SK_PATH_PERPENDICULAR) == 0);
+    CHECK(st_sk_arrival_path(ST_SK_ARR_N) == NULL);
+    CHECK_EQ_INT(ST_SK_ARRIVAL_HOLD_MS, 10000);
+
+    /* the first A2 publishes both: clears for clear bits (left over from before a restart) */
+    memset(&a, 0, sizeof a);
+    CHECK(!st_sk_arrival_restate(&a, n));
+    NOTES(NONE, NONE);
+    a2(&a, 0, "WP12", 0, n);
+    NOTES(CLEAR, CLEAR);
+    /* repeats with nothing set publish nothing */
+    a2(&a, 0, "WP12", 1000, n);
+    NOTES(NONE, NONE);
+    /* circle entered: raised once, not again while it stays set */
+    a2(&a, 4, "WP12", 2000, n);
+    NOTES(RAISE, NONE);
+    a2(&a, 4, "WP12", 3000, n);
+    NOTES(NONE, NONE);
+    /* then the perpendicular too, in the datagram that notices a reconnect:
+     * on_rx() restates first (only the raised circle), then applies the A2
+     * (only the new perpendicular), so each raise is published once */
+    CHECK(st_sk_arrival_restate(&a, n));
+    NOTES(RAISE, NONE);
+    a2(&a, 6, "WP12", 4000, n);
+    NOTES(NONE, RAISE);
+    /* restate after a reconnect: both raised ones */
+    CHECK(st_sk_arrival_restate(&a, n));
+    NOTES(RAISE, RAISE);
+    /* the bits drop: cleared, once */
+    a2(&a, 2, "WP12", 5000, n);
+    NOTES(CLEAR, NONE);
+    a2(&a, 0, "WP12", 6000, n);
+    NOTES(NONE, CLEAR);
+    a2(&a, 0, "WP12", 7000, n);
+    NOTES(NONE, NONE);
+    CHECK(!st_sk_arrival_restate(&a, n));
+    /* still set but for another waypoint: raised again */
+    a2(&a, 4, "WP12", 8000, n);
+    NOTES(RAISE, NONE);
+    a2(&a, 4, "WP13", 9000, n);
+    NOTES(RAISE, NONE);
+    CHECK(strcmp(a.id, "WP13") == 0);
+    /* another waypoint with the bit clear: nothing to raise */
+    a2(&a, 0, "WP14", 9500, n);
+    NOTES(CLEAR, NONE);
+
+    /* A2 stops: after exactly the hold nothing yet, 1 ms later the raised ones are cleared */
+    memset(&a, 0, sizeof a);
+    a2(&a, 6, "WP12", 1000, n);
+    NOTES(RAISE, RAISE);
+    CHECK(!st_sk_arrival_expire(&a, 11000, n));
+    NOTES(NONE, NONE);
+    CHECK(st_sk_arrival_expire(&a, 11001, n));
+    NOTES(CLEAR, CLEAR);
+    CHECK(!st_sk_arrival_expire(&a, 20000, n)); /* once */
+    CHECK(!st_sk_arrival_restate(&a, n));
+    /* the next A2 counts as the first: both published */
+    a2(&a, 4, "WP12", 30000, n);
+    NOTES(RAISE, CLEAR);
+    /* nothing raised when the hold runs out: nothing to publish */
+    a2(&a, 0, "WP12", 40000, n);
+    NOTES(CLEAR, NONE);
+    CHECK(!st_sk_arrival_expire(&a, 60000, n));
+    a2(&a, 0, "WP12", 61000, n);
+    NOTES(CLEAR, CLEAR);
+    /* empty state: never expires */
+    memset(&a, 0, sizeof a);
+    CHECK(!st_sk_arrival_expire(&a, 1000000, n));
+
+    /* A2 turned off: the raised ones are cleared at once, nothing is left to restate or expire */
+    memset(&a, 0, sizeof a);
+    a2(&a, 6, "WP12", 1000, n);
+    NOTES(RAISE, RAISE);
+    CHECK(st_sk_arrival_stop(&a, n));
+    NOTES(CLEAR, CLEAR);
+    CHECK(!a.seen);
+    CHECK(!st_sk_arrival_restate(&a, n));
+    NOTES(NONE, NONE);
+    CHECK(!st_sk_arrival_expire(&a, 1000000, n));
+    CHECK(!st_sk_arrival_stop(&a, n)); /* once */
+    NOTES(NONE, NONE);
+    /* turned on again: the next A2 counts as the first */
+    a2(&a, 4, "WP12", 2000, n);
+    NOTES(RAISE, CLEAR);
+    /* only the raised one is cleared */
+    CHECK(st_sk_arrival_stop(&a, n));
+    NOTES(CLEAR, NONE);
+    /* nothing raised: nothing to publish */
+    a2(&a, 0, "WP12", 3000, n);
+    NOTES(CLEAR, CLEAR);
+    CHECK(!st_sk_arrival_stop(&a, n));
+    NOTES(NONE, NONE);
+    memset(&a, 0, sizeof a);
+    CHECK(!st_sk_arrival_stop(&a, n));
+    CHECK(!st_sk_arrival_stop(NULL, n));
+    NOTES(NONE, NONE);
+    CHECK(!st_sk_arrival_stop(&a, NULL));
+
+    /* a bad id changes nothing */
+    memset(&a, 0, sizeof a);
+    st_sk_arrival_update(&a, true, false, "W\x01", 0, n);
+    NOTES(NONE, NONE);
+    CHECK(!a.seen);
+    st_sk_arrival_update(&a, true, false, NULL, 0, n);
+    NOTES(NONE, NONE);
+    st_sk_arrival_update(NULL, true, false, "WP", 0, n);
+    NOTES(NONE, NONE);
+    st_sk_arrival_update(&a, true, false, "WP", 0, NULL);
+    CHECK(!st_sk_arrival_expire(NULL, 0, n));
+    CHECK(!st_sk_arrival_restate(NULL, n));
+
+    /* the values */
+    CHECK(st_sk_format_arrival(ST_SK_ARR_CIRCLE, ST_SK_NOTE_RAISE, "WP12", b, sizeof b) > 0);
+    CHECK(strcmp(b, "{\"state\":\"alert\",\"method\":[\"visual\",\"sound\"],\"message\":\"Arrival circle entered: WP12\"}") == 0);
+    CHECK(st_sk_format_arrival(ST_SK_ARR_PERP, ST_SK_NOTE_RAISE, "", b, sizeof b) > 0);
+    CHECK(strcmp(b, "{\"state\":\"alert\",\"method\":[\"visual\",\"sound\"],\"message\":\"Perpendicular passed\"}") == 0);
+    CHECK_EQ_INT(st_sk_format_arrival(ST_SK_ARR_PERP, ST_SK_NOTE_RAISE, "A\"\\B", b, sizeof b), strlen(b));
+    CHECK(strcmp(b, "{\"state\":\"alert\",\"method\":[\"visual\",\"sound\"],\"message\":\"Perpendicular passed: A\\\"\\\\B\"}") == 0);
+    CHECK(st_sk_format_arrival(ST_SK_ARR_CIRCLE, ST_SK_NOTE_CLEAR, "WP12", b, sizeof b) > 0);
+    CHECK(strcmp(b, "{\"state\":\"normal\",\"method\":[],\"message\":\"\"}") == 0);
+    /* the longest one fits */
+    CHECK(st_sk_format_arrival(ST_SK_ARR_CIRCLE, ST_SK_NOTE_RAISE, "\"\"\"\"\"\"\"\"", b, sizeof b) > 0);
+    /* nothing for NONE, an unknown notification, a bad or too long id, a small buffer */
+    memset(b, 'x', sizeof b);
+    CHECK_EQ_INT(st_sk_format_arrival(ST_SK_ARR_CIRCLE, ST_SK_NOTE_NONE, "WP12", b, sizeof b), 0);
+    CHECK_EQ_INT(b[0], 0);
+    CHECK_EQ_INT(st_sk_format_arrival(ST_SK_ARR_N, ST_SK_NOTE_RAISE, "WP12", b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_format_arrival(ST_SK_ARR_CIRCLE, ST_SK_NOTE_RAISE, "W\x7F", b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_format_arrival(ST_SK_ARR_CIRCLE, ST_SK_NOTE_RAISE, "123456789", b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_format_arrival(ST_SK_ARR_CIRCLE, ST_SK_NOTE_RAISE, NULL, b, sizeof b), 0);
+    {
+        const size_t len = st_sk_format_arrival(ST_SK_ARR_CIRCLE, ST_SK_NOTE_RAISE, "WP12", b, sizeof b);
+        CHECK(len > 0);
+        CHECK_EQ_INT(st_sk_format_arrival(ST_SK_ARR_CIRCLE, ST_SK_NOTE_RAISE, "WP12", b, len + 1), len);
+        memset(b, 'x', sizeof b);
+        CHECK_EQ_INT(st_sk_format_arrival(ST_SK_ARR_CIRCLE, ST_SK_NOTE_RAISE, "WP12", b, len), 0);
+        CHECK_EQ_INT(b[0], 0);
+        CHECK(b[len] == 'x'); /* nothing past the end */
+    }
+    CHECK_EQ_INT(st_sk_format_arrival(ST_SK_ARR_CIRCLE, ST_SK_NOTE_CLEAR, "", b, 10), 0);
+    CHECK_EQ_INT(st_sk_format_arrival(ST_SK_ARR_CIRCLE, ST_SK_NOTE_CLEAR, "", NULL, 0), 0);
+}
+
+/* out holds a raise for each alarm in raise, a clear for each in clear, and
+ * nothing else (masks of ST_SK_ALARM_BIT()). */
+static void expect_alarm_notes(const st_sk_note_t n[ST_SK_AL_N], uint32_t raise, uint32_t clear, int line)
+{
+    for (int i = 0; i < ST_SK_AL_N; i++) {
+        const st_sk_note_t want = (raise & ST_SK_ALARM_BIT(i))   ? ST_SK_NOTE_RAISE
+                                  : (clear & ST_SK_ALARM_BIT(i)) ? ST_SK_NOTE_CLEAR
+                                                                 : ST_SK_NOTE_NONE;
+        if (n[i] != want) {
+            fprintf(stderr, "  line %d: alarm %d: note %d, want %d\n", line, i, (int)n[i], (int)want);
+        }
+        CHECK_EQ_INT(n[i], want);
+    }
+}
+#define ALARMS(raise, clear) expect_alarm_notes(n, (raise), (clear), __LINE__)
+
+/* st_sk_alarms_update(), and every publish it asks for accepted (as
+ * publish_alarms() reports them): so a raise is posted and its clear is
+ * published. */
+static void update_ok(st_sk_alarms_t *a, st_sk_alg_t group, uint32_t set, int64_t now_ms,
+                      st_sk_note_t out[ST_SK_AL_N])
+{
+    st_sk_alarms_update(a, group, set, now_ms, out);
+    for (int i = 0; i < ST_SK_AL_N; i++) {
+        st_sk_alarms_sent(a, (st_sk_alarm_t)i, out[i], true);
+    }
+}
+#define AB(a) ST_SK_ALARM_BIT(ST_SK_AL_##a)
+
+static void test_alarm_paths(void)
+{
+    static const struct {
+        st_sk_alarm_t a;
+        const char *path;
+        const char *raise;
+    } want[] = {
+        {ST_SK_AL_SHALLOW, "notifications.instrument.ShallowDepth",
+         "{\"state\":\"alarm\",\"method\":[\"visual\",\"sound\"],\"message\":\"Shallow water\"}"},
+        {ST_SK_AL_DEEP, "notifications.instrument.DeepDepth",
+         "{\"state\":\"alarm\",\"method\":[\"visual\",\"sound\"],\"message\":\"Deep water\"}"},
+        {ST_SK_AL_ANCHOR, "notifications.instrument.Anchor",
+         "{\"state\":\"alarm\",\"method\":[\"visual\",\"sound\"],\"message\":\"Anchor alarm (depth)\"}"},
+        {ST_SK_AL_AWA_LOW, "notifications.instrument.AWALow",
+         "{\"state\":\"alarm\",\"method\":[\"visual\",\"sound\"],\"message\":\"Apparent wind angle low\"}"},
+        {ST_SK_AL_AWA_HIGH, "notifications.instrument.AWAHigh",
+         "{\"state\":\"alarm\",\"method\":[\"visual\",\"sound\"],\"message\":\"Apparent wind angle high\"}"},
+        {ST_SK_AL_AWS_LOW, "notifications.instrument.AWSLow",
+         "{\"state\":\"alarm\",\"method\":[\"visual\",\"sound\"],\"message\":\"Apparent wind speed low\"}"},
+        {ST_SK_AL_AWS_HIGH, "notifications.instrument.AWSHigh",
+         "{\"state\":\"alarm\",\"method\":[\"visual\",\"sound\"],\"message\":\"Apparent wind speed high\"}"},
+        {ST_SK_AL_TWA_LOW, "notifications.instrument.TWALow",
+         "{\"state\":\"alarm\",\"method\":[\"visual\",\"sound\"],\"message\":\"True wind angle low\"}"},
+        {ST_SK_AL_TWA_HIGH, "notifications.instrument.TWAHigh",
+         "{\"state\":\"alarm\",\"method\":[\"visual\",\"sound\"],\"message\":\"True wind angle high\"}"},
+        {ST_SK_AL_TWS_LOW, "notifications.instrument.TWSLow",
+         "{\"state\":\"alarm\",\"method\":[\"visual\",\"sound\"],\"message\":\"True wind speed low\"}"},
+        {ST_SK_AL_TWS_HIGH, "notifications.instrument.TWSHigh",
+         "{\"state\":\"alarm\",\"method\":[\"visual\",\"sound\"],\"message\":\"True wind speed high\"}"},
+        {ST_SK_AL_OFF_COURSE, "notifications.steering.autopilot.heading",
+         "{\"state\":\"alarm\",\"method\":[\"visual\",\"sound\"],\"message\":\"Off course\"}"},
+        {ST_SK_AL_WIND_SHIFT, "notifications.steering.autopilot.wind",
+         "{\"state\":\"alarm\",\"method\":[\"visual\",\"sound\"],\"message\":\"Wind shift\"}"},
+        {ST_SK_AL_MOB, "notifications.mob",
+         "{\"state\":\"emergency\",\"method\":[\"visual\",\"sound\"],\"message\":\"Man overboard\"}"},
+    };
+    static const char clear[] = "{\"state\":\"normal\",\"method\":[],\"message\":\"\"}";
+    char b[ST_SK_JSON_ALARM_MAX];
+    CHECK_EQ_INT(sizeof want / sizeof want[0], ST_SK_AL_N);
+    for (size_t i = 0; i < sizeof want / sizeof want[0]; i++) {
+        const st_sk_alarm_t a = want[i].a;
+        CHECK_EQ_INT(a, (st_sk_alarm_t)i);
+        CHECK(strcmp(st_sk_alarm_path(a), want[i].path) == 0);
+        CHECK(strlen(want[i].path) < 96); /* ESPOS_SK_PATH_MAX */
+        for (size_t j = 0; j < i; j++) {
+            CHECK(strcmp(want[i].path, want[j].path) != 0);
+        }
+        CHECK_EQ_INT(st_sk_format_alarm(a, ST_SK_NOTE_RAISE, false, b, sizeof b), strlen(want[i].raise));
+        CHECK(strcmp(b, want[i].raise) == 0);
+        CHECK_EQ_INT(st_sk_format_alarm(a, ST_SK_NOTE_CLEAR, false, b, sizeof b), strlen(clear));
+        CHECK(strcmp(b, clear) == 0);
+        CHECK_EQ_INT(st_sk_format_alarm(a, ST_SK_NOTE_CLEAR, true, b, sizeof b), strlen(clear));
+        CHECK_EQ_INT(st_sk_format_alarm(a, ST_SK_NOTE_NONE, false, b, sizeof b), 0);
+        CHECK_EQ_INT(b[0], 0);
+        /* silenced: still raised, without sound */
+        {
+            /* the raise with "method":["visual"]: same state and message */
+            char silenced[ST_SK_JSON_ALARM_MAX];
+            const char *m = strstr(want[i].raise, "[\"visual\",\"sound\"]");
+            CHECK(m != NULL);
+            if (m) {
+                snprintf(silenced, sizeof silenced, "%.*s[\"visual\"]%s", (int)(m - want[i].raise), want[i].raise,
+                         m + strlen("[\"visual\",\"sound\"]"));
+                CHECK_EQ_INT(st_sk_format_alarm(a, ST_SK_NOTE_RAISE, true, b, sizeof b), strlen(silenced));
+                CHECK(strcmp(b, silenced) == 0);
+            }
+        }
+        /* exact fit, one short */
+        const size_t len = strlen(want[i].raise);
+        CHECK_EQ_INT(st_sk_format_alarm(a, ST_SK_NOTE_RAISE, false, b, len + 1), len);
+        memset(b, 'x', sizeof b);
+        CHECK_EQ_INT(st_sk_format_alarm(a, ST_SK_NOTE_RAISE, false, b, len), 0);
+        CHECK_EQ_INT(b[0], 0);
+        CHECK(b[len] == 'x');
+    }
+    CHECK(st_sk_alarm_path(ST_SK_AL_N) == NULL);
+    CHECK(st_sk_alarm_path((st_sk_alarm_t)-1) == NULL);
+    CHECK_EQ_INT(st_sk_format_alarm(ST_SK_AL_N, ST_SK_NOTE_RAISE, false, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_format_alarm(ST_SK_AL_MOB, ST_SK_NOTE_RAISE, false, NULL, 0), 0);
+    CHECK_EQ_INT(st_sk_format_alarm(ST_SK_AL_MOB, ST_SK_NOTE_RAISE, false, b, 0), 0);
+}
+
+static void test_alarm_bits(void)
+{
+    /* 00 */
+    CHECK_EQ_INT(st_sk_depth_alarm_bits(0), 0);
+    CHECK_EQ_INT(st_sk_depth_alarm_bits(ST_DF_SHALLOW_ALARM), AB(SHALLOW));
+    CHECK_EQ_INT(st_sk_depth_alarm_bits(ST_DF_DEEP_ALARM), AB(DEEP));
+    CHECK_EQ_INT(st_sk_depth_alarm_bits(ST_DF_ANCHOR_ALARM), AB(ANCHOR));
+    CHECK_EQ_INT(st_sk_depth_alarm_bits(0xFFFFFFFFu), AB(SHALLOW) | AB(DEEP) | AB(ANCHOR));
+    /* 84 */
+    CHECK_EQ_INT(st_sk_pilot_alarm_bits(0), 0);
+    CHECK_EQ_INT(st_sk_pilot_alarm_bits(ST_DF_OFF_COURSE), AB(OFF_COURSE));
+    CHECK_EQ_INT(st_sk_pilot_alarm_bits(ST_DF_WIND_SHIFT), AB(WIND_SHIFT));
+    CHECK_EQ_INT(st_sk_pilot_alarm_bits(0xFFFFFFFFu), AB(OFF_COURSE) | AB(WIND_SHIFT));
+    /* 66: Knauf's X (apparent) and Y (true) bits */
+    CHECK_EQ_INT(st_sk_wind_alarm_bits(0x00), 0);
+    CHECK_EQ_INT(st_sk_wind_alarm_bits(0x80), AB(AWA_LOW));
+    CHECK_EQ_INT(st_sk_wind_alarm_bits(0x40), AB(AWA_HIGH));
+    CHECK_EQ_INT(st_sk_wind_alarm_bits(0x20), AB(AWS_LOW));
+    CHECK_EQ_INT(st_sk_wind_alarm_bits(0x10), AB(AWS_HIGH));
+    CHECK_EQ_INT(st_sk_wind_alarm_bits(0x08), AB(TWA_LOW));
+    CHECK_EQ_INT(st_sk_wind_alarm_bits(0x04), AB(TWA_HIGH));
+    CHECK_EQ_INT(st_sk_wind_alarm_bits(0x02), AB(TWS_LOW));
+    CHECK_EQ_INT(st_sk_wind_alarm_bits(0x01), AB(TWS_HIGH));
+    CHECK_EQ_INT(st_sk_wind_alarm_bits(0x81), AB(AWA_LOW) | AB(TWS_HIGH));
+    CHECK_EQ_INT(st_sk_wind_alarm_bits(0xFF), AB(AWA_LOW) | AB(AWA_HIGH) | AB(AWS_LOW) | AB(AWS_HIGH) |
+                                                  AB(TWA_LOW) | AB(TWA_HIGH) | AB(TWS_LOW) | AB(TWS_HIGH));
+    CHECK_EQ_INT(st_sk_wind_alarm_bits(0x100), 0); /* only XY */
+}
+
+static void test_alarm_notes(void)
+{
+    st_sk_alarms_t a;
+    st_sk_note_t n[ST_SK_AL_N];
+    const uint32_t depth = AB(SHALLOW) | AB(DEEP) | AB(ANCHOR);
+    const uint32_t wind = st_sk_wind_alarm_bits(0xFF);
+    const uint32_t pilot = AB(OFF_COURSE) | AB(WIND_SHIFT);
+    CHECK_EQ_INT(ST_SK_DEPTH_ALARM_HOLD_MS, 10000);
+    CHECK_EQ_INT(ST_SK_WIND_ALARM_HOLD_MS, 30000);
+    CHECK_EQ_INT(ST_SK_PILOT_ALARM_HOLD_MS, 10000);
+
+    /* 00: the first one clears nothing: this run raised none, and one left in
+     * Signal K (from before a restart) may be another source's */
+    memset(&a, 0, sizeof a);
+    CHECK(!st_sk_alarms_restate(&a, n));
+    ALARMS(0, 0);
+    update_ok(&a, ST_SK_ALG_DEPTH, 0, 0, n);
+    ALARMS(0, 0);
+    /* the repeats publish nothing */
+    update_ok(&a, ST_SK_ALG_DEPTH, 0, 1000, n);
+    ALARMS(0, 0);
+    /* shallow: raised once, not again while it repeats */
+    update_ok(&a, ST_SK_ALG_DEPTH, AB(SHALLOW), 2000, n);
+    ALARMS(AB(SHALLOW), 0);
+    update_ok(&a, ST_SK_ALG_DEPTH, AB(SHALLOW), 3000, n);
+    ALARMS(0, 0);
+    /* anchor too; shallow stays */
+    update_ok(&a, ST_SK_ALG_DEPTH, AB(SHALLOW) | AB(ANCHOR), 4000, n);
+    ALARMS(AB(ANCHOR), 0);
+    /* bits of other groups are ignored */
+    update_ok(&a, ST_SK_ALG_DEPTH, AB(SHALLOW) | AB(ANCHOR) | AB(MOB) | wind, 4500, n);
+    ALARMS(0, 0);
+    CHECK(!a.raised[ST_SK_AL_MOB]);
+    /* restate after a reconnect */
+    CHECK(st_sk_alarms_restate(&a, n));
+    ALARMS(AB(SHALLOW) | AB(ANCHOR), 0);
+    /* shallow drops: cleared once */
+    update_ok(&a, ST_SK_ALG_DEPTH, AB(ANCHOR), 5000, n);
+    ALARMS(0, AB(SHALLOW));
+    update_ok(&a, ST_SK_ALG_DEPTH, AB(ANCHOR), 6000, n);
+    ALARMS(0, 0);
+    /* 00 stops: after exactly the hold nothing, 1 ms later the raised one is cleared, once */
+    CHECK(!st_sk_alarms_expire(&a, 16000, n));
+    ALARMS(0, 0);
+    CHECK(st_sk_alarms_expire(&a, 16001, n));
+    ALARMS(0, AB(ANCHOR));
+    CHECK(!st_sk_alarms_expire(&a, 30000, n));
+    CHECK(!st_sk_alarms_restate(&a, n));
+    /* the next 00 after the hold: only what is on */
+    update_ok(&a, ST_SK_ALG_DEPTH, AB(DEEP), 40000, n);
+    ALARMS(AB(DEEP), 0);
+    /* nothing raised when the hold runs out: nothing to publish */
+    update_ok(&a, ST_SK_ALG_DEPTH, 0, 41000, n);
+    ALARMS(0, AB(DEEP));
+    CHECK(!st_sk_alarms_expire(&a, 60000, n));
+    /* empty state never expires */
+    memset(&a, 0, sizeof a);
+    CHECK(!st_sk_alarms_expire(&a, 1000000, n));
+
+    /* 66: the end (00) is sent once, then nothing: cleared at once; 30 s hold */
+    memset(&a, 0, sizeof a);
+    update_ok(&a, ST_SK_ALG_WIND, st_sk_wind_alarm_bits(0x01), 0, n);
+    ALARMS(AB(TWS_HIGH), 0);
+    update_ok(&a, ST_SK_ALG_WIND, st_sk_wind_alarm_bits(0x01), 1000, n);
+    ALARMS(0, 0);
+    update_ok(&a, ST_SK_ALG_WIND, st_sk_wind_alarm_bits(0x41), 2000, n);
+    ALARMS(AB(AWA_HIGH), 0);
+    update_ok(&a, ST_SK_ALG_WIND, st_sk_wind_alarm_bits(0x00), 3000, n);
+    ALARMS(0, AB(AWA_HIGH) | AB(TWS_HIGH));
+    /* a missed end: cleared after 30 s without 66, the other groups untouched */
+    update_ok(&a, ST_SK_ALG_WIND, st_sk_wind_alarm_bits(0x80), 10000, n);
+    ALARMS(AB(AWA_LOW), 0);
+    update_ok(&a, ST_SK_ALG_DEPTH, AB(SHALLOW), 10000, n);
+    ALARMS(AB(SHALLOW), 0);
+    update_ok(&a, ST_SK_ALG_DEPTH, AB(SHALLOW), 39000, n); /* 00 keeps coming */
+    CHECK(!st_sk_alarms_expire(&a, 40000, n));
+    CHECK(st_sk_alarms_expire(&a, 40001, n));
+    ALARMS(0, AB(AWA_LOW));
+    CHECK(a.raised[ST_SK_AL_SHALLOW]);
+    /* both groups at once */
+    update_ok(&a, ST_SK_ALG_WIND, st_sk_wind_alarm_bits(0x02), 41000, n);
+    ALARMS(AB(TWS_LOW), 0);
+    CHECK(st_sk_alarms_expire(&a, 80000, n));
+    ALARMS(0, AB(SHALLOW) | AB(TWS_LOW));
+
+    /* 84: off course and wind shift, 10 s hold; the first one never clears an
+     * autopilot provider's alarm on the same path */
+    memset(&a, 0, sizeof a);
+    update_ok(&a, ST_SK_ALG_PILOT, 0, 0, n);
+    ALARMS(0, 0);
+    update_ok(&a, ST_SK_ALG_PILOT, AB(OFF_COURSE), 0, n);
+    ALARMS(AB(OFF_COURSE), 0);
+    update_ok(&a, ST_SK_ALG_PILOT, pilot, 500, n);
+    ALARMS(AB(WIND_SHIFT), 0);
+    update_ok(&a, ST_SK_ALG_PILOT, AB(WIND_SHIFT), 1000, n);
+    ALARMS(0, AB(OFF_COURSE));
+    CHECK(st_sk_alarms_expire(&a, 11001, n));
+    ALARMS(0, AB(WIND_SHIFT));
+
+    /* bad arguments */
+    update_ok(&a, ST_SK_ALG_N, depth, 0, n);
+    ALARMS(0, 0);
+    update_ok(&a, (st_sk_alg_t)-1, depth, 0, n);
+    ALARMS(0, 0);
+    st_sk_alarms_update(NULL, ST_SK_ALG_DEPTH, depth, 0, n);
+    ALARMS(0, 0);
+    st_sk_alarms_update(&a, ST_SK_ALG_DEPTH, depth, 0, NULL);
+    CHECK(!st_sk_alarms_expire(NULL, 0, n));
+    CHECK(!st_sk_alarms_expire(&a, 0, NULL));
+    CHECK(!st_sk_alarms_restate(NULL, n));
+    ALARMS(0, 0);
+    CHECK(!st_sk_alarms_restate(&a, NULL));
+    CHECK(!st_sk_alarms_ack(NULL, ST_ACK_SHALLOW, n));
+    CHECK(!st_sk_alarms_ack(&a, ST_ACK_SHALLOW, NULL));
+}
+
+static void test_alarm_mob(void)
+{
+    st_sk_alarms_t a;
+    st_sk_note_t n[ST_SK_AL_N];
+
+    /* after a start a 36 clears nothing: this run did not raise it */
+    memset(&a, 0, sizeof a);
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 0, n);
+    ALARMS(0, 0);
+    /* 6E raises once, repeats publish nothing */
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, AB(MOB), 1000, n);
+    ALARMS(AB(MOB), 0);
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, AB(MOB), 2000, n);
+    ALARMS(0, 0);
+    /* never times out, however long nothing arrives */
+    CHECK(!st_sk_alarms_expire(&a, 2000 + 24LL * 3600 * 1000, n));
+    ALARMS(0, 0);
+    CHECK(a.raised[ST_SK_AL_MOB]);
+    /* restated after a reconnect */
+    CHECK(st_sk_alarms_restate(&a, n));
+    ALARMS(AB(MOB), 0);
+    /* 68 does not touch it (no alarm code for it) */
+    for (int32_t c = 0; c < 16; c++) {
+        CHECK(!st_sk_alarms_ack(&a, c, n));
+    }
+    CHECK(!a.silenced[ST_SK_AL_MOB]);
+    /* 36 ends it, once: its clear is held (test_mob_clear), not in out */
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 3000, n);
+    ALARMS(0, 0);
+    CHECK(!a.raised[ST_SK_AL_MOB]);
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_HOLD);
+    /* the raise was never reported accepted here: the owner is unknown, so it waits for a value */
+    CHECK(!st_sk_alarms_mob_step(&a, 3000 + ST_SK_MOB_HOLD_MS, true));
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_WAIT);
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 4000, n);
+    ALARMS(0, 0);
+    CHECK(!st_sk_alarms_restate(&a, n));
+    /* a second man overboard is raised again */
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, AB(MOB), 5000, n);
+    ALARMS(AB(MOB), 0);
+}
+
+static void test_alarm_ack(void)
+{
+    st_sk_alarms_t a;
+    st_sk_note_t n[ST_SK_AL_N];
+    char b[ST_SK_JSON_ALARM_MAX];
+    static const struct {
+        int32_t code;
+        st_sk_alarm_t alarm;
+    } map[] = {
+        {ST_ACK_SHALLOW, ST_SK_AL_SHALLOW},   {ST_ACK_DEEP, ST_SK_AL_DEEP},         {ST_ACK_ANCHOR, ST_SK_AL_ANCHOR},
+        {ST_ACK_TWS_HIGH, ST_SK_AL_TWS_HIGH}, {ST_ACK_TWS_LOW, ST_SK_AL_TWS_LOW},   {ST_ACK_TWA_HIGH, ST_SK_AL_TWA_HIGH},
+        {ST_ACK_TWA_LOW, ST_SK_AL_TWA_LOW},   {ST_ACK_AWS_HIGH, ST_SK_AL_AWS_HIGH}, {ST_ACK_AWS_LOW, ST_SK_AL_AWS_LOW},
+        {ST_ACK_AWA_HIGH, ST_SK_AL_AWA_HIGH}, {ST_ACK_AWA_LOW, ST_SK_AL_AWA_LOW},
+    };
+    /* each code silences its own alarm only, and only while it is raised */
+    for (size_t k = 0; k < sizeof map / sizeof map[0]; k++) {
+        const st_sk_alg_t g = map[k].alarm <= ST_SK_AL_ANCHOR ? ST_SK_ALG_DEPTH : ST_SK_ALG_WIND;
+        memset(&a, 0, sizeof a);
+        CHECK(!st_sk_alarms_ack(&a, map[k].code, n)); /* nothing raised */
+        ALARMS(0, 0);
+        update_ok(&a, ST_SK_ALG_DEPTH, AB(SHALLOW) | AB(DEEP) | AB(ANCHOR), 0, n);
+        update_ok(&a, ST_SK_ALG_WIND, st_sk_wind_alarm_bits(0xFF), 0, n);
+        CHECK(st_sk_alarms_ack(&a, map[k].code, n));
+        ALARMS(ST_SK_ALARM_BIT(map[k].alarm), 0); /* republished, still raised */
+        CHECK(a.raised[map[k].alarm] && a.silenced[map[k].alarm]);
+        for (int i = 0; i < ST_SK_AL_N; i++) {
+            CHECK_EQ_INT(a.silenced[i], i == (int)map[k].alarm);
+        }
+        CHECK(!st_sk_alarms_ack(&a, map[k].code, n)); /* once */
+        ALARMS(0, 0);
+        /* repeats of the datagram keep it raised and silenced */
+        update_ok(&a, g, g == ST_SK_ALG_DEPTH ? AB(SHALLOW) | AB(DEEP) | AB(ANCHOR) : st_sk_wind_alarm_bits(0xFF),
+                            100, n);
+        ALARMS(0, 0);
+        CHECK(a.silenced[map[k].alarm]);
+    }
+    /* the silenced state is restated; a new raise sounds again */
+    memset(&a, 0, sizeof a);
+    update_ok(&a, ST_SK_ALG_DEPTH, AB(SHALLOW), 0, n);
+    CHECK(st_sk_alarms_ack(&a, ST_ACK_SHALLOW, n));
+    CHECK(st_sk_format_alarm(ST_SK_AL_SHALLOW, n[ST_SK_AL_SHALLOW], a.silenced[ST_SK_AL_SHALLOW], b, sizeof b) > 0);
+    CHECK(strcmp(b, "{\"state\":\"alarm\",\"method\":[\"visual\"],\"message\":\"Shallow water\"}") == 0);
+    CHECK(st_sk_alarms_restate(&a, n));
+    ALARMS(AB(SHALLOW), 0);
+    CHECK(a.silenced[ST_SK_AL_SHALLOW]);
+    update_ok(&a, ST_SK_ALG_DEPTH, 0, 1000, n);
+    ALARMS(0, AB(SHALLOW));
+    CHECK(!a.silenced[ST_SK_AL_SHALLOW]);
+    update_ok(&a, ST_SK_ALG_DEPTH, AB(SHALLOW), 2000, n);
+    ALARMS(AB(SHALLOW), 0);
+    CHECK(!a.silenced[ST_SK_AL_SHALLOW]);
+    /* a timeout clears the silence too */
+    CHECK(st_sk_alarms_ack(&a, ST_ACK_SHALLOW, n));
+    CHECK(st_sk_alarms_expire(&a, 20000, n));
+    ALARMS(0, AB(SHALLOW));
+    CHECK(!a.silenced[ST_SK_AL_SHALLOW]);
+    /* unknown codes */
+    update_ok(&a, ST_SK_ALG_DEPTH, AB(SHALLOW), 30000, n);
+    static const int32_t bad[] = {0, 12, 15, -1, 0x7FFFFFFF};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        CHECK(!st_sk_alarms_ack(&a, bad[i], n));
+        ALARMS(0, 0);
+    }
+    /* 84 alarms have no acknowledgement code: they are never silenced */
+    update_ok(&a, ST_SK_ALG_PILOT, AB(OFF_COURSE) | AB(WIND_SHIFT), 30000, n);
+    for (int32_t c = 0; c < 16; c++) {
+        (void)st_sk_alarms_ack(&a, c, n);
+    }
+    CHECK(!a.silenced[ST_SK_AL_OFF_COURSE] && !a.silenced[ST_SK_AL_WIND_SHIFT]);
+}
+
+/* A datagram's mode turned off: its group's raised alarms are cleared once, the
+ * group is emptied (no restate, no expire, the next datagram is the first),
+ * the other groups are untouched. */
+static void test_alarm_stop(void)
+{
+    st_sk_alarms_t a;
+    st_sk_note_t n[ST_SK_AL_N];
+    /* which datagram's mode gates which group */
+    CHECK_EQ_INT(st_sk_alarm_group_of(0x00), ST_SK_ALG_DEPTH);
+    CHECK_EQ_INT(st_sk_alarm_group_of(0x66), ST_SK_ALG_WIND);
+    CHECK_EQ_INT(st_sk_alarm_group_of(0x84), ST_SK_ALG_PILOT);
+    CHECK_EQ_INT(st_sk_alarm_group_of(0x6E), ST_SK_ALG_MOB);
+    CHECK_EQ_INT(st_sk_alarm_group_of(0x68), -1); /* only silences */
+    CHECK_EQ_INT(st_sk_alarm_group_of(0x36), -1); /* only clears man overboard */
+    CHECK_EQ_INT(st_sk_alarm_group_of(0xA2), -1);
+    CHECK_EQ_INT(st_sk_alarm_group_of(0x20), -1);
+
+    /* nothing raised: nothing to clear */
+    memset(&a, 0, sizeof a);
+    CHECK(!st_sk_alarms_stop(&a, ST_SK_ALG_DEPTH, n));
+    ALARMS(0, 0);
+
+    /* depth and wind raised, shallow silenced; depth turned off */
+    update_ok(&a, ST_SK_ALG_DEPTH, AB(SHALLOW) | AB(ANCHOR), 0, n);
+    update_ok(&a, ST_SK_ALG_WIND, AB(AWS_HIGH), 0, n);
+    CHECK(st_sk_alarms_ack(&a, ST_ACK_SHALLOW, n));
+    CHECK(st_sk_alarms_stop(&a, ST_SK_ALG_DEPTH, n));
+    ALARMS(0, AB(SHALLOW) | AB(ANCHOR));
+    CHECK(!a.silenced[ST_SK_AL_SHALLOW] && !a.seen[ST_SK_ALG_DEPTH]);
+    CHECK(!st_sk_alarms_stop(&a, ST_SK_ALG_DEPTH, n)); /* once */
+    ALARMS(0, 0);
+    /* the restate after a reconnect has wind only */
+    CHECK(st_sk_alarms_restate(&a, n));
+    ALARMS(AB(AWS_HIGH), 0);
+    /* nothing of depth expires later; wind still does */
+    CHECK(st_sk_alarms_expire(&a, ST_SK_WIND_ALARM_HOLD_MS + 1, n));
+    ALARMS(0, AB(AWS_HIGH));
+    /* turned on again: the next 00 raises what is on, clears nothing */
+    update_ok(&a, ST_SK_ALG_DEPTH, AB(DEEP), 40000, n);
+    ALARMS(AB(DEEP), 0);
+
+    /* man overboard: never times out, but turning 6E off clears it */
+    memset(&a, 0, sizeof a);
+    update_ok(&a, ST_SK_ALG_MOB, AB(MOB), 0, n);
+    ALARMS(AB(MOB), 0);
+    CHECK(!st_sk_alarms_stop(&a, ST_SK_ALG_PILOT, n)); /* another group: untouched */
+    CHECK(a.raised[ST_SK_AL_MOB]);
+    CHECK(!st_sk_alarms_stop(&a, ST_SK_ALG_MOB, n)); /* its clear is held (test_mob_clear) */
+    ALARMS(0, 0);
+    CHECK(!a.raised[ST_SK_AL_MOB]);
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_HOLD);
+    CHECK(!st_sk_alarms_restate(&a, n));
+
+    /* bad arguments */
+    CHECK(!st_sk_alarms_stop(NULL, ST_SK_ALG_DEPTH, n));
+    ALARMS(0, 0);
+    CHECK(!st_sk_alarms_stop(&a, ST_SK_ALG_N, n));
+    CHECK(!st_sk_alarms_stop(&a, (st_sk_alg_t)-1, n));
+    CHECK(!st_sk_alarms_stop(&a, ST_SK_ALG_DEPTH, NULL));
+}
+
+/* The value of a notifications.mob update. */
+static void test_mob_parse(void)
+{
+    CHECK_EQ_INT(st_sk_parse_mob("null"), ST_SK_MOB_SK_CLEARED);
+    CHECK_EQ_INT(st_sk_parse_mob("{\"state\":\"normal\",\"method\":[],\"message\":\"\"}"), ST_SK_MOB_SK_CLEARED);
+    CHECK_EQ_INT(st_sk_parse_mob("{\"state\" : \"nominal\" }"), ST_SK_MOB_SK_CLEARED);
+    CHECK_EQ_INT(st_sk_parse_mob("{\"state\":\"emergency\",\"method\":[\"visual\"],\"message\":\"Man overboard\"}"),
+                 ST_SK_MOB_SK_RAISED);
+    CHECK_EQ_INT(st_sk_parse_mob("{\"state\":\"normal \"}"), ST_SK_MOB_SK_RAISED); /* as written */
+    CHECK_EQ_INT(st_sk_parse_mob("{\"state\":\"Normal\"}"), ST_SK_MOB_SK_RAISED);
+    CHECK_EQ_INT(st_sk_parse_mob("{\"state\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxnormal\"}"), ST_SK_MOB_SK_RAISED);
+    CHECK_EQ_INT(st_sk_parse_mob("{}"), ST_SK_MOB_SK_BAD);
+    CHECK_EQ_INT(st_sk_parse_mob("{\"state\":1}"), ST_SK_MOB_SK_BAD);
+    CHECK_EQ_INT(st_sk_parse_mob("{\"state\":\"normal\",\"state\":\"alarm\"}"), ST_SK_MOB_SK_BAD);
+    CHECK_EQ_INT(st_sk_parse_mob("{\"state\":\"normal\",\"x\":[}"), ST_SK_MOB_SK_BAD);
+    CHECK_EQ_INT(st_sk_parse_mob(""), ST_SK_MOB_SK_BAD);
+    CHECK_EQ_INT(st_sk_parse_mob(NULL), ST_SK_MOB_SK_BAD);
+}
+
+/* Our man overboard's clear: held, sent live only while the path is ours,
+ * after a reconnect only once the first value shows it. */
+static void test_mob_clear(void)
+{
+    st_sk_alarms_t a;
+    st_sk_note_t n[ST_SK_AL_N];
+    uint32_t gen = 1;
+    CHECK_EQ_INT(ST_SK_MOB_HOLD_MS, 2000);
+    CHECK_EQ_INT(ST_SK_MOB_PENDING_MS, 10000);
+/* a man overboard raised at t, accepted, our echo seen on the connection */
+#define MOB_RAISED(t)                                                   \
+    do {                                                                \
+        st_sk_alarms_update(&a, ST_SK_ALG_MOB, AB(MOB), (t), n);        \
+        st_sk_alarms_sent(&a, ST_SK_AL_MOB, ST_SK_NOTE_RAISE, true);    \
+        st_sk_alarms_mob_seen(&a, true, ST_SK_MOB_SK_RAISED, gen);      \
+    } while (0)
+
+    memset(&a, 0, sizeof a);
+    st_sk_alarms_mob_connection(&a, gen, 0);
+    CHECK(!st_sk_alarms_mob_step(&a, 0, true));
+
+    /* the 36: nothing at once, held, then sent; a rejected send is asked again */
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, AB(MOB), 0, n);
+    ALARMS(AB(MOB), 0);
+    st_sk_alarms_sent(&a, ST_SK_AL_MOB, ST_SK_NOTE_RAISE, true);
+    CHECK_EQ_INT(a.mob_owner, ST_SK_MOB_OWNER_OURS); /* accepted: ours */
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 1000, n);
+    ALARMS(0, 0);
+    CHECK(!a.raised[ST_SK_AL_MOB] && !st_sk_alarms_restate(&a, n));
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_HOLD);
+    CHECK(!st_sk_alarms_mob_step(&a, 1000 + ST_SK_MOB_HOLD_MS - 1, true));
+    CHECK(st_sk_alarms_mob_step(&a, 1000 + ST_SK_MOB_HOLD_MS, true));
+    st_sk_alarms_mob_sent(&a, false);
+    /* a rejected clear: asked again at most every ST_SK_ALARM_RETRY_MS (the step runs on every datagram) */
+    for (int64_t t = 3000; t < 3000 + ST_SK_ALARM_RETRY_MS; t += 50) {
+        CHECK(!st_sk_alarms_mob_step(&a, t, true));
+    }
+    CHECK(st_sk_alarms_mob_step(&a, 4000, true));
+    st_sk_alarms_mob_sent(&a, true);
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_NONE);
+    CHECK(!st_sk_alarms_mob_step(&a, 5000, true));
+
+    /* another source writes during the hold: dropped */
+    MOB_RAISED(6000);
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 7000, n);
+    st_sk_alarms_mob_seen(&a, false, ST_SK_MOB_SK_RAISED, gen);
+    CHECK(!st_sk_alarms_mob_step(&a, 7100, true));
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_NONE);
+    /* a 36 after another source wrote: dropped at once */
+    MOB_RAISED(8000);
+    st_sk_alarms_mob_seen(&a, false, ST_SK_MOB_SK_CLEARED, gen); /* a clear in Signal K */
+    CHECK(a.raised[ST_SK_AL_MOB]); /* the bus decides: restated on the next connection */
+    {
+        st_sk_alarms_t next = a;
+        st_sk_alarms_mob_connection(&next, gen + 1, 8000);
+        CHECK(st_sk_alarms_restate(&next, n));
+        ALARMS(AB(MOB), 0);
+    }
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, AB(MOB), 8500, n); /* a repeat: nothing */
+    ALARMS(0, 0);
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 9000, n);
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_NONE);
+    /* our echo after theirs: ours again */
+    MOB_RAISED(10000);
+    st_sk_alarms_mob_seen(&a, false, ST_SK_MOB_SK_RAISED, gen);
+    st_sk_alarms_mob_seen(&a, true, ST_SK_MOB_SK_RAISED, gen);
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 11000, n);
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_HOLD);
+    /* our own clear seen during the hold (already clear there): dropped */
+    st_sk_alarms_mob_seen(&a, true, ST_SK_MOB_SK_CLEARED, gen);
+    CHECK(!st_sk_alarms_mob_step(&a, 11000 + ST_SK_MOB_HOLD_MS, true));
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_NONE);
+    /* a bad value of ours changes nothing */
+    MOB_RAISED(12000);
+    st_sk_alarms_mob_seen(&a, true, ST_SK_MOB_SK_BAD, gen);
+    CHECK_EQ_INT(a.mob_owner, ST_SK_MOB_OWNER_OURS);
+    /* a new raise during the hold ends the held clear */
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 13000, n);
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_HOLD);
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, AB(MOB), 13500, n);
+    ALARMS(AB(MOB), 0);
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_NONE);
+    st_sk_alarms_sent(&a, ST_SK_AL_MOB, ST_SK_NOTE_RAISE, true);
+    /* ... also one that comes after the hold's deadline but before the clear
+     * was stepped: on_rx() applies the datagram before it steps the clear */
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 14000, n);
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, AB(MOB), 14000 + ST_SK_MOB_HOLD_MS + 500, n);
+    ALARMS(AB(MOB), 0);
+    CHECK(!st_sk_alarms_mob_step(&a, 14000 + ST_SK_MOB_HOLD_MS + 500, true));
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_NONE);
+    st_sk_alarms_sent(&a, ST_SK_AL_MOB, ST_SK_NOTE_RAISE, true);
+
+    /* offline when the hold ends: waits however long; on the next connection
+     * the owner of the old one is void, the first value decides */
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 20000, n);
+    CHECK(!st_sk_alarms_mob_step(&a, 30000, false));
+    CHECK(!st_sk_alarms_mob_step(&a, 1000000, false));
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_WAIT);
+    st_sk_alarms_mob_connection(&a, ++gen, 2000000);
+    CHECK(!st_sk_alarms_mob_step(&a, 2000000, true)); /* our raise was seen on the old one */
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_WAIT);
+    st_sk_alarms_mob_seen(&a, true, ST_SK_MOB_SK_RAISED, gen);
+    CHECK(st_sk_alarms_mob_step(&a, 2001000, true));
+    st_sk_alarms_mob_sent(&a, true);
+    /* ... another source's value: dropped */
+    MOB_RAISED(2100000);
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 2101000, n);
+    CHECK(!st_sk_alarms_mob_step(&a, 2104000, false));
+    st_sk_alarms_mob_connection(&a, ++gen, 2105000);
+    st_sk_alarms_mob_seen(&a, false, ST_SK_MOB_SK_RAISED, gen);
+    CHECK(!st_sk_alarms_mob_step(&a, 2105000, true));
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_NONE);
+    /* ... our own clear: dropped (it landed) */
+    MOB_RAISED(2200000);
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 2201000, n);
+    CHECK(!st_sk_alarms_mob_step(&a, 2204000, false));
+    st_sk_alarms_mob_connection(&a, ++gen, 2205000);
+    st_sk_alarms_mob_seen(&a, true, ST_SK_MOB_SK_CLEARED, gen);
+    CHECK(!st_sk_alarms_mob_step(&a, 2205000, true));
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_NONE);
+    /* ... no value: dropped ST_SK_MOB_PENDING_MS after the reconnect */
+    MOB_RAISED(2300000);
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 2301000, n);
+    CHECK(!st_sk_alarms_mob_step(&a, 2304000, false));
+    st_sk_alarms_mob_connection(&a, ++gen, 2305000);
+    CHECK(!st_sk_alarms_mob_step(&a, 2305000 + ST_SK_MOB_PENDING_MS, true));
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_WAIT);
+    CHECK(!st_sk_alarms_mob_step(&a, 2305001 + ST_SK_MOB_PENDING_MS, true));
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_NONE);
+    /* ... offline again while waiting: the window restarts once up */
+    MOB_RAISED(2400000);
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 2401000, n);
+    CHECK(!st_sk_alarms_mob_step(&a, 2404000, false));
+    st_sk_alarms_mob_connection(&a, ++gen, 2405000);
+    CHECK(!st_sk_alarms_mob_step(&a, 2406000, false));
+    CHECK(!st_sk_alarms_mob_step(&a, 9000000, true)); /* starts the window */
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_WAIT);
+    CHECK(!st_sk_alarms_mob_step(&a, 9000001 + ST_SK_MOB_PENDING_MS, true));
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_NONE);
+
+    /* generations: the first value of a new connection can arrive before the
+     * housekeeping sees the reconnect; it counts once it does */
+    MOB_RAISED(9100000);
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 9101000, n);
+    CHECK(!st_sk_alarms_mob_step(&a, 9104000, false));
+    st_sk_alarms_mob_seen(&a, true, ST_SK_MOB_SK_RAISED, gen + 1); /* the new connection's value */
+    CHECK(!st_sk_alarms_mob_step(&a, 9104500, true)); /* not yet: housekeeping is on the old one */
+    st_sk_alarms_mob_connection(&a, ++gen, 9105000);
+    CHECK(st_sk_alarms_mob_step(&a, 9105000, true)); /* it survives the reset */
+    st_sk_alarms_mob_sent(&a, true);
+    /* ... a value of an older connection does not count on the new one */
+    MOB_RAISED(9200000);
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 9201000, n);
+    CHECK(!st_sk_alarms_mob_step(&a, 9204000, false));
+    st_sk_alarms_mob_connection(&a, ++gen, 9205000);
+    st_sk_alarms_mob_seen(&a, true, ST_SK_MOB_SK_RAISED, gen - 1); /* late, of the old one */
+    CHECK(!st_sk_alarms_mob_step(&a, 9205000, true));
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_WAIT);
+    st_sk_alarms_mob_connection(&a, gen, 9206000); /* the same one again: nothing changes */
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_WAIT);
+    st_sk_alarms_mob_seen(&a, true, ST_SK_MOB_SK_RAISED, gen);
+    CHECK(st_sk_alarms_mob_step(&a, 9207000, true));
+    /* ... a send about to go when a reconnect comes (no event needed: the
+     * housekeeping polls the count): never with the old owner */
+    st_sk_alarms_mob_sent(&a, false);
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_SEND);
+    st_sk_alarms_mob_connection(&a, ++gen, 9208000);
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_WAIT);
+    CHECK(!st_sk_alarms_mob_step(&a, 9208000, true));
+    st_sk_alarms_mob_seen(&a, true, ST_SK_MOB_SK_RAISED, gen);
+    CHECK(st_sk_alarms_mob_step(&a, 9209000, true));
+    st_sk_alarms_mob_sent(&a, true);
+    /* ... a SEND whose owner is stale without a connection call (offline):
+     * not sent */
+    MOB_RAISED(9300000);
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 9301000, n);
+    CHECK(st_sk_alarms_mob_step(&a, 9304000, true));
+    st_sk_alarms_mob_sent(&a, false);
+    CHECK(!st_sk_alarms_mob_step(&a, 9305000, false));
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_SEND);
+    st_sk_alarms_mob_connection(&a, ++gen, 9306000);
+    CHECK(!st_sk_alarms_mob_step(&a, 9306000, true));
+    st_sk_alarms_mob_seen(&a, false, ST_SK_MOB_SK_RAISED, gen);
+    CHECK(!st_sk_alarms_mob_step(&a, 9307000, true));
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_NONE);
+
+    /* a reconnect during the hold keeps its deadline, and needs the new
+     * connection's value too */
+    MOB_RAISED(9400000);
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 9401000, n);
+    st_sk_alarms_mob_connection(&a, ++gen, 9401500);
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_HOLD);
+    st_sk_alarms_mob_seen(&a, true, ST_SK_MOB_SK_RAISED, gen);
+    CHECK(!st_sk_alarms_mob_step(&a, 9401000 + ST_SK_MOB_HOLD_MS - 1, true)); /* the hold runs on */
+    CHECK(st_sk_alarms_mob_step(&a, 9401000 + ST_SK_MOB_HOLD_MS, true));
+    st_sk_alarms_mob_sent(&a, true);
+    /* ... the hold ends, the new connection shows nothing yet: waits */
+    MOB_RAISED(9500000);
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 9501000, n);
+    st_sk_alarms_mob_connection(&a, ++gen, 9501500);
+    CHECK(!st_sk_alarms_mob_step(&a, 9501000 + ST_SK_MOB_HOLD_MS, true));
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_WAIT);
+    st_sk_alarms_mob_seen(&a, true, ST_SK_MOB_SK_RAISED, gen);
+    CHECK(st_sk_alarms_mob_step(&a, 9504000, true));
+    st_sk_alarms_mob_sent(&a, true);
+
+    /* a hold that ends with the owner unknown (our raise never accepted) */
+    memset(&a, 0, sizeof a);
+    st_sk_alarms_mob_connection(&a, gen, 0);
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, AB(MOB), 0, n);
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 1000, n);
+    CHECK(!st_sk_alarms_mob_step(&a, 1000 + ST_SK_MOB_HOLD_MS, true));
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_WAIT);
+    st_sk_alarms_mob_seen(&a, true, ST_SK_MOB_SK_RAISED, gen);
+    CHECK(st_sk_alarms_mob_step(&a, 4000, true));
+
+    /* turning 6E off: held the same way, from the next step */
+    memset(&a, 0, sizeof a);
+    st_sk_alarms_mob_connection(&a, gen, 0);
+    MOB_RAISED(0);
+    CHECK(!st_sk_alarms_stop(&a, ST_SK_ALG_MOB, n));
+    ALARMS(0, 0);
+    CHECK(!st_sk_alarms_mob_step(&a, 50000, true));
+    CHECK(!st_sk_alarms_mob_step(&a, 50000 + ST_SK_MOB_HOLD_MS - 1, true));
+    CHECK(st_sk_alarms_mob_step(&a, 50000 + ST_SK_MOB_HOLD_MS, true));
+    /* ... and not when another source wrote last */
+    memset(&a, 0, sizeof a);
+    st_sk_alarms_mob_connection(&a, gen, 0);
+    MOB_RAISED(0);
+    st_sk_alarms_mob_seen(&a, false, ST_SK_MOB_SK_RAISED, gen);
+    CHECK(!st_sk_alarms_stop(&a, ST_SK_ALG_MOB, n));
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_NONE);
+#undef MOB_RAISED
+
+    CHECK(!st_sk_alarms_mob_step(NULL, 0, true));
+    st_sk_alarms_mob_sent(NULL, true);
+    st_sk_alarms_mob_seen(NULL, true, ST_SK_MOB_SK_RAISED, gen);
+    st_sk_alarms_mob_connection(NULL, 1, 0);
+}
+
+/* A publish espos_sk rejects is retried, at most every ST_SK_ALARM_RETRY_MS,
+ * until accepted or the state changes; a clear only for a raise of ours that
+ * was accepted. */
+static void test_alarm_retry(void)
+{
+    uint32_t gen = 1;
+    st_sk_alarms_t a;
+    st_sk_note_t n[ST_SK_AL_N];
+    CHECK_EQ_INT(ST_SK_ALARM_RETRY_MS, 1000);
+    memset(&a, 0, sizeof a);
+    st_sk_alarms_mob_connection(&a, gen, 0);
+    CHECK(!st_sk_alarms_retry(&a, 0, n));
+    ALARMS(0, 0);
+    /* a raise rejected: retried at most once a second, however often the
+     * housekeeping runs (on every datagram), until accepted */
+    st_sk_alarms_update(&a, ST_SK_ALG_DEPTH, AB(SHALLOW), 0, n);
+    ALARMS(AB(SHALLOW), 0);
+    st_sk_alarms_sent(&a, ST_SK_AL_SHALLOW, ST_SK_NOTE_RAISE, false);
+    st_sk_alarms_update(&a, ST_SK_ALG_DEPTH, AB(SHALLOW), 100, n);
+    ALARMS(0, 0); /* the repeats publish nothing */
+    for (int64_t t = 0; t < ST_SK_ALARM_RETRY_MS; t += 50) {
+        CHECK(!st_sk_alarms_retry(&a, t, n)); /* found at 0: the first retry at 1000 */
+        ALARMS(0, 0);
+    }
+    CHECK(st_sk_alarms_retry(&a, 1000, n));
+    ALARMS(AB(SHALLOW), 0);
+    st_sk_alarms_sent(&a, ST_SK_AL_SHALLOW, ST_SK_NOTE_RAISE, false);
+    CHECK(!st_sk_alarms_retry(&a, 1001, n));
+    ALARMS(0, 0);
+    CHECK(!st_sk_alarms_retry(&a, 1999, n));
+    CHECK(st_sk_alarms_retry(&a, 2000, n));
+    ALARMS(AB(SHALLOW), 0);
+    st_sk_alarms_sent(&a, ST_SK_AL_SHALLOW, ST_SK_NOTE_RAISE, true);
+    CHECK(a.posted[ST_SK_AL_SHALLOW]);
+    CHECK(!st_sk_alarms_retry(&a, 3000, n));
+    ALARMS(0, 0);
+    CHECK(!a.retry_armed);
+    st_sk_alarms_update(&a, ST_SK_ALG_DEPTH, 0, 3500, n);
+    ALARMS(0, AB(SHALLOW)); /* accepted: its clear is published */
+    st_sk_alarms_sent(&a, ST_SK_AL_SHALLOW, ST_SK_NOTE_CLEAR, true);
+    CHECK(!a.posted[ST_SK_AL_SHALLOW]);
+
+    /* a raise never accepted, then the alarm ends: no clear (nothing of ours
+     * is there, and the path may hold another source's alarm), no retry */
+    st_sk_alarms_update(&a, ST_SK_ALG_WIND, AB(AWS_HIGH), 4000, n);
+    ALARMS(AB(AWS_HIGH), 0);
+    st_sk_alarms_sent(&a, ST_SK_AL_AWS_HIGH, ST_SK_NOTE_RAISE, false);
+    st_sk_alarms_update(&a, ST_SK_ALG_WIND, 0, 4500, n);
+    ALARMS(0, 0);
+    CHECK(!a.unsent[ST_SK_AL_AWS_HIGH]);
+    CHECK(!st_sk_alarms_retry(&a, 10000, n));
+    ALARMS(0, 0);
+    /* ... nor when its hold runs out */
+    st_sk_alarms_update(&a, ST_SK_ALG_WIND, AB(AWS_LOW), 5000, n);
+    st_sk_alarms_sent(&a, ST_SK_AL_AWS_LOW, ST_SK_NOTE_RAISE, false);
+    CHECK(!st_sk_alarms_expire(&a, 5001 + ST_SK_WIND_ALARM_HOLD_MS, n));
+    ALARMS(0, 0);
+    CHECK(!a.unsent[ST_SK_AL_AWS_LOW] && !a.raised[ST_SK_AL_AWS_LOW]);
+    /* ... nor when its datagram is turned off */
+    st_sk_alarms_update(&a, ST_SK_ALG_PILOT, AB(WIND_SHIFT), 40000, n);
+    st_sk_alarms_sent(&a, ST_SK_AL_WIND_SHIFT, ST_SK_NOTE_RAISE, false);
+    CHECK(!st_sk_alarms_stop(&a, ST_SK_ALG_PILOT, n));
+    ALARMS(0, 0);
+    CHECK(!st_sk_alarms_retry(&a, 50000, n));
+
+    /* a rejected clear of an accepted raise: retried the same way */
+    st_sk_alarms_update(&a, ST_SK_ALG_PILOT, AB(OFF_COURSE), 60000, n);
+    st_sk_alarms_sent(&a, ST_SK_AL_OFF_COURSE, ST_SK_NOTE_RAISE, true);
+    st_sk_alarms_update(&a, ST_SK_ALG_PILOT, 0, 61000, n);
+    ALARMS(0, AB(OFF_COURSE));
+    st_sk_alarms_sent(&a, ST_SK_AL_OFF_COURSE, ST_SK_NOTE_CLEAR, false);
+    CHECK(!st_sk_alarms_retry(&a, 61000, n));
+    CHECK(st_sk_alarms_retry(&a, 62000, n));
+    ALARMS(0, AB(OFF_COURSE));
+    st_sk_alarms_sent(&a, ST_SK_AL_OFF_COURSE, ST_SK_NOTE_CLEAR, true);
+    CHECK(!a.posted[ST_SK_AL_OFF_COURSE]);
+    CHECK(!st_sk_alarms_retry(&a, 63000, n));
+    /* a new transition is never held back by the retry period */
+    st_sk_alarms_update(&a, ST_SK_ALG_PILOT, AB(OFF_COURSE), 64000, n);
+    st_sk_alarms_sent(&a, ST_SK_AL_OFF_COURSE, ST_SK_NOTE_RAISE, true);
+    st_sk_alarms_update(&a, ST_SK_ALG_PILOT, 0, 65000, n);
+    st_sk_alarms_sent(&a, ST_SK_AL_OFF_COURSE, ST_SK_NOTE_CLEAR, false);
+    CHECK(!st_sk_alarms_retry(&a, 65000, n));
+    st_sk_alarms_update(&a, ST_SK_ALG_PILOT, AB(OFF_COURSE), 65001, n);
+    ALARMS(AB(OFF_COURSE), 0);
+    st_sk_alarms_sent(&a, ST_SK_AL_OFF_COURSE, ST_SK_NOTE_RAISE, true);
+    CHECK(!st_sk_alarms_retry(&a, 66000, n));
+    ALARMS(0, 0);
+
+    /* the man overboard raise: retried until accepted, then the path is ours */
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, AB(MOB), 70000, n);
+    st_sk_alarms_sent(&a, ST_SK_AL_MOB, ST_SK_NOTE_RAISE, false);
+    CHECK_EQ_INT(a.mob_owner, ST_SK_MOB_OWNER_UNKNOWN);
+    CHECK(!st_sk_alarms_retry(&a, 70000, n));
+    CHECK(st_sk_alarms_retry(&a, 71000, n));
+    ALARMS(AB(MOB), 0);
+    st_sk_alarms_sent(&a, ST_SK_AL_MOB, ST_SK_NOTE_RAISE, true);
+    CHECK_EQ_INT(a.mob_owner, ST_SK_MOB_OWNER_OURS);
+    /* ... not while another source's man overboard is there */
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 72000, n);
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, AB(MOB), 73000, n);
+    st_sk_alarms_sent(&a, ST_SK_AL_MOB, ST_SK_NOTE_RAISE, false);
+    st_sk_alarms_mob_seen(&a, false, ST_SK_MOB_SK_RAISED, gen);
+    CHECK(!st_sk_alarms_retry(&a, 73000, n));
+    CHECK(!st_sk_alarms_retry(&a, 80000, n));
+    ALARMS(0, 0);
+    CHECK(a.unsent[ST_SK_AL_MOB]); /* kept pending, not published */
+    /* ... nor an unreadable value of theirs */
+    st_sk_alarms_mob_seen(&a, false, ST_SK_MOB_SK_BAD, gen);
+    CHECK(!st_sk_alarms_retry(&a, 81000, n));
+    CHECK(!st_sk_alarms_retry(&a, 82000, n));
+    ALARMS(0, 0);
+    CHECK(a.unsent[ST_SK_AL_MOB]);
+    /* ... but once that source clears its man overboard, ours (still on the
+     * bus) is retried, without being rejected again */
+    st_sk_alarms_mob_seen(&a, false, ST_SK_MOB_SK_CLEARED, gen);
+    CHECK(!st_sk_alarms_retry(&a, 83000, n)); /* due a period after it is found */
+    CHECK(st_sk_alarms_retry(&a, 84000, n));
+    ALARMS(AB(MOB), 0);
+    st_sk_alarms_sent(&a, ST_SK_AL_MOB, ST_SK_NOTE_RAISE, true);
+    CHECK_EQ_INT(a.mob_owner, ST_SK_MOB_OWNER_OURS);
+    CHECK(!st_sk_alarms_retry(&a, 84500, n)); /* nothing left: the period ends */
+    /* ... a clear seen on an older connection does not count either way */
+    st_sk_alarms_sent(&a, ST_SK_AL_MOB, ST_SK_NOTE_RAISE, false);
+    st_sk_alarms_mob_seen(&a, false, ST_SK_MOB_SK_RAISED, gen);
+    st_sk_alarms_mob_connection(&a, ++gen, 85000); /* owner unknown on the new one: retried */
+    CHECK(!st_sk_alarms_retry(&a, 85000, n));
+    CHECK(st_sk_alarms_retry(&a, 86000, n));
+    ALARMS(AB(MOB), 0);
+    st_sk_alarms_sent(&a, ST_SK_AL_MOB, ST_SK_NOTE_RAISE, true);
+    CHECK(!st_sk_alarms_retry(&a, 86500, n));
+    /* a pending raise behind another source's man overboard is dropped when ours ends */
+    st_sk_alarms_sent(&a, ST_SK_AL_MOB, ST_SK_NOTE_RAISE, false);
+    st_sk_alarms_mob_seen(&a, false, ST_SK_MOB_SK_RAISED, gen);
+    CHECK(!st_sk_alarms_retry(&a, 87000, n));
+    CHECK(a.unsent[ST_SK_AL_MOB]);
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 88000, n); /* the 36 */
+    CHECK(!a.unsent[ST_SK_AL_MOB]);
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_NONE); /* not ours to clear */
+    st_sk_alarms_mob_seen(&a, false, ST_SK_MOB_SK_CLEARED, gen);
+    CHECK(!st_sk_alarms_retry(&a, 89000, n));
+    ALARMS(0, 0);
+    /* ... nor its clear (held instead) */
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, AB(MOB), 89500, n);
+    st_sk_alarms_sent(&a, ST_SK_AL_MOB, ST_SK_NOTE_RAISE, false);
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 90000, n);
+    CHECK(!st_sk_alarms_retry(&a, 90000, n));
+    CHECK(!st_sk_alarms_retry(&a, 99000, n));
+    ALARMS(0, 0);
+
+    CHECK(!st_sk_alarms_retry(NULL, 0, n));
+    CHECK(!st_sk_alarms_retry(&a, 0, NULL));
+    st_sk_alarms_sent(NULL, ST_SK_AL_MOB, ST_SK_NOTE_RAISE, true);
+    st_sk_alarms_sent(&a, ST_SK_AL_N, ST_SK_NOTE_RAISE, false);
+    st_sk_alarms_sent(&a, ST_SK_AL_MOB, ST_SK_NOTE_NONE, false);
+}
+
+/* Each new connection (also the first) asks once for the restate of the
+ * raised notifications, polled from the connection counter in every build. */
+static void test_alarm_reconnected(void)
+{
+    st_sk_alarms_t a;
+    memset(&a, 0, sizeof a);
+    CHECK(!st_sk_alarms_reconnected(&a)); /* never connected */
+    st_sk_alarms_mob_connection(&a, 1, 0);
+    CHECK(st_sk_alarms_reconnected(&a)); /* the first connection too */
+    CHECK(!st_sk_alarms_reconnected(&a)); /* once */
+    st_sk_alarms_mob_connection(&a, 1, 1000); /* the same one, polled again */
+    CHECK(!st_sk_alarms_reconnected(&a));
+    st_sk_alarms_mob_connection(&a, 2, 2000);
+    st_sk_alarms_mob_connection(&a, 3, 2001); /* two between restates: one restate */
+    CHECK(st_sk_alarms_reconnected(&a));
+    CHECK(!st_sk_alarms_reconnected(&a));
+    CHECK(!st_sk_alarms_reconnected(NULL));
+}
+
+/* The reconnect restate does not publish our man overboard over another
+ * source's active one the new connection already showed: kept pending, sent
+ * once that source clears it. */
+static void test_alarm_restate_mob(void)
+{
+    uint32_t gen = 1;
+    st_sk_alarms_t a;
+    st_sk_note_t n[ST_SK_AL_N];
+    memset(&a, 0, sizeof a);
+    st_sk_alarms_mob_connection(&a, gen, 0);
+    /* our raise rejected (made while offline), a depth alarm accepted */
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, AB(MOB), 0, n);
+    st_sk_alarms_sent(&a, ST_SK_AL_MOB, ST_SK_NOTE_RAISE, false);
+    update_ok(&a, ST_SK_ALG_DEPTH, AB(SHALLOW), 0, n);
+    /* the new connection's first value: another source's man overboard */
+    st_sk_alarms_mob_seen(&a, false, ST_SK_MOB_SK_RAISED, gen + 1);
+    st_sk_alarms_mob_connection(&a, ++gen, 1000);
+    CHECK(st_sk_alarms_reconnected(&a));
+    CHECK(st_sk_alarms_restate(&a, n));
+    ALARMS(AB(SHALLOW), 0); /* not ours over theirs */
+    CHECK(a.raised[ST_SK_AL_MOB] && a.unsent[ST_SK_AL_MOB]);
+    CHECK(!st_sk_alarms_retry(&a, 1000, n));
+    CHECK(!st_sk_alarms_retry(&a, 3000, n));
+    ALARMS(0, 0);
+    /* an unreadable value of theirs: the same */
+    st_sk_alarms_mob_seen(&a, false, ST_SK_MOB_SK_BAD, gen);
+    CHECK(st_sk_alarms_restate(&a, n));
+    ALARMS(AB(SHALLOW), 0);
+    /* they clear it: ours is retried, and restated again */
+    st_sk_alarms_mob_seen(&a, false, ST_SK_MOB_SK_CLEARED, gen);
+    CHECK(st_sk_alarms_restate(&a, n));
+    ALARMS(AB(SHALLOW) | AB(MOB), 0);
+    CHECK(!st_sk_alarms_retry(&a, 4000, n));
+    CHECK(st_sk_alarms_retry(&a, 5000, n));
+    ALARMS(AB(MOB), 0);
+    st_sk_alarms_sent(&a, ST_SK_AL_MOB, ST_SK_NOTE_RAISE, true);
+    CHECK_EQ_INT(a.mob_owner, ST_SK_MOB_OWNER_OURS);
+    /* the owner unknown (no value yet on a new connection): restated */
+    st_sk_alarms_mob_connection(&a, ++gen, 6000);
+    CHECK(st_sk_alarms_restate(&a, n));
+    ALARMS(AB(SHALLOW) | AB(MOB), 0);
+    /* an accepted raise, then another source's active one on the new connection:
+     * not restated over it, but pending */
+    st_sk_alarms_sent(&a, ST_SK_AL_MOB, ST_SK_NOTE_RAISE, true);
+    st_sk_alarms_mob_seen(&a, false, ST_SK_MOB_SK_RAISED, gen + 1);
+    st_sk_alarms_mob_connection(&a, ++gen, 7000);
+    CHECK(st_sk_alarms_restate(&a, n));
+    ALARMS(AB(SHALLOW), 0);
+    CHECK(a.unsent[ST_SK_AL_MOB]);
+
+    /* on_rx() order on the datagram that notices a reconnect: the connection,
+     * then the datagram's 36, then the restate and retry: nothing of the
+     * ended man overboard is published, its clear is held */
+    memset(&a, 0, sizeof a);
+    gen = 1;
+    st_sk_alarms_mob_connection(&a, gen, 0);
+    update_ok(&a, ST_SK_ALG_MOB, AB(MOB), 0, n);
+    st_sk_alarms_mob_seen(&a, true, ST_SK_MOB_SK_RAISED, gen);
+    st_sk_alarms_sent(&a, ST_SK_AL_MOB, ST_SK_NOTE_RAISE, false); /* a restate rejected */
+    st_sk_alarms_mob_connection(&a, ++gen, 10000);
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, 0, 10000, n); /* the 36 */
+    ALARMS(0, 0);
+    CHECK(st_sk_alarms_reconnected(&a));
+    CHECK(!st_sk_alarms_restate(&a, n));
+    ALARMS(0, 0);
+    CHECK(!st_sk_alarms_retry(&a, 10000, n));
+    CHECK(!st_sk_alarms_retry(&a, 20000, n));
+    ALARMS(0, 0);
+    CHECK_EQ_INT(a.mob_clear, ST_SK_MOBC_HOLD);
+    /* without a 36 the raise is restated at once */
+    st_sk_alarms_update(&a, ST_SK_ALG_MOB, AB(MOB), 30000, n);
+    st_sk_alarms_mob_connection(&a, ++gen, 31000);
+    CHECK(st_sk_alarms_reconnected(&a));
+    CHECK(st_sk_alarms_restate(&a, n));
+    ALARMS(AB(MOB), 0);
+}
+
+/* on_rx() on the datagram that notices a reconnect: housekeeping_begin()
+ * notes the connection, the datagram raises a new alarm (published), then
+ * housekeeping_end() restates: the new one is not published twice, the ones
+ * raised before are restated. */
+static void test_alarm_restate_once(void)
+{
+    uint32_t gen = 1;
+    st_sk_alarms_t a;
+    st_sk_note_t n[ST_SK_AL_N];
+    memset(&a, 0, sizeof a);
+    st_sk_alarms_mob_connection(&a, gen, 0);
+    CHECK(st_sk_alarms_reconnected(&a));
+    update_ok(&a, ST_SK_ALG_WIND, AB(AWS_HIGH), 0, n); /* raised on connection 1 */
+    ALARMS(AB(AWS_HIGH), 0);
+    /* connection 2, noticed on a 00 that raises shallow */
+    st_sk_alarms_mob_connection(&a, ++gen, 1000);
+    update_ok(&a, ST_SK_ALG_DEPTH, AB(SHALLOW), 1000, n);
+    ALARMS(AB(SHALLOW), 0);
+    CHECK(st_sk_alarms_reconnected(&a));
+    CHECK(st_sk_alarms_restate(&a, n));
+    ALARMS(AB(AWS_HIGH), 0); /* not shallow again */
+    /* the same for a new 6E */
+    st_sk_alarms_mob_connection(&a, ++gen, 2000);
+    update_ok(&a, ST_SK_ALG_MOB, AB(MOB), 2000, n);
+    ALARMS(AB(MOB), 0);
+    CHECK(st_sk_alarms_reconnected(&a));
+    CHECK(st_sk_alarms_restate(&a, n));
+    ALARMS(AB(AWS_HIGH) | AB(SHALLOW), 0);
+    /* a raise the datagram made but espos_sk rejected is still restated */
+    st_sk_alarms_mob_connection(&a, ++gen, 3000);
+    st_sk_alarms_update(&a, ST_SK_ALG_DEPTH, AB(SHALLOW) | AB(DEEP), 3000, n);
+    ALARMS(AB(DEEP), 0);
+    st_sk_alarms_sent(&a, ST_SK_AL_DEEP, ST_SK_NOTE_RAISE, false);
+    CHECK(st_sk_alarms_reconnected(&a));
+    CHECK(st_sk_alarms_restate(&a, n));
+    ALARMS(AB(AWS_HIGH) | AB(SHALLOW) | AB(DEEP) | AB(MOB), 0);
+    /* an acknowledgement (68) republished in that datagram: not again */
+    st_sk_alarms_mob_connection(&a, ++gen, 4000);
+    CHECK(st_sk_alarms_ack(&a, ST_ACK_AWS_HIGH, n));
+    st_sk_alarms_sent(&a, ST_SK_AL_AWS_HIGH, ST_SK_NOTE_RAISE, true);
+    CHECK(st_sk_alarms_reconnected(&a));
+    CHECK(st_sk_alarms_restate(&a, n));
+    ALARMS(AB(SHALLOW) | AB(DEEP) | AB(MOB), 0);
+}
+
 static long line_number_after(const char *line, const char *label)
 {
     const char *eol = strchr(line, '\n');
@@ -2729,7 +4005,7 @@ static void test_descriptor_matches_codec(void)
     }
     uint8_t n = 0;
     const st_dgram_info_t *tab = st_codec_table(&n);
-    CHECK_EQ_INT(n, 27);
+    CHECK_EQ_INT(n, 33);
     for (uint8_t i = 0; i < n; i++) {
         char key[16], grp[48];
         snprintf(grp, sizeof grp, "\"group\": \"%02X %s\"", tab[i].cmd, tab[i].name);
@@ -2745,7 +4021,12 @@ static void test_descriptor_matches_codec(void)
             } else {
                 CHECK(line_has(m, "\"enum\": [\"off\", \"to_sk\", \"auto\"]"));
             }
-            CHECK(line_has(m, "\"default\": \"auto\""));
+            /* A2 is off by default: its notifications share the course provider's paths.
+             * The firmware's fallback for an unreadable setting is the same. */
+            CHECK(line_has(m, tab[i].cmd == 0xA2 ? "\"default\": \"off\"" : "\"default\": \"auto\""));
+            CHECK_EQ_INT(st_sk_default_mode(tab[i].cmd), tab[i].cmd == 0xA2 ? ST_MODE_OFF : ST_MODE_AUTO);
+            CHECK(line_has(m, st_sk_default_mode(tab[i].cmd) == ST_MODE_OFF ? "\"default\": \"off\""
+                                                                            : "\"default\": \"auto\""));
             CHECK(line_has(m, grp));
         }
         snprintf(key, sizeof key, "p_%02x", tab[i].cmd);
@@ -2792,12 +4073,12 @@ static void test_descriptor_matches_codec(void)
               line_has(k, "\"enum\": [\"off\", \"fallback\", \"replace\"]"));
     }
 
-    /* Key count: 4 general + 2 substitutes + 27 modes + 21 periods + 15 sources. */
+    /* Key count: 4 general + 2 substitutes + 33 modes + 21 periods + 15 sources. */
     int keys = 0;
     for (const char *p = s_json; (p = strstr(p, "{\"name\": \"")) != NULL; p++) {
         keys++;
     }
-    CHECK_EQ_INT(keys, 4 + 2 + 27 + 21 + 15);
+    CHECK_EQ_INT(keys, 4 + 2 + 33 + 21 + 15);
     free(s_json);
 }
 
@@ -2853,6 +4134,20 @@ int main(void)
     RUN(test_format_datetime);
     RUN(test_position_pairing);
     RUN(test_datetime_pairing);
+    RUN(test_dest_name);
+    RUN(test_arrival_notes);
+    RUN(test_alarm_paths);
+    RUN(test_alarm_bits);
+    RUN(test_alarm_notes);
+    RUN(test_alarm_mob);
+    RUN(test_alarm_ack);
+    RUN(test_alarm_stop);
+    RUN(test_mob_parse);
+    RUN(test_mob_clear);
+    RUN(test_alarm_retry);
+    RUN(test_alarm_reconnected);
+    RUN(test_alarm_restate_mob);
+    RUN(test_alarm_restate_once);
     RUN(test_descriptor_matches_codec);
     return test_report();
 }

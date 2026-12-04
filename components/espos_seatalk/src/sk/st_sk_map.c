@@ -52,6 +52,8 @@ static const st_sk_sub_t k_subs[] = {
     {"navigation.magneticVariation", ST_Q_NONE, ST_SK_ROLE_VARIATION, 1000, ST_SK_COURSE_NONE},
     {"navigation.position", ST_Q_LATITUDE, ST_SK_ROLE_POSITION, 1000, ST_SK_COURSE_NONE},
     {"navigation.datetime", ST_Q_TIME, ST_SK_ROLE_DATETIME, 1000, ST_SK_COURSE_NONE},
+    /* Not a value for the bus: who wrote it last (a 36 never clears another source's). */
+    {"notifications.mob", ST_Q_NONE, ST_SK_ROLE_MOB, 1000, ST_SK_COURSE_NONE},
     /* Course to the next waypoint (85, 82), three families, see st_sk_course_t. */
     {"navigation.courseRhumbline.crossTrackError", ST_Q_CROSS_TRACK_ERROR, ST_SK_ROLE_COURSE, 1000, ST_SK_COURSE_RHUMBLINE},
     {"navigation.courseRhumbline.nextPoint.bearingTrue", ST_Q_WAYPOINT_BEARING_TRUE, ST_SK_ROLE_COURSE, 1000, ST_SK_COURSE_RHUMBLINE},
@@ -91,7 +93,7 @@ const st_sk_sub_t *st_sk_subs(size_t *count)
 
 bool st_sk_age_checked(st_sk_role_t role)
 {
-    return role != ST_SK_ROLE_WP_NAME && role != ST_SK_ROLE_WP_POINT;
+    return role != ST_SK_ROLE_WP_NAME && role != ST_SK_ROLE_WP_POINT && role != ST_SK_ROLE_MOB;
 }
 
 size_t st_sk_age_index(const st_sk_sub_t *sub)
@@ -182,11 +184,15 @@ const char *st_sk_out_path(size_t i)
     if (i < N_QPATHS) {
         return k_qpaths[i].path;
     }
-    if (i == N_QPATHS) {
-        return ST_SK_PATH_POSITION;
+    static const char *const extra[] = {ST_SK_PATH_POSITION, ST_SK_PATH_DATETIME, ST_SK_PATH_DEST_NAME,
+                                        ST_SK_PATH_ARRIVAL_CIRCLE, ST_SK_PATH_PERPENDICULAR};
+    enum { N_EXTRA = sizeof extra / sizeof extra[0] };
+    _Static_assert(N_QPATHS + N_EXTRA + ST_SK_AL_N == ST_SK_N_OUT, "update ST_SK_N_OUT");
+    if (i < N_QPATHS + N_EXTRA) {
+        return extra[i - N_QPATHS];
     }
-    if (i == N_QPATHS + 1) {
-        return ST_SK_PATH_DATETIME;
+    if (i < ST_SK_N_OUT) {
+        return st_sk_alarm_path((st_sk_alarm_t)(i - N_QPATHS - N_EXTRA));
     }
     return NULL;
 }
@@ -260,6 +266,53 @@ const char *st_sk_code_name(st_quantity_t q, int32_t code)
     return NULL;
 }
 
+/* Appends the len characters of s at buf[*n], JSON-escaped, leaving room for
+ * `reserve` more bytes and the NUL. The text comes from the bus: it can hold
+ * quotes and backslashes (82's characters are 0x30..0x6F) or, when
+ * malformed, any byte. False for a character that is not printable ASCII, or
+ * when it does not fit. */
+static bool put_escaped(char *buf, size_t size, size_t *n, const char *s, size_t len, size_t reserve)
+{
+    for (size_t i = 0; i < len; i++) {
+        const unsigned char c = (unsigned char)s[i];
+        const bool esc = c == '"' || c == '\\';
+        if (c < 0x20 || c > 0x7E || *n + (esc ? 2u : 1u) + reserve + 1u > size) {
+            return false;
+        }
+        if (esc) {
+            buf[(*n)++] = '\\';
+        }
+        buf[(*n)++] = (char)c;
+    }
+    return true;
+}
+
+/* Appends s as it is (no escaping), as put_escaped(). */
+static bool put_raw(char *buf, size_t size, size_t *n, const char *s, size_t reserve)
+{
+    const size_t len = strlen(s);
+    if (*n + len + reserve + 1u > size) {
+        return false;
+    }
+    memcpy(buf + *n, s, len);
+    *n += len;
+    return true;
+}
+
+/* The len characters of s as a JSON string, quotes included. Returns its
+ * length, or 0 (buf is then "") as put_escaped(). size > 0. */
+static size_t json_string(const char *s, size_t len, char *buf, size_t size)
+{
+    size_t n = 0;
+    if (!put_raw(buf, size, &n, "\"", 1) || !put_escaped(buf, size, &n, s, len, 1) ||
+        !put_raw(buf, size, &n, "\"", 0)) {
+        buf[0] = '\0';
+        return 0;
+    }
+    buf[n] = '\0';
+    return n;
+}
+
 size_t st_sk_format_json(const st_value_t *v, char *buf, size_t size)
 {
     if (!buf || size == 0) {
@@ -288,28 +341,7 @@ size_t st_sk_format_json(const st_value_t *v, char *buf, size_t size)
     if (len > max) { /* unterminated */
         return 0;
     }
-    /* The text comes from the bus: it can hold quotes and backslashes (82's
-     * characters are 0x30..0x6F) or, when malformed, any byte. */
-    size_t n = 0;
-    if (size < 3) {
-        return 0;
-    }
-    buf[n++] = '"';
-    for (size_t i = 0; i < len; i++) {
-        const unsigned char c = (unsigned char)s[i];
-        const bool esc = c == '"' || c == '\\';
-        if (c < 0x20 || c > 0x7E || n + (esc ? 2u : 1u) + 2u > size) {
-            buf[0] = '\0';
-            return 0;
-        }
-        if (esc) {
-            buf[n++] = '\\';
-        }
-        buf[n++] = (char)c;
-    }
-    buf[n++] = '"';
-    buf[n] = '\0';
-    return n;
+    return json_string(s, len, buf, size);
 }
 
 bool st_sk_is_own_source(const char *source, const char *hostname)
@@ -1693,4 +1725,729 @@ size_t st_sk_datetime_time(st_sk_dt_t *d, unsigned hour, unsigned min, unsigned 
     }
     if (!d->has_cur || !d->cur_valid || now_ms - d->cur_ms > ST_SK_DATE_MAX_AGE_MS) return 0;
     return st_sk_format_datetime(d->year, d->month, d->day, hour, min, sec, buf, size);
+}
+
+/* ---------------------------------------------------- destination name (A1) */
+
+/* Length of s when it is printable ASCII and NUL-terminated within
+ * ST_TEXT_MAX characters, else -1. */
+static int text_len(const char *s)
+{
+    if (!s) {
+        return -1;
+    }
+    for (int i = 0; i <= ST_TEXT_MAX; i++) {
+        const unsigned char c = (unsigned char)s[i];
+        if (c == '\0') {
+            return i;
+        }
+        if (c < 0x20 || c > 0x7E) {
+            return -1;
+        }
+    }
+    return -1;
+}
+
+size_t st_sk_name_record(st_sk_name_t *s, int32_t record, const char *part, const char *key, int64_t now_ms,
+                         char *buf, size_t size)
+{
+    if (!buf || size == 0) {
+        return 0;
+    }
+    buf[0] = '\0';
+    if (!s) {
+        return 0;
+    }
+    const int plen = text_len(part), klen = text_len(key);
+    const bool held = s->have_first;
+    s->have_first = false;
+    if (plen < 0 || klen < 0) {
+        return 0;
+    }
+    switch (record) {
+    case ST_DEST_SINGLE:
+        return json_string(part, (size_t)plen, buf, size);
+    case ST_DEST_FIRST:
+        memcpy(s->first, part, (size_t)plen + 1);
+        memcpy(s->key, key, (size_t)klen + 1);
+        s->first_ms = now_ms;
+        s->have_first = true;
+        return 0;
+    case ST_DEST_LAST: {
+        if (!held || now_ms - s->first_ms > ST_SK_NAME_JOIN_MS || now_ms < s->first_ms ||
+            strcmp(s->key, key) != 0) {
+            return 0;
+        }
+        char name[2 * ST_TEXT_MAX + 1];
+        const size_t flen = strlen(s->first);
+        memcpy(name, s->first, flen);
+        memcpy(name + flen, part, (size_t)plen + 1);
+        return json_string(name, flen + (size_t)plen, buf, size);
+    }
+    default:
+        return 0;
+    }
+}
+
+/* ------------------------------------------------------------- arrival (A2) */
+
+void st_sk_arrival_update(st_sk_arrival_t *a, bool circle, bool perp, const char *id, int64_t now_ms,
+                          st_sk_note_t out[ST_SK_ARR_N])
+{
+    if (!out) {
+        return;
+    }
+    for (int i = 0; i < ST_SK_ARR_N; i++) {
+        out[i] = ST_SK_NOTE_NONE;
+    }
+    const int ilen = text_len(id);
+    if (!a || ilen < 0) {
+        return;
+    }
+    const bool set[ST_SK_ARR_N] = {circle, perp};
+    const bool same_wp = a->seen && strcmp(a->id, id) == 0;
+    for (int i = 0; i < ST_SK_ARR_N; i++) {
+        if (set[i] && (!a->seen || !a->raised[i] || !same_wp)) {
+            out[i] = ST_SK_NOTE_RAISE;
+        } else if (!set[i] && (!a->seen || a->raised[i])) {
+            out[i] = ST_SK_NOTE_CLEAR;
+        }
+        a->raised[i] = set[i];
+    }
+    memcpy(a->id, id, (size_t)ilen + 1);
+    a->seen = true;
+    a->last_ms = now_ms;
+}
+
+bool st_sk_arrival_expire(st_sk_arrival_t *a, int64_t now_ms, st_sk_note_t out[ST_SK_ARR_N])
+{
+    bool any = false;
+    if (!out) {
+        return false;
+    }
+    for (int i = 0; i < ST_SK_ARR_N; i++) {
+        out[i] = ST_SK_NOTE_NONE;
+    }
+    if (!a || !a->seen || now_ms - a->last_ms <= ST_SK_ARRIVAL_HOLD_MS) {
+        return false;
+    }
+    for (int i = 0; i < ST_SK_ARR_N; i++) {
+        if (a->raised[i]) {
+            out[i] = ST_SK_NOTE_CLEAR;
+            a->raised[i] = false;
+            any = true;
+        }
+    }
+    a->seen = false;
+    return any;
+}
+
+bool st_sk_arrival_restate(const st_sk_arrival_t *a, st_sk_note_t out[ST_SK_ARR_N])
+{
+    bool any = false;
+    if (!out) {
+        return false;
+    }
+    for (int i = 0; i < ST_SK_ARR_N; i++) {
+        out[i] = (a && a->seen && a->raised[i]) ? ST_SK_NOTE_RAISE : ST_SK_NOTE_NONE;
+        any = any || out[i] != ST_SK_NOTE_NONE;
+    }
+    return any;
+}
+
+bool st_sk_arrival_stop(st_sk_arrival_t *a, st_sk_note_t out[ST_SK_ARR_N])
+{
+    bool any = false;
+    if (!out) {
+        return false;
+    }
+    for (int i = 0; i < ST_SK_ARR_N; i++) {
+        out[i] = ST_SK_NOTE_NONE;
+    }
+    if (!a) {
+        return false;
+    }
+    for (int i = 0; i < ST_SK_ARR_N; i++) {
+        if (a->seen && a->raised[i]) {
+            out[i] = ST_SK_NOTE_CLEAR;
+            any = true;
+        }
+        a->raised[i] = false;
+    }
+    a->seen = false;
+    return any;
+}
+
+st_mode_t st_sk_default_mode(uint8_t cmd)
+{
+    return cmd == 0xA2 ? ST_MODE_OFF : ST_MODE_AUTO;
+}
+
+const char *st_sk_arrival_path(st_sk_arr_t which)
+{
+    switch (which) {
+    case ST_SK_ARR_CIRCLE: return ST_SK_PATH_ARRIVAL_CIRCLE;
+    case ST_SK_ARR_PERP: return ST_SK_PATH_PERPENDICULAR;
+    default: return NULL;
+    }
+}
+
+size_t st_sk_format_arrival(st_sk_arr_t which, st_sk_note_t note, const char *id, char *buf, size_t size)
+{
+    static const char *const what[ST_SK_ARR_N] = {"Arrival circle entered", "Perpendicular passed"};
+    if (!buf || size == 0) {
+        return 0;
+    }
+    buf[0] = '\0';
+    const int ilen = text_len(id);
+    if ((which != ST_SK_ARR_CIRCLE && which != ST_SK_ARR_PERP) || ilen < 0) {
+        return 0;
+    }
+    size_t n = 0;
+    bool ok;
+    if (note == ST_SK_NOTE_RAISE) {
+        ok = put_raw(buf, size, &n, "{\"state\":\"alert\",\"method\":[\"visual\",\"sound\"],\"message\":\"", 0) &&
+             put_raw(buf, size, &n, what[which], 0) && (ilen == 0 || put_raw(buf, size, &n, ": ", 0)) &&
+             put_escaped(buf, size, &n, id, (size_t)ilen, 0) && put_raw(buf, size, &n, "\"}", 0);
+    } else if (note == ST_SK_NOTE_CLEAR) {
+        ok = put_raw(buf, size, &n, "{\"state\":\"normal\",\"method\":[],\"message\":\"\"}", 0);
+    } else {
+        ok = false;
+    }
+    if (!ok) {
+        buf[0] = '\0';
+        return 0;
+    }
+    buf[n] = '\0';
+    return n;
+}
+
+/* ------------------------------------- alarms (00, 66, 84) and MOB (6E, 36) */
+
+static const struct {
+    st_sk_alg_t group;
+    const char *path;
+    const char *message;
+} k_alarm[ST_SK_AL_N] = {
+    [ST_SK_AL_SHALLOW] = {ST_SK_ALG_DEPTH, "notifications.instrument.ShallowDepth", "Shallow water"},
+    [ST_SK_AL_DEEP] = {ST_SK_ALG_DEPTH, "notifications.instrument.DeepDepth", "Deep water"},
+    [ST_SK_AL_ANCHOR] = {ST_SK_ALG_DEPTH, "notifications.instrument.Anchor", "Anchor alarm (depth)"},
+    [ST_SK_AL_AWA_LOW] = {ST_SK_ALG_WIND, "notifications.instrument.AWALow", "Apparent wind angle low"},
+    [ST_SK_AL_AWA_HIGH] = {ST_SK_ALG_WIND, "notifications.instrument.AWAHigh", "Apparent wind angle high"},
+    [ST_SK_AL_AWS_LOW] = {ST_SK_ALG_WIND, "notifications.instrument.AWSLow", "Apparent wind speed low"},
+    [ST_SK_AL_AWS_HIGH] = {ST_SK_ALG_WIND, "notifications.instrument.AWSHigh", "Apparent wind speed high"},
+    [ST_SK_AL_TWA_LOW] = {ST_SK_ALG_WIND, "notifications.instrument.TWALow", "True wind angle low"},
+    [ST_SK_AL_TWA_HIGH] = {ST_SK_ALG_WIND, "notifications.instrument.TWAHigh", "True wind angle high"},
+    [ST_SK_AL_TWS_LOW] = {ST_SK_ALG_WIND, "notifications.instrument.TWSLow", "True wind speed low"},
+    [ST_SK_AL_TWS_HIGH] = {ST_SK_ALG_WIND, "notifications.instrument.TWSHigh", "True wind speed high"},
+    [ST_SK_AL_OFF_COURSE] = {ST_SK_ALG_PILOT, "notifications.steering.autopilot.heading", "Off course"},
+    [ST_SK_AL_WIND_SHIFT] = {ST_SK_ALG_PILOT, "notifications.steering.autopilot.wind", "Wind shift"},
+    [ST_SK_AL_MOB] = {ST_SK_ALG_MOB, "notifications.mob", "Man overboard"},
+};
+
+/* Per group: how long it holds without its datagram (0 = forever). */
+static const int64_t k_alarm_hold_ms[ST_SK_ALG_N] = {
+    [ST_SK_ALG_DEPTH] = ST_SK_DEPTH_ALARM_HOLD_MS,
+    [ST_SK_ALG_WIND] = ST_SK_WIND_ALARM_HOLD_MS,
+    [ST_SK_ALG_PILOT] = ST_SK_PILOT_ALARM_HOLD_MS,
+    [ST_SK_ALG_MOB] = 0,
+};
+
+/* A raised alarm i ends: a clear, but only for a raise of ours that was
+ * accepted; one never accepted is dropped (nothing of ours to clear, and a
+ * clear could end another source's alarm on the path). */
+static st_sk_note_t clear_of(st_sk_alarms_t *a, int i)
+{
+    if (a->posted[i]) {
+        return ST_SK_NOTE_CLEAR;
+    }
+    a->unsent[i] = false;
+    return ST_SK_NOTE_NONE;
+}
+
+static void notes_none(st_sk_note_t out[ST_SK_AL_N])
+{
+    for (int i = 0; i < ST_SK_AL_N; i++) {
+        out[i] = ST_SK_NOTE_NONE;
+    }
+}
+
+/* Our man overboard ended (36, or 6E turned off): hold its clear, unless
+ * another source wrote the path after us. now_ms ST_SK_NEVER: the hold
+ * starts at the next st_sk_alarms_mob_step(). */
+/* Who wrote notifications.mob last, as seen on the current connection:
+ * UNKNOWN for an observation of an older one. */
+static st_sk_mob_owner_t mob_owner_now(const st_sk_alarms_t *a)
+{
+    return a->mob_obs_gen == a->mob_conn_gen ? (st_sk_mob_owner_t)a->mob_owner : ST_SK_MOB_OWNER_UNKNOWN;
+}
+
+/* Our own last value there is a clear, as seen on the current connection. */
+static bool mob_sk_clear_now(const st_sk_alarms_t *a)
+{
+    return a->mob_obs_gen == a->mob_conn_gen && a->mob_sk_clear;
+}
+
+/* Another source's active (or unreadable) man overboard is on the path, as
+ * seen on the current connection: ours is not published over it. */
+static bool mob_foreign_active(const st_sk_alarms_t *a)
+{
+    return mob_owner_now(a) == ST_SK_MOB_OWNER_OTHER && !mob_sk_clear_now(a);
+}
+
+/* What was seen (or written by us) on the current connection. */
+static void mob_observe(st_sk_alarms_t *a, st_sk_mob_owner_t owner, bool sk_clear)
+{
+    a->mob_owner = (uint8_t)owner;
+    a->mob_sk_clear = sk_clear;
+    a->mob_obs_gen = a->mob_conn_gen;
+}
+
+static void mob_cancel(st_sk_alarms_t *a, int64_t now_ms)
+{
+    a->unsent[ST_SK_AL_MOB] = false;
+    if (mob_owner_now(a) == ST_SK_MOB_OWNER_OTHER) {
+        a->mob_clear = ST_SK_MOBC_NONE; /* not ours to clear */
+        return;
+    }
+    a->mob_clear = ST_SK_MOBC_HOLD;
+    a->mob_until = now_ms == ST_SK_NEVER ? ST_SK_NEVER : now_ms + ST_SK_MOB_HOLD_MS;
+}
+
+void st_sk_alarms_update(st_sk_alarms_t *a, st_sk_alg_t group, uint32_t set, int64_t now_ms,
+                         st_sk_note_t out[ST_SK_AL_N])
+{
+    if (!out) {
+        return;
+    }
+    notes_none(out);
+    if (!a || (int)group < 0 || group >= ST_SK_ALG_N) {
+        return;
+    }
+    for (int i = 0; i < ST_SK_AL_N; i++) {
+        if (k_alarm[i].group != group) {
+            continue;
+        }
+        const bool on = (set & ST_SK_ALARM_BIT(i)) != 0;
+        if (on && !a->raised[i]) {
+            out[i] = ST_SK_NOTE_RAISE;
+            a->silenced[i] = false;
+        } else if (!on && a->raised[i]) {
+            /* MOB: never at once, held, see st_sk_alarms_mob_step() */
+            out[i] = i == ST_SK_AL_MOB ? ST_SK_NOTE_NONE : clear_of(a, i);
+            a->silenced[i] = false;
+            if (i == ST_SK_AL_MOB) {
+                mob_cancel(a, now_ms);
+            }
+        }
+        if (i == ST_SK_AL_MOB && out[i] == ST_SK_NOTE_RAISE) {
+            /* a new man overboard: the old clear no longer matters; ours once accepted */
+            a->mob_clear = ST_SK_MOBC_NONE;
+            mob_observe(a, ST_SK_MOB_OWNER_UNKNOWN, false);
+        }
+        a->raised[i] = on;
+    }
+    a->seen[group] = true;
+    a->last_ms[group] = now_ms;
+}
+
+bool st_sk_alarms_expire(st_sk_alarms_t *a, int64_t now_ms, st_sk_note_t out[ST_SK_AL_N])
+{
+    bool any = false;
+    if (!out) {
+        return false;
+    }
+    notes_none(out);
+    if (!a) {
+        return false;
+    }
+    for (int g = 0; g < ST_SK_ALG_N; g++) {
+        if (k_alarm_hold_ms[g] == 0 || !a->seen[g] || now_ms - a->last_ms[g] <= k_alarm_hold_ms[g]) {
+            continue;
+        }
+        for (int i = 0; i < ST_SK_AL_N; i++) {
+            if (k_alarm[i].group == (st_sk_alg_t)g && a->raised[i]) {
+                out[i] = clear_of(a, i);
+                a->raised[i] = false;
+                a->silenced[i] = false;
+                any = any || out[i] != ST_SK_NOTE_NONE;
+            }
+        }
+        a->seen[g] = false;
+    }
+    return any;
+}
+
+bool st_sk_alarms_restate(st_sk_alarms_t *a, st_sk_note_t out[ST_SK_AL_N])
+{
+    bool any = false;
+    if (!out) {
+        return false;
+    }
+    for (int i = 0; i < ST_SK_AL_N; i++) {
+        out[i] = (a && a->raised[i]) ? ST_SK_NOTE_RAISE : ST_SK_NOTE_NONE;
+        if (out[i] == ST_SK_NOTE_RAISE && a->posted[i] && a->mob_conn_gen != 0 &&
+            a->raise_gen[i] == a->mob_conn_gen) {
+            out[i] = ST_SK_NOTE_NONE; /* already published on this connection */
+        } else if (out[i] == ST_SK_NOTE_RAISE && i == ST_SK_AL_MOB && mob_foreign_active(a)) {
+            out[i] = ST_SK_NOTE_NONE;
+            a->unsent[i] = true; /* pending: st_sk_alarms_retry() sends it once that source clears */
+        }
+        any = any || out[i] != ST_SK_NOTE_NONE;
+    }
+    return any;
+}
+
+bool st_sk_alarms_stop(st_sk_alarms_t *a, st_sk_alg_t group, st_sk_note_t out[ST_SK_AL_N])
+{
+    bool any = false;
+    if (!out) {
+        return false;
+    }
+    notes_none(out);
+    if (!a || (int)group < 0 || group >= ST_SK_ALG_N) {
+        return false;
+    }
+    for (int i = 0; i < ST_SK_AL_N; i++) {
+        if (k_alarm[i].group != group) {
+            continue;
+        }
+        if (a->raised[i] && i == ST_SK_AL_MOB) {
+            mob_cancel(a, ST_SK_NEVER); /* as for a 36: held; the hold starts at the next step */
+        } else if (a->raised[i]) {
+            out[i] = clear_of(a, i);
+            any = any || out[i] != ST_SK_NOTE_NONE;
+        }
+        a->raised[i] = false;
+        a->silenced[i] = false;
+    }
+    a->seen[group] = false;
+    a->last_ms[group] = 0;
+    return any;
+}
+
+typedef struct {
+    bool seen;    /* a "state" member */
+    bool cleared; /* its value */
+} mob_ctx_t;
+
+static bool mob_member(const char *key, size_t kn, const char *vb, const char *ve, void *ctx)
+{
+    mob_ctx_t *c = (mob_ctx_t *)ctx;
+    if (kn != 5 || memcmp(key, "state", 5) != 0) {
+        return true;
+    }
+    if (c->seen) {
+        return false;
+    }
+    /* The value as it stands (the object was checked as strict JSON), compared
+     * byte for byte: no trimming, no truncation. */
+    const char *s = vb;
+    const char *e = ve;
+    while (s < e && is_ws(*s)) {
+        s++;
+    }
+    while (e > s && is_ws(e[-1])) {
+        e--;
+    }
+    if (s >= e || *s != '"') {
+        return false; /* not a string */
+    }
+    const size_t n = (size_t)(e - s);
+    c->seen = true;
+    c->cleared = (n == 8 && memcmp(s, "\"normal\"", 8) == 0) || (n == 9 && memcmp(s, "\"nominal\"", 9) == 0);
+    return true;
+}
+
+st_sk_mob_sk_t st_sk_parse_mob(const char *value_json)
+{
+    double dummy;
+    if (!value_json) {
+        return ST_SK_MOB_SK_BAD;
+    }
+    if (st_sk_parse_value(value_json, &dummy) == ST_SK_VAL_NULL) {
+        return ST_SK_MOB_SK_CLEARED;
+    }
+    mob_ctx_t c = {0};
+    if (!walk_object(value_json, true, mob_member, &c) || !c.seen) {
+        return ST_SK_MOB_SK_BAD;
+    }
+    return c.cleared ? ST_SK_MOB_SK_CLEARED : ST_SK_MOB_SK_RAISED;
+}
+
+void st_sk_alarms_sent(st_sk_alarms_t *a, st_sk_alarm_t which, st_sk_note_t note, bool ok)
+{
+    if (!a || (int)which < 0 || which >= ST_SK_AL_N || note == ST_SK_NOTE_NONE) {
+        return;
+    }
+    a->unsent[which] = !ok;
+    if (ok) {
+        a->posted[which] = note == ST_SK_NOTE_RAISE;
+    }
+    if (ok && note == ST_SK_NOTE_RAISE) {
+        a->raise_gen[which] = a->mob_conn_gen;
+    }
+    if (ok && which == ST_SK_AL_MOB && note == ST_SK_NOTE_RAISE) {
+        mob_observe(a, ST_SK_MOB_OWNER_OURS, false); /* we wrote the path last */
+    }
+}
+
+bool st_sk_alarms_retry(st_sk_alarms_t *a, int64_t now_ms, st_sk_note_t out[ST_SK_AL_N])
+{
+    bool any = false;
+    if (!out) {
+        return false;
+    }
+    notes_none(out);
+    if (!a) {
+        return false;
+    }
+    for (int i = 0; i < ST_SK_AL_N; i++) {
+        if (!a->unsent[i]) {
+            continue;
+        }
+        if (i == ST_SK_AL_MOB && !a->raised[i]) {
+            a->unsent[i] = false; /* its clear has its own state */
+            continue;
+        }
+        if (i == ST_SK_AL_MOB && mob_foreign_active(a)) {
+            continue; /* another source's man overboard is there: kept pending until it clears */
+        }
+        if (!a->raised[i] && !a->posted[i]) {
+            a->unsent[i] = false; /* nothing of ours there to clear */
+            continue;
+        }
+        out[i] = a->raised[i] ? ST_SK_NOTE_RAISE : ST_SK_NOTE_CLEAR;
+        any = true;
+    }
+    if (!any) {
+        a->retry_armed = false;
+        return false;
+    }
+    if (!a->retry_armed) {
+        a->retry_armed = true; /* the first retry a period after the rejection was found */
+        a->retry_at = now_ms + ST_SK_ALARM_RETRY_MS;
+    }
+    if (now_ms < a->retry_at) {
+        notes_none(out);
+        return false;
+    }
+    a->retry_at = now_ms + ST_SK_ALARM_RETRY_MS;
+    return true;
+}
+
+void st_sk_alarms_mob_connection(st_sk_alarms_t *a, uint32_t gen, int64_t now_ms)
+{
+    if (!a || gen == a->mob_conn_gen) {
+        return;
+    }
+    /* A new connection: what was seen on an older one no longer counts
+     * (mob_owner_now()); a value of this one, seen before this call, does. */
+    a->mob_conn_gen = gen;
+    if (a->mob_clear == ST_SK_MOBC_SEND) {
+        a->mob_clear = ST_SK_MOBC_WAIT; /* the owner must be seen again first */
+        a->mob_until = ST_SK_NEVER;
+    }
+    if (a->mob_clear == ST_SK_MOBC_WAIT) {
+        a->mob_until = now_ms + ST_SK_MOB_PENDING_MS; /* the window starts again */
+    }
+    /* HOLD keeps its deadline; at its end the owner of this connection counts. */
+}
+
+bool st_sk_alarms_reconnected(st_sk_alarms_t *a)
+{
+    if (!a || a->restated_gen == a->mob_conn_gen) {
+        return false;
+    }
+    a->restated_gen = a->mob_conn_gen;
+    return true;
+}
+
+void st_sk_alarms_mob_seen(st_sk_alarms_t *a, bool own, st_sk_mob_sk_t v, uint32_t gen)
+{
+    if (!a) {
+        return;
+    }
+    if (!own) {
+        a->mob_owner = ST_SK_MOB_OWNER_OTHER; /* any value: the path is not ours */
+        a->mob_sk_clear = v == ST_SK_MOB_SK_CLEARED; /* a clear does not stop our raise's retry */
+        a->mob_obs_gen = gen;
+        return;
+    }
+    if (v == ST_SK_MOB_SK_BAD) {
+        return;
+    }
+    a->mob_owner = ST_SK_MOB_OWNER_OURS;
+    a->mob_sk_clear = v == ST_SK_MOB_SK_CLEARED;
+    a->mob_obs_gen = gen;
+}
+
+bool st_sk_alarms_mob_step(st_sk_alarms_t *a, int64_t now_ms, bool online)
+{
+    if (!a) {
+        return false;
+    }
+    const st_sk_mob_owner_t owner = mob_owner_now(a);
+    switch ((st_sk_mobc_t)a->mob_clear) {
+    case ST_SK_MOBC_NONE:
+        return false;
+    case ST_SK_MOBC_HOLD:
+        if (a->mob_until == ST_SK_NEVER) {
+            a->mob_until = now_ms + ST_SK_MOB_HOLD_MS;
+        }
+        if (owner == ST_SK_MOB_OWNER_OTHER) {
+            a->mob_clear = ST_SK_MOBC_NONE; /* another source wrote it: not ours to clear */
+            return false;
+        }
+        if (now_ms < a->mob_until) {
+            return false; /* the hold runs to its end, also across a reconnect */
+        }
+        a->mob_clear = ST_SK_MOBC_WAIT;
+        a->mob_until = online ? now_ms + ST_SK_MOB_PENDING_MS : ST_SK_NEVER;
+        return st_sk_alarms_mob_step(a, now_ms, online); /* decided now when the owner is known */
+    case ST_SK_MOBC_WAIT:
+        if (owner == ST_SK_MOB_OWNER_OTHER || (owner == ST_SK_MOB_OWNER_OURS && mob_sk_clear_now(a))) {
+            a->mob_clear = ST_SK_MOBC_NONE; /* not ours, or already clear */
+            return false;
+        }
+        if (!online) {
+            a->mob_until = ST_SK_NEVER; /* waits for the reconnect however long */
+            return false;
+        }
+        if (owner == ST_SK_MOB_OWNER_OURS) {
+            a->mob_clear = ST_SK_MOBC_SEND;
+            a->mob_until = now_ms + ST_SK_ALARM_RETRY_MS; /* the next try, if this one is rejected */
+            return true;
+        }
+        if (a->mob_until == ST_SK_NEVER) {
+            a->mob_until = now_ms + ST_SK_MOB_PENDING_MS;
+        }
+        if (now_ms > a->mob_until) {
+            a->mob_clear = ST_SK_MOBC_NONE; /* no value came: nothing of ours to clear */
+        }
+        return false;
+    case ST_SK_MOBC_SEND:
+        if (owner != ST_SK_MOB_OWNER_OURS) {
+            a->mob_clear = ST_SK_MOBC_WAIT; /* seen on an older connection, or another source wrote */
+            a->mob_until = online ? now_ms + ST_SK_MOB_PENDING_MS : ST_SK_NEVER;
+            return st_sk_alarms_mob_step(a, now_ms, online);
+        }
+        if (!online || now_ms < a->mob_until) {
+            return false; /* a rejected clear: retried at most every ST_SK_ALARM_RETRY_MS */
+        }
+        a->mob_until = now_ms + ST_SK_ALARM_RETRY_MS;
+        return true;
+    }
+    return false;
+}
+
+void st_sk_alarms_mob_sent(st_sk_alarms_t *a, bool ok)
+{
+    if (a && ok && a->mob_clear == ST_SK_MOBC_SEND) {
+        a->mob_clear = ST_SK_MOBC_NONE;
+        mob_observe(a, ST_SK_MOB_OWNER_OURS, true); /* our clear is the last write */
+    }
+}
+
+int st_sk_alarm_group_of(uint8_t cmd)
+{
+    switch (cmd) {
+    case 0x00: return ST_SK_ALG_DEPTH;
+    case 0x66: return ST_SK_ALG_WIND;
+    case 0x84: return ST_SK_ALG_PILOT;
+    case 0x6E: return ST_SK_ALG_MOB;
+    default: return -1;
+    }
+}
+
+bool st_sk_alarms_ack(st_sk_alarms_t *a, int32_t code, st_sk_note_t out[ST_SK_AL_N])
+{
+    static const st_sk_alarm_t by_code[] = {
+        [ST_ACK_SHALLOW] = ST_SK_AL_SHALLOW,   [ST_ACK_DEEP] = ST_SK_AL_DEEP,
+        [ST_ACK_ANCHOR] = ST_SK_AL_ANCHOR,     [ST_ACK_TWS_HIGH] = ST_SK_AL_TWS_HIGH,
+        [ST_ACK_TWS_LOW] = ST_SK_AL_TWS_LOW,   [ST_ACK_TWA_HIGH] = ST_SK_AL_TWA_HIGH,
+        [ST_ACK_TWA_LOW] = ST_SK_AL_TWA_LOW,   [ST_ACK_AWS_HIGH] = ST_SK_AL_AWS_HIGH,
+        [ST_ACK_AWS_LOW] = ST_SK_AL_AWS_LOW,   [ST_ACK_AWA_HIGH] = ST_SK_AL_AWA_HIGH,
+        [ST_ACK_AWA_LOW] = ST_SK_AL_AWA_LOW,
+    };
+    if (!out) {
+        return false;
+    }
+    notes_none(out);
+    if (!a || code < ST_ACK_SHALLOW || code > ST_ACK_AWA_LOW) {
+        return false;
+    }
+    const st_sk_alarm_t i = by_code[code];
+    if (!a->raised[i] || a->silenced[i]) {
+        return false;
+    }
+    a->silenced[i] = true;
+    out[i] = ST_SK_NOTE_RAISE;
+    return true;
+}
+
+uint32_t st_sk_depth_alarm_bits(uint32_t dec_flags)
+{
+    return ((dec_flags & ST_DF_SHALLOW_ALARM) ? ST_SK_ALARM_BIT(ST_SK_AL_SHALLOW) : 0u) |
+           ((dec_flags & ST_DF_DEEP_ALARM) ? ST_SK_ALARM_BIT(ST_SK_AL_DEEP) : 0u) |
+           ((dec_flags & ST_DF_ANCHOR_ALARM) ? ST_SK_ALARM_BIT(ST_SK_AL_ANCHOR) : 0u);
+}
+
+uint32_t st_sk_pilot_alarm_bits(uint32_t dec_flags)
+{
+    return ((dec_flags & ST_DF_OFF_COURSE) ? ST_SK_ALARM_BIT(ST_SK_AL_OFF_COURSE) : 0u) |
+           ((dec_flags & ST_DF_WIND_SHIFT) ? ST_SK_ALARM_BIT(ST_SK_AL_WIND_SHIFT) : 0u);
+}
+
+uint32_t st_sk_wind_alarm_bits(int32_t code)
+{
+    static const struct {
+        int32_t bit;
+        st_sk_alarm_t alarm;
+    } map[] = {
+        {ST_WA_AWA_LOW, ST_SK_AL_AWA_LOW}, {ST_WA_AWA_HIGH, ST_SK_AL_AWA_HIGH}, {ST_WA_AWS_LOW, ST_SK_AL_AWS_LOW},
+        {ST_WA_AWS_HIGH, ST_SK_AL_AWS_HIGH}, {ST_WA_TWA_LOW, ST_SK_AL_TWA_LOW}, {ST_WA_TWA_HIGH, ST_SK_AL_TWA_HIGH},
+        {ST_WA_TWS_LOW, ST_SK_AL_TWS_LOW}, {ST_WA_TWS_HIGH, ST_SK_AL_TWS_HIGH},
+    };
+    uint32_t bits = 0;
+    for (size_t i = 0; i < sizeof map / sizeof map[0]; i++) {
+        if (code & map[i].bit) {
+            bits |= ST_SK_ALARM_BIT(map[i].alarm);
+        }
+    }
+    return bits;
+}
+
+const char *st_sk_alarm_path(st_sk_alarm_t which)
+{
+    return ((int)which >= 0 && which < ST_SK_AL_N) ? k_alarm[which].path : NULL;
+}
+
+size_t st_sk_format_alarm(st_sk_alarm_t which, st_sk_note_t note, bool silenced, char *buf, size_t size)
+{
+    if (!buf || size == 0) {
+        return 0;
+    }
+    buf[0] = '\0';
+    if ((int)which < 0 || which >= ST_SK_AL_N) {
+        return 0;
+    }
+    size_t n = 0;
+    bool ok;
+    if (note == ST_SK_NOTE_RAISE) {
+        ok = put_raw(buf, size, &n, which == ST_SK_AL_MOB ? "{\"state\":\"emergency\"" : "{\"state\":\"alarm\"", 0) &&
+             put_raw(buf, size, &n, silenced ? ",\"method\":[\"visual\"]" : ",\"method\":[\"visual\",\"sound\"]", 0) &&
+             put_raw(buf, size, &n, ",\"message\":\"", 0) && put_raw(buf, size, &n, k_alarm[which].message, 0) &&
+             put_raw(buf, size, &n, "\"}", 0);
+    } else if (note == ST_SK_NOTE_CLEAR) {
+        ok = put_raw(buf, size, &n, "{\"state\":\"normal\",\"method\":[],\"message\":\"\"}", 0);
+    } else {
+        ok = false;
+    }
+    if (!ok) {
+        buf[0] = '\0';
+        return 0;
+    }
+    buf[n] = '\0';
+    return n;
 }
