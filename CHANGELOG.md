@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.7.0](https://github.com/marcelrv/espos-seatalk-bridge/compare/v0.6.1...v0.7.0) (2026-12-04)
+
+
+### Added
+
+* **codec:** decode autopilot status (84, 95) ([#28](https://github.com/marcelrv/espos-seatalk-bridge/issues/28)) ([79626ce](https://github.com/marcelrv/espos-seatalk-bridge/commit/79626ceaf61e83e308f8be0b34dc14623fee4c88))
+* **codec:** decode compass variation (99) ([#29](https://github.com/marcelrv/espos-seatalk-bridge/issues/29)) ([8945757](https://github.com/marcelrv/espos-seatalk-bridge/commit/8945757ef951f06ba12cf556ddd67a2233dcba00)), closes [#11](https://github.com/marcelrv/espos-seatalk-bridge/issues/11)
+* **codec:** decode GPS position, date, time and fix info (50-58, A5) ([#35](https://github.com/marcelrv/espos-seatalk-bridge/issues/35)) ([72460b0](https://github.com/marcelrv/espos-seatalk-bridge/commit/72460b0ce2a53beb02e2013e371d039cfa847821)), closes [#13](https://github.com/marcelrv/espos-seatalk-bridge/issues/13)
+* **codec:** decode waypoint name and arrival (A1, A2) ([#49](https://github.com/marcelrv/espos-seatalk-bridge/issues/49)) ([3ae0da0](https://github.com/marcelrv/espos-seatalk-bridge/commit/3ae0da0fb77ec76ee9d19cc73b21f0997d434b61))
+* **codec:** decode waypoint navigation (85, 82) ([#30](https://github.com/marcelrv/espos-seatalk-bridge/issues/30)) ([fa25f54](https://github.com/marcelrv/espos-seatalk-bridge/commit/fa25f54100f9a102d8fd7493ca0365836eb47588))
+* **codec:** send position, date, time and variation to the bus (50, 51, 54, 56, 99) ([#39](https://github.com/marcelrv/espos-seatalk-bridge/issues/39)) ([d29dc75](https://github.com/marcelrv/espos-seatalk-bridge/commit/d29dc75f09a99b8bb665fceff1197a034e9efa7a))
+* **codec:** send waypoint navigation to the bus (85, 82) ([#47](https://github.com/marcelrv/espos-seatalk-bridge/issues/47)) ([7ad9075](https://github.com/marcelrv/espos-seatalk-bridge/commit/7ad90751e44713f5e6fa68b4d6f43bd78c646c70))
+* **codec:** set the instrument lamp level from Signal K (30) ([#53](https://github.com/marcelrv/espos-seatalk-bridge/issues/53)) ([04cc9fb](https://github.com/marcelrv/espos-seatalk-bridge/commit/04cc9fbb2bdbd13a1b64bb7fcd5dcdb797c1ff93))
+* link the web UI to the project, docs and issues pages ([#50](https://github.com/marcelrv/espos-seatalk-bridge/issues/50)) ([87eab22](https://github.com/marcelrv/espos-seatalk-bridge/commit/87eab227b7cabf4a96a4b30d007a78a3ba586e30))
+* show connection status on the RGB LED ([#37](https://github.com/marcelrv/espos-seatalk-bridge/issues/37)) ([942f53b](https://github.com/marcelrv/espos-seatalk-bridge/commit/942f53b8aa0d577f86b4aa4ce70f2b832c449944))
+* **sk:** publish alarms and man overboard as notifications (00, 66, 68, 6E, 36) ([#52](https://github.com/marcelrv/espos-seatalk-bridge/issues/52)) ([87f2dee](https://github.com/marcelrv/espos-seatalk-bridge/commit/87f2dee90e61a487efd4f2b1b0106982497ec8d3))
+* **sk:** source filters for position, date/time and course inputs ([#48](https://github.com/marcelrv/espos-seatalk-bridge/issues/48)) ([1204b02](https://github.com/marcelrv/espos-seatalk-bridge/commit/1204b02f715b3f071426f0dfc2a58d68d9ec4bb3)), closes [#33](https://github.com/marcelrv/espos-seatalk-bridge/issues/33)
+* **ui:** add a SeaTalk overview page ([#38](https://github.com/marcelrv/espos-seatalk-bridge/issues/38)) ([938c0bb](https://github.com/marcelrv/espos-seatalk-bridge/commit/938c0bbef6667a36e2009107f70a2a2e24c0f448))
+* **ui:** SeaTalk bus status dot, card order, and scrollable Signal K tables ([#46](https://github.com/marcelrv/espos-seatalk-bridge/issues/46)) ([5770c43](https://github.com/marcelrv/espos-seatalk-bridge/commit/5770c432904ad38251558611b29062ee8d45a2c7))
+* **ui:** show Signal K counts per path on the SeaTalk page ([#40](https://github.com/marcelrv/espos-seatalk-bridge/issues/40)) ([06b1ed0](https://github.com/marcelrv/espos-seatalk-bridge/commit/06b1ed054cc136ac3e58baf917c7efc3e44b620c))
+
+
+### Fixed
+
+* **build:** build the bench console for esp32s3 again ([#25](https://github.com/marcelrv/espos-seatalk-bridge/issues/25)) ([a36a29d](https://github.com/marcelrv/espos-seatalk-bridge/commit/a36a29dcf919b19c8b4493ffe48e84c72980ca8c))
+* bump espOS to v0.35.0 ([#27](https://github.com/marcelrv/espos-seatalk-bridge/issues/27)) ([3dc9f40](https://github.com/marcelrv/espos-seatalk-bridge/commit/3dc9f400dbc2a7a8e8749f6277303b546a25e837))
+* bump espOS to v0.37.0 ([#51](https://github.com/marcelrv/espos-seatalk-bridge/issues/51)) ([7aa64a9](https://github.com/marcelrv/espos-seatalk-bridge/commit/7aa64a91d3ea74abc0066aa20a865dce1ae7cbd0))
+* **sk:** do not send values whose timestamp does not advance ([#26](https://github.com/marcelrv/espos-seatalk-bridge/issues/26)) ([da2e146](https://github.com/marcelrv/espos-seatalk-bridge/commit/da2e146588ad19d31718fc2a56bd88ee0186bed0))
+
+
+### Changed
+
+* **codec:** carry more values and non-numeric data per datagram ([#21](https://github.com/marcelrv/espos-seatalk-bridge/issues/21)) ([846ac33](https://github.com/marcelrv/espos-seatalk-bridge/commit/846ac33b1b7f3cbc782737289e4ce3e87fef42fc))
+
 ## [0.6.1](https://github.com/marcelrv/espos-seatalk-bridge/compare/v0.6.0...v0.6.1) (2026-12-01)
 
 
