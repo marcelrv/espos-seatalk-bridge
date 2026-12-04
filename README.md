@@ -18,7 +18,7 @@ Connect legacy Raymarine / Autohelm SeaTalk 1 instruments (such as ST50/ST60 dis
 To use the bridge you need an **ESP32** (rev 3+, e.g. ESP32-WROOM-32E) or **ESP32-S3** board and a **12 V ↔ 3.3 V SeaTalk 1 electrical interface**:
 
 - **DIY interface:** Build a simple optocoupler/transistor level shifter (6N137 or PC817 + BC547) using the schematic and bench-test guide in [docs/hardware.md](docs/hardware.md).
-- **Protected ESP32-S3 boards:** A few custom ESP32-S3 SuperMini boards (**SeaTalk S3 Remote**) have been designed with additional marine protection features — reverse-polarity protection (SS14), a 0.5 A resettable PTC fuse, TVS surge protection (SMBJ16A), a 5 V switching buck converter, switchable RX/TX activity LEDs, and dual daisy-chain screw terminals inside a compact 3D-printed enclosure. If you are interested in a board, please email [marcel@verpaalen.com](mailto:marcel@verpaalen.com) for availability.
+- **Protected ESP32-S3 boards:** A few custom ESP32-S3 SuperMini boards (**SeaTalk S3 Remote**) have been designed with additional marine protection features — reverse-polarity protection (SS14), a 0.5 A resettable PTC fuse, TVS surge protection (SMBJ16A), a 5 V switching buck converter, switchable RX/TX activity LEDs, and dual daisy-chain screw terminals inside a compact [3D-printed enclosure (3MF)](docs/models/SeaTalkS3Remote_housing_v3.2.3mf). If you are interested in a board, please email [marcel@verpaalen.com](mailto:marcel@verpaalen.com) for availability.
 
 ![SeaTalk S3 Remote rev B boards and 3D-printed enclosure](docs/images/seatalk-s3-boards.jpg)
 
