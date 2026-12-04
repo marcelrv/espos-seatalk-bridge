@@ -75,7 +75,10 @@ static void test_path_table(void)
     CHECK_EQ_INT(st_sk_src_index(ST_Q_SATELLITES), -1);
     {
         static const st_quantity_t none[] = {ST_Q_LATITUDE,  ST_Q_LONGITUDE, ST_Q_LATITUDE_RAW, ST_Q_LONGITUDE_RAW,
-                                             ST_Q_TIME,      ST_Q_DATE,      ST_Q_HDOP_RAW,     ST_Q_GNSS_QUALITY};
+                                             ST_Q_TIME,      ST_Q_DATE,      ST_Q_HDOP_RAW,     ST_Q_GNSS_QUALITY,
+                                             /* joined or turned into notifications by the adapter */
+                                             ST_Q_DEST_NAME_PART, ST_Q_DEST_NAME_RECORD, ST_Q_DEST_NAME_KEY,
+                                             ST_Q_ARRIVAL_WAYPOINT};
         for (size_t i = 0; i < sizeof none / sizeof none[0]; i++) {
             CHECK(st_sk_path_of(none[i]) == NULL);
         }
@@ -2029,10 +2032,13 @@ static void test_out_paths(void)
         snprintf(copy, sizeof copy, "%s", qp[i].path);
         CHECK_EQ_INT(st_sk_out_index(copy), (int)i);
     }
-    /* then position and date/time */
+    /* then position, date/time, destination name and the arrival notifications */
     CHECK_EQ_INT(st_sk_out_index(ST_SK_PATH_POSITION), ST_SK_N_QPATHS);
     CHECK_EQ_INT(st_sk_out_index(ST_SK_PATH_DATETIME), ST_SK_N_QPATHS + 1);
-    CHECK(strcmp(st_sk_out_path(ST_SK_N_OUT - 1), ST_SK_PATH_DATETIME) == 0);
+    CHECK_EQ_INT(st_sk_out_index(ST_SK_PATH_DEST_NAME), ST_SK_N_QPATHS + 2);
+    CHECK_EQ_INT(st_sk_out_index(st_sk_arrival_path(ST_SK_ARR_CIRCLE)), ST_SK_N_QPATHS + 3);
+    CHECK_EQ_INT(st_sk_out_index(st_sk_arrival_path(ST_SK_ARR_PERP)), ST_SK_N_QPATHS + 4);
+    CHECK(strcmp(st_sk_out_path(ST_SK_N_OUT - 1), ST_SK_PATH_PERPENDICULAR) == 0);
     CHECK(st_sk_out_path(ST_SK_N_OUT) == NULL);
     /* the defective-sensor paths count on their quantity's row */
     CHECK_EQ_INT(st_sk_out_index(st_sk_defective_path(0x00)), st_sk_out_index("environment.depth.belowTransducer"));
@@ -2711,6 +2717,266 @@ static void test_datetime_pairing(void)
     st_sk_datetime_date(NULL, 2026, 12, 2, 0);
 }
 
+/* A1 records through the codec, then joined. */
+static size_t a1(st_sk_name_t *s, unsigned x, const char *key, const char *part, int64_t now_ms, char *buf,
+                 size_t size)
+{
+    uint8_t b[16] = {0xA1, 0x0D, 0x49, 0x49};
+    st_decoded_t d;
+    b[1] = (uint8_t)((x << 4) | 0x0D);
+    for (size_t i = 0; i < 4 && key[i]; i++) b[4 + i] = (uint8_t)key[i];
+    for (size_t i = 0; i < 8 && part[i]; i++) b[8 + i] = (uint8_t)part[i];
+    if (st_codec_decode(b, 16, &d) != ST_DEC_OK || d.n != 3) {
+        buf[0] = '\0';
+        return 0;
+    }
+    return st_sk_name_record(s, d.v[1].code, d.v[0].text, d.v[2].text, now_ms, buf, size);
+}
+
+static void test_dest_name(void)
+{
+    st_sk_name_t s;
+    char b[ST_SK_JSON_NAME_MAX];
+
+    CHECK(strcmp(ST_SK_PATH_DEST_NAME, "navigation.courseRhumbline.nextPoint.name") == 0);
+    CHECK_EQ_INT(ST_SK_NAME_JOIN_MS, 2000);
+    CHECK_EQ_INT(ST_SK_JSON_NAME_MAX, 35);
+
+    /* a single record is the name */
+    memset(&s, 0, sizeof s);
+    CHECK_EQ_INT(a1(&s, 0, "WP12", "HOMEWP12", 0, b, sizeof b), 10);
+    CHECK(strcmp(b, "\"HOMEWP12\"") == 0);
+
+    /* two records within the window, same key: joined */
+    CHECK_EQ_INT(a1(&s, 1, "NCE1", "NORTH EN", 1000, b, sizeof b), 0);
+    CHECK_EQ_INT(b[0], 0);
+    CHECK_EQ_INT(a1(&s, 3, "NCE1", "TRANCE1", 1500, b, sizeof b), 17);
+    CHECK(strcmp(b, "\"NORTH ENTRANCE1\"") == 0);
+    /* the held record was used up: a second last record alone gives nothing */
+    CHECK_EQ_INT(a1(&s, 3, "NCE1", "TRANCE1", 1600, b, sizeof b), 0);
+
+    /* exactly 2000 ms apart still joins, 2001 does not */
+    a1(&s, 1, "NCE1", "NORTH EN", 10000, b, sizeof b);
+    CHECK_EQ_INT(a1(&s, 3, "NCE1", "TRANCE1", 12000, b, sizeof b), 17);
+    a1(&s, 1, "NCE1", "NORTH EN", 20000, b, sizeof b);
+    CHECK_EQ_INT(a1(&s, 3, "NCE1", "TRANCE1", 22001, b, sizeof b), 0);
+    CHECK_EQ_INT(b[0], 0);
+    /* a clock that went back does not join either */
+    a1(&s, 1, "NCE1", "NORTH EN", 30000, b, sizeof b);
+    CHECK_EQ_INT(a1(&s, 3, "NCE1", "TRANCE1", 29999, b, sizeof b), 0);
+
+    /* records of different waypoints are never combined */
+    a1(&s, 1, "NCE1", "NORTH EN", 40000, b, sizeof b);
+    CHECK_EQ_INT(a1(&s, 3, "NCE2", "TRANCE2", 40100, b, sizeof b), 0);
+    /* nor is a first record joined after a single record came in between */
+    a1(&s, 1, "NCE1", "NORTH EN", 50000, b, sizeof b);
+    CHECK_EQ_INT(a1(&s, 0, "WP12", "WP12", 50100, b, sizeof b), 6);
+    CHECK_EQ_INT(a1(&s, 3, "NCE1", "TRANCE1", 50200, b, sizeof b), 0);
+    /* a newer first record replaces the held one */
+    a1(&s, 1, "NCE1", "NORTH EN", 60000, b, sizeof b);
+    a1(&s, 1, "UTH1", "SOUTH EN", 60100, b, sizeof b);
+    CHECK_EQ_INT(a1(&s, 3, "NCE1", "TRANCE1", 60200, b, sizeof b), 0);
+    a1(&s, 1, "NCE1", "NORTH EN", 61000, b, sizeof b);
+    a1(&s, 1, "UTH1", "SOUTH EN", 61100, b, sizeof b);
+    CHECK_EQ_INT(a1(&s, 3, "UTH1", "TRANCE1", 61200, b, sizeof b), 17);
+    CHECK(strcmp(b, "\"SOUTH ENTRANCE1\"") == 0);
+
+    /* escaped; 16 characters that all need escaping just fit */
+    memset(&s, 0, sizeof s);
+    CHECK(st_sk_name_record(&s, ST_DEST_FIRST, "\"\"\"\"\"\"\"\"", "\\\\\\\\", 0, b, sizeof b) == 0);
+    CHECK_EQ_INT(st_sk_name_record(&s, ST_DEST_LAST, "\\\\\\\\\\\\\\\\", "\\\\\\\\", 1, b, sizeof b), 34);
+    CHECK(strcmp(b, "\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"") == 0);
+    /* and one byte less does not */
+    st_sk_name_record(&s, ST_DEST_FIRST, "\"\"\"\"\"\"\"\"", "K", 0, b, sizeof b);
+    memset(b, 'x', sizeof b);
+    CHECK_EQ_INT(st_sk_name_record(&s, ST_DEST_LAST, "\\\\\\\\\\\\\\\\", "K", 1, b, sizeof b - 1), 0);
+    CHECK_EQ_INT(b[0], 0);
+
+    /* text that is not printable ASCII, too long, or an unknown record: nothing, held record dropped */
+    st_sk_name_record(&s, ST_DEST_FIRST, "AB", "K", 0, b, sizeof b);
+    CHECK_EQ_INT(st_sk_name_record(&s, ST_DEST_LAST, "C\x01", "K", 1, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_name_record(&s, ST_DEST_SINGLE, "A\x7F", "K", 1, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_name_record(&s, ST_DEST_SINGLE, "123456789", "K", 1, b, sizeof b), 0);
+    st_sk_name_record(&s, ST_DEST_FIRST, "AB", "K", 0, b, sizeof b);
+    CHECK_EQ_INT(st_sk_name_record(&s, 2, "CD", "K", 1, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_name_record(&s, ST_DEST_LAST, "CD", "K", 2, b, sizeof b), 0);
+    st_sk_name_record(&s, ST_DEST_FIRST, "AB", "K", 0, b, sizeof b);
+    CHECK_EQ_INT(st_sk_name_record(&s, ST_DEST_LAST, "CD", NULL, 1, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_name_record(&s, ST_DEST_LAST, "CD", "K", 2, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_name_record(NULL, ST_DEST_SINGLE, "CD", "K", 2, b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_name_record(&s, ST_DEST_SINGLE, "CD", "K", 2, NULL, 0), 0);
+}
+
+static void notes_are(const st_sk_note_t *n, st_sk_note_t circle, st_sk_note_t perp, int line)
+{
+    if (n[ST_SK_ARR_CIRCLE] != circle || n[ST_SK_ARR_PERP] != perp) {
+        printf("%s:%d: notes %d %d, wanted %d %d\n", __FILE__, line, (int)n[0], (int)n[1], (int)circle, (int)perp);
+        g_failures++;
+    }
+}
+#define NOTES(c, p) notes_are(n, ST_SK_NOTE_##c, ST_SK_NOTE_##p, __LINE__)
+
+/* An A2 through the codec into the state. */
+static void a2(st_sk_arrival_t *a, unsigned x, const char *id, int64_t now_ms, st_sk_note_t *n)
+{
+    uint8_t b[7] = {0xA2, 0x04, 0x00};
+    st_decoded_t d;
+    b[1] = (uint8_t)((x << 4) | 0x04);
+    for (size_t i = 0; i < 4 && id[i]; i++) b[3 + i] = (uint8_t)id[i];
+    CHECK_EQ_INT(st_codec_decode(b, 7, &d), ST_DEC_OK);
+    CHECK_EQ_INT(d.n, 1);
+    st_sk_arrival_update(a, (d.flags & ST_DF_ARRIVAL_CIRCLE) != 0, (d.flags & ST_DF_PERPENDICULAR_PASSED) != 0,
+                         d.v[0].text, now_ms, n);
+}
+
+static void test_arrival_notes(void)
+{
+    st_sk_arrival_t a;
+    st_sk_note_t n[ST_SK_ARR_N];
+    char b[ST_SK_JSON_ARRIVAL_MAX];
+
+    CHECK(strcmp(ST_SK_PATH_ARRIVAL_CIRCLE, "notifications.navigation.course.arrivalCircleEntered") == 0);
+    CHECK(strcmp(ST_SK_PATH_PERPENDICULAR, "notifications.navigation.course.perpendicularPassed") == 0);
+    CHECK(strcmp(st_sk_arrival_path(ST_SK_ARR_CIRCLE), ST_SK_PATH_ARRIVAL_CIRCLE) == 0);
+    CHECK(strcmp(st_sk_arrival_path(ST_SK_ARR_PERP), ST_SK_PATH_PERPENDICULAR) == 0);
+    CHECK(st_sk_arrival_path(ST_SK_ARR_N) == NULL);
+    CHECK_EQ_INT(ST_SK_ARRIVAL_HOLD_MS, 10000);
+
+    /* the first A2 publishes both: clears for clear bits (left over from before a restart) */
+    memset(&a, 0, sizeof a);
+    CHECK(!st_sk_arrival_restate(&a, n));
+    NOTES(NONE, NONE);
+    a2(&a, 0, "WP12", 0, n);
+    NOTES(CLEAR, CLEAR);
+    /* repeats with nothing set publish nothing */
+    a2(&a, 0, "WP12", 1000, n);
+    NOTES(NONE, NONE);
+    /* circle entered: raised once, not again while it stays set */
+    a2(&a, 4, "WP12", 2000, n);
+    NOTES(RAISE, NONE);
+    a2(&a, 4, "WP12", 3000, n);
+    NOTES(NONE, NONE);
+    /* then the perpendicular too */
+    a2(&a, 6, "WP12", 4000, n);
+    NOTES(NONE, RAISE);
+    /* restate after a reconnect: both raised ones */
+    CHECK(st_sk_arrival_restate(&a, n));
+    NOTES(RAISE, RAISE);
+    /* the bits drop: cleared, once */
+    a2(&a, 2, "WP12", 5000, n);
+    NOTES(CLEAR, NONE);
+    a2(&a, 0, "WP12", 6000, n);
+    NOTES(NONE, CLEAR);
+    a2(&a, 0, "WP12", 7000, n);
+    NOTES(NONE, NONE);
+    CHECK(!st_sk_arrival_restate(&a, n));
+    /* still set but for another waypoint: raised again */
+    a2(&a, 4, "WP12", 8000, n);
+    NOTES(RAISE, NONE);
+    a2(&a, 4, "WP13", 9000, n);
+    NOTES(RAISE, NONE);
+    CHECK(strcmp(a.id, "WP13") == 0);
+    /* another waypoint with the bit clear: nothing to raise */
+    a2(&a, 0, "WP14", 9500, n);
+    NOTES(CLEAR, NONE);
+
+    /* A2 stops: after exactly the hold nothing yet, 1 ms later the raised ones are cleared */
+    memset(&a, 0, sizeof a);
+    a2(&a, 6, "WP12", 1000, n);
+    NOTES(RAISE, RAISE);
+    CHECK(!st_sk_arrival_expire(&a, 11000, n));
+    NOTES(NONE, NONE);
+    CHECK(st_sk_arrival_expire(&a, 11001, n));
+    NOTES(CLEAR, CLEAR);
+    CHECK(!st_sk_arrival_expire(&a, 20000, n)); /* once */
+    CHECK(!st_sk_arrival_restate(&a, n));
+    /* the next A2 counts as the first: both published */
+    a2(&a, 4, "WP12", 30000, n);
+    NOTES(RAISE, CLEAR);
+    /* nothing raised when the hold runs out: nothing to publish */
+    a2(&a, 0, "WP12", 40000, n);
+    NOTES(CLEAR, NONE);
+    CHECK(!st_sk_arrival_expire(&a, 60000, n));
+    a2(&a, 0, "WP12", 61000, n);
+    NOTES(CLEAR, CLEAR);
+    /* empty state: never expires */
+    memset(&a, 0, sizeof a);
+    CHECK(!st_sk_arrival_expire(&a, 1000000, n));
+
+    /* A2 turned off: the raised ones are cleared at once, nothing is left to restate or expire */
+    memset(&a, 0, sizeof a);
+    a2(&a, 6, "WP12", 1000, n);
+    NOTES(RAISE, RAISE);
+    CHECK(st_sk_arrival_stop(&a, n));
+    NOTES(CLEAR, CLEAR);
+    CHECK(!a.seen);
+    CHECK(!st_sk_arrival_restate(&a, n));
+    NOTES(NONE, NONE);
+    CHECK(!st_sk_arrival_expire(&a, 1000000, n));
+    CHECK(!st_sk_arrival_stop(&a, n)); /* once */
+    NOTES(NONE, NONE);
+    /* turned on again: the next A2 counts as the first */
+    a2(&a, 4, "WP12", 2000, n);
+    NOTES(RAISE, CLEAR);
+    /* only the raised one is cleared */
+    CHECK(st_sk_arrival_stop(&a, n));
+    NOTES(CLEAR, NONE);
+    /* nothing raised: nothing to publish */
+    a2(&a, 0, "WP12", 3000, n);
+    NOTES(CLEAR, CLEAR);
+    CHECK(!st_sk_arrival_stop(&a, n));
+    NOTES(NONE, NONE);
+    memset(&a, 0, sizeof a);
+    CHECK(!st_sk_arrival_stop(&a, n));
+    CHECK(!st_sk_arrival_stop(NULL, n));
+    NOTES(NONE, NONE);
+    CHECK(!st_sk_arrival_stop(&a, NULL));
+
+    /* a bad id changes nothing */
+    memset(&a, 0, sizeof a);
+    st_sk_arrival_update(&a, true, false, "W\x01", 0, n);
+    NOTES(NONE, NONE);
+    CHECK(!a.seen);
+    st_sk_arrival_update(&a, true, false, NULL, 0, n);
+    NOTES(NONE, NONE);
+    st_sk_arrival_update(NULL, true, false, "WP", 0, n);
+    NOTES(NONE, NONE);
+    st_sk_arrival_update(&a, true, false, "WP", 0, NULL);
+    CHECK(!st_sk_arrival_expire(NULL, 0, n));
+    CHECK(!st_sk_arrival_restate(NULL, n));
+
+    /* the values */
+    CHECK(st_sk_format_arrival(ST_SK_ARR_CIRCLE, ST_SK_NOTE_RAISE, "WP12", b, sizeof b) > 0);
+    CHECK(strcmp(b, "{\"state\":\"alert\",\"method\":[\"visual\",\"sound\"],\"message\":\"Arrival circle entered: WP12\"}") == 0);
+    CHECK(st_sk_format_arrival(ST_SK_ARR_PERP, ST_SK_NOTE_RAISE, "", b, sizeof b) > 0);
+    CHECK(strcmp(b, "{\"state\":\"alert\",\"method\":[\"visual\",\"sound\"],\"message\":\"Perpendicular passed\"}") == 0);
+    CHECK_EQ_INT(st_sk_format_arrival(ST_SK_ARR_PERP, ST_SK_NOTE_RAISE, "A\"\\B", b, sizeof b), strlen(b));
+    CHECK(strcmp(b, "{\"state\":\"alert\",\"method\":[\"visual\",\"sound\"],\"message\":\"Perpendicular passed: A\\\"\\\\B\"}") == 0);
+    CHECK(st_sk_format_arrival(ST_SK_ARR_CIRCLE, ST_SK_NOTE_CLEAR, "WP12", b, sizeof b) > 0);
+    CHECK(strcmp(b, "{\"state\":\"normal\",\"method\":[],\"message\":\"\"}") == 0);
+    /* the longest one fits */
+    CHECK(st_sk_format_arrival(ST_SK_ARR_CIRCLE, ST_SK_NOTE_RAISE, "\"\"\"\"\"\"\"\"", b, sizeof b) > 0);
+    /* nothing for NONE, an unknown notification, a bad or too long id, a small buffer */
+    memset(b, 'x', sizeof b);
+    CHECK_EQ_INT(st_sk_format_arrival(ST_SK_ARR_CIRCLE, ST_SK_NOTE_NONE, "WP12", b, sizeof b), 0);
+    CHECK_EQ_INT(b[0], 0);
+    CHECK_EQ_INT(st_sk_format_arrival(ST_SK_ARR_N, ST_SK_NOTE_RAISE, "WP12", b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_format_arrival(ST_SK_ARR_CIRCLE, ST_SK_NOTE_RAISE, "W\x7F", b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_format_arrival(ST_SK_ARR_CIRCLE, ST_SK_NOTE_RAISE, "123456789", b, sizeof b), 0);
+    CHECK_EQ_INT(st_sk_format_arrival(ST_SK_ARR_CIRCLE, ST_SK_NOTE_RAISE, NULL, b, sizeof b), 0);
+    {
+        const size_t len = st_sk_format_arrival(ST_SK_ARR_CIRCLE, ST_SK_NOTE_RAISE, "WP12", b, sizeof b);
+        CHECK(len > 0);
+        CHECK_EQ_INT(st_sk_format_arrival(ST_SK_ARR_CIRCLE, ST_SK_NOTE_RAISE, "WP12", b, len + 1), len);
+        memset(b, 'x', sizeof b);
+        CHECK_EQ_INT(st_sk_format_arrival(ST_SK_ARR_CIRCLE, ST_SK_NOTE_RAISE, "WP12", b, len), 0);
+        CHECK_EQ_INT(b[0], 0);
+        CHECK(b[len] == 'x'); /* nothing past the end */
+    }
+    CHECK_EQ_INT(st_sk_format_arrival(ST_SK_ARR_CIRCLE, ST_SK_NOTE_CLEAR, "", b, 10), 0);
+    CHECK_EQ_INT(st_sk_format_arrival(ST_SK_ARR_CIRCLE, ST_SK_NOTE_CLEAR, "", NULL, 0), 0);
+}
+
 static long line_number_after(const char *line, const char *label)
 {
     const char *eol = strchr(line, '\n');
@@ -2729,7 +2995,7 @@ static void test_descriptor_matches_codec(void)
     }
     uint8_t n = 0;
     const st_dgram_info_t *tab = st_codec_table(&n);
-    CHECK_EQ_INT(n, 27);
+    CHECK_EQ_INT(n, 29);
     for (uint8_t i = 0; i < n; i++) {
         char key[16], grp[48];
         snprintf(grp, sizeof grp, "\"group\": \"%02X %s\"", tab[i].cmd, tab[i].name);
@@ -2745,7 +3011,12 @@ static void test_descriptor_matches_codec(void)
             } else {
                 CHECK(line_has(m, "\"enum\": [\"off\", \"to_sk\", \"auto\"]"));
             }
-            CHECK(line_has(m, "\"default\": \"auto\""));
+            /* A2 is off by default: its notifications share the course provider's paths.
+             * The firmware's fallback for an unreadable setting is the same. */
+            CHECK(line_has(m, tab[i].cmd == 0xA2 ? "\"default\": \"off\"" : "\"default\": \"auto\""));
+            CHECK_EQ_INT(st_sk_default_mode(tab[i].cmd), tab[i].cmd == 0xA2 ? ST_MODE_OFF : ST_MODE_AUTO);
+            CHECK(line_has(m, st_sk_default_mode(tab[i].cmd) == ST_MODE_OFF ? "\"default\": \"off\""
+                                                                            : "\"default\": \"auto\""));
             CHECK(line_has(m, grp));
         }
         snprintf(key, sizeof key, "p_%02x", tab[i].cmd);
@@ -2792,12 +3063,12 @@ static void test_descriptor_matches_codec(void)
               line_has(k, "\"enum\": [\"off\", \"fallback\", \"replace\"]"));
     }
 
-    /* Key count: 4 general + 2 substitutes + 27 modes + 21 periods + 15 sources. */
+    /* Key count: 4 general + 2 substitutes + 29 modes + 21 periods + 15 sources. */
     int keys = 0;
     for (const char *p = s_json; (p = strstr(p, "{\"name\": \"")) != NULL; p++) {
         keys++;
     }
-    CHECK_EQ_INT(keys, 4 + 2 + 27 + 21 + 15);
+    CHECK_EQ_INT(keys, 4 + 2 + 29 + 21 + 15);
     free(s_json);
 }
 
@@ -2853,6 +3124,8 @@ int main(void)
     RUN(test_format_datetime);
     RUN(test_position_pairing);
     RUN(test_datetime_pairing);
+    RUN(test_dest_name);
+    RUN(test_arrival_notes);
     RUN(test_descriptor_matches_codec);
     return test_report();
 }

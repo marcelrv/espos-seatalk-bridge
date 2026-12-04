@@ -58,6 +58,11 @@ typedef enum {
     ST_Q_SATELLITES = 27,            /* count  navigation.gnss.satellites */
     ST_Q_HDOP_RAW = 28,              /* raw    horizontal dilution as sent (57: byte, A5 57: HH & 0x7C), scale unknown, no path */
     ST_Q_GNSS_QUALITY = 29,          /* code   GPS signal quality (A5 57: QQ & 0x0F) as a number, no path */
+    ST_Q_DEST_NAME_PART = 30,        /* text   destination name, one record of A1 (C1..C8), no path: the adapter
+                                      * joins the records into navigation.courseRhumbline.nextPoint.name */
+    ST_Q_DEST_NAME_RECORD = 31,      /* code   which record of the name this A1 is (ST_V_CODE, st_dest_record_t), no path */
+    ST_Q_DEST_NAME_KEY = 32,         /* text   last four characters of the name (A1 GG..JJ), no path: joins records */
+    ST_Q_ARRIVAL_WAYPOINT = 33,      /* text   waypoint of an arrival (A2 WW..ZZ), no path: in the notification message */
     ST_Q_COUNT
 } st_quantity_t;
 
@@ -76,6 +81,13 @@ typedef enum {
     ST_AP_ROUTE,
 } st_autopilot_state_t;
 
+/* Codes of ST_Q_DEST_NAME_RECORD (A1 X). Never renumber. */
+typedef enum {
+    ST_DEST_SINGLE = 0, /* the whole name */
+    ST_DEST_FIRST = 1,  /* first part, one more record follows */
+    ST_DEST_LAST = 3,   /* last part */
+} st_dest_record_t;
+
 /* What a value holds. NUMBER is 0, so a cleared value is the number 0. */
 typedef enum {
     ST_V_NUMBER = 0, /* value */
@@ -85,7 +97,7 @@ typedef enum {
     ST_V_TIME,       /* time (UTC) */
 } st_value_kind_t;
 
-#define ST_TEXT_MAX 8 /* longest text: the waypoint name in A1 */
+#define ST_TEXT_MAX 8 /* longest text: one record of the waypoint name in A1 */
 
 /* One decoded value; kind says which member is valid. The decoder has no
  * state: pairing parts from different datagrams (latitude with longitude,
@@ -119,10 +131,14 @@ enum {
     ST_DF_UNIT_MPH = 0x0040,         /* 26 E&2: number is mph, not knots */
     ST_DF_INVALID = 0x0080,          /* 26 D&4 == 0: current speed not valid; 85, 82: a check byte
                                       does not match its complement (then n = 0); 50, 51, 58, 54, 56:
-                                      a value out of range (then n = 0) */
+                                      a value out of range (then n = 0); A1, A2: a character that is not
+                                      printable ASCII, or an unknown record type (then n = 0, and no
+                                      A2 flags) */
     ST_DF_TURNING_RIGHT = 0x0100,    /* 9C, 84, 95 U&8 */
     ST_DF_OFF_COURSE = 0x0200,       /* 84 M&4 (decoded, not published) */
     ST_DF_WIND_SHIFT = 0x0400,       /* 84 M&8 (decoded, not published) */
+    ST_DF_PERPENDICULAR_PASSED = 0x0800, /* A2 X&2: the perpendicular of the waypoint was passed */
+    ST_DF_ARRIVAL_CIRCLE = 0x1000,   /* A2 X&4: the arrival circle was entered */
 };
 
 typedef enum {

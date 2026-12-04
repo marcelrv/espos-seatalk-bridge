@@ -38,6 +38,8 @@ Complete reference of SeaTalk 1 datagrams supported by `espos-seatalk-bridge`, t
 | **`95`** | `95 U6 VW XY 0Z 00 RR 00 0T` | Autopilot status while adjusting a setting (replaces `84`) | Same as `84` | → SK | – | – |
 | **`99`** | `99 00 XX` | Compass magnetic variation (signed °, + = West) | `navigation.magneticVariation` *(east positive)* | ↔ | 0 (opt-in) | – |
 | **`9C`** | `9C U1 VW RR` | Compass heading (magnetic) + rudder angle | `navigation.headingMagnetic`, `steering.rudderAngle` | ↔ | 0 (opt-in) | ✓ |
+| **`A1`** | `A1 XD 49 49 GG HH II JJ C1 C2 C3 C4 C5 C6 C7 C8` | Destination waypoint name, in one or two records (`X`), joined by the bridge | `navigation.courseRhumbline.nextPoint.name` | → SK | – | – |
+| **`A2`** | `A2 X4 00 WW XX YY ZZ` | Arrival: perpendicular passed (`X & 2`), arrival circle entered (`X & 4`), waypoint `WW..ZZ` | `notifications.navigation.course.perpendicularPassed`, `notifications.navigation.course.arrivalCircleEntered` | → SK (**off** by default) | – | – |
 | **`A5`** | `A5 57 QQ HH ...` | GPS fix info (form `A5 57`, 10 bytes: satellites) | `navigation.gnss.satellites` | → SK | – | – |
 
 ---
@@ -72,6 +74,16 @@ Base angle is `(U & 3) * 90 + (VW & 0x3F) * 2 + corr` degrees. Per Knauf rev. 3.
 - **Order:** On a waypoint change the `85` goes before the `82` (Knauf), and `82` is only sent while `85` could be sent (a fresh cross-track error), so a waypoint name never appears on the bus without a course. If the `85` cannot be sent (period `0`, mode, or a native sender holds it) but has fresh values, the `82` goes on its own.
 - **Safety:** An autopilot in track mode steers on the cross-track error of `85`; a wrong sign steers the boat **away** from the track. The sign follows Signal K (negative = left of the track) and Knauf, but is **not verified against a real autopilot**. With the autopilot in standby, check it on both sides of the track (an ST display or the autopilot shows the side) before relying on Track mode.
 
+### Destination name (`A1`) and arrival (`A2`)
+- Implemented from Knauf rev. 3.23 only (Signal K's parser does not decode them); **not verified against a bus capture**: how often they are sent, and whether the characters are always upper case, is not known.
+- Decode only, no send period (`p_` key).
+- **`A1`** (16 bytes): `X` (high nibble of byte 1) is the record: `0` the whole name, `1` the first part with one more record following, `3` the last part; any other value is invalid. Only the low nibble of byte 1 is the length (`D`, 13 more bytes). Bytes 2 and 3 (`49 49`) are ignored. `GG HH II JJ` are the last four characters of the name, the same in both records of one name; `C1`..`C8` are this record's part of the name.
+  - Both fields are printable ASCII (`0x20..0x7E`) followed only by `00` bytes for the unused places; the part has at least one character. Anything else (a control or 8-bit character, a character after a `00`, an empty part) is rejected as invalid. No characters are stripped.
+  - The decoder gives the part, the record and the last four characters; the Signal K adapter joins the records into one name (see [destination name](architecture.md#destination-name-a1-and-arrival-notifications-a2)).
+- **`A2`** (7 bytes): `X & 2` is *perpendicular passed*, `X & 4` *arrival circle entered*; the other bits and byte 2 are ignored. `WW XX YY ZZ` are the last four characters of the waypoint's name, with the same character rule as `A1` (they may be empty). An invalid character rejects the whole datagram, flags included. The adapter turns the flags into [notifications](architecture.md#destination-name-a1-and-arrival-notifications-a2).
+- **`m_a2` is `off` by default** (unlike every other type): its notifications use the paths of signalk-server's course provider, and a raised `arrivalCircleEntered` can make Freeboard-SK advance its route. Enable it only when no Signal K course provider manages the route.
+- **`9E`** (waypoint definition, `9E FC 49 49 03 XX AA BB YY OO PP GG HH II JJ`) is **not decoded**: Knauf gives the latitude and longitude minutes as `AA + (BB & 0x1F) * 256` (and the same for `OO`, `PP`) but calls them "min&sec" without a scale. A received `9E` stays an unknown datagram (raw callback only) until a bus capture shows what that number means.
+
 ### GPS position (`50`, `51`, `58`), time/date (`54`, `56`), and fix (`57`, `A5`)
 - Implemented from Knauf rev. 3.23 (not yet verified against a live bus capture).
 - **`50` / `51` / `54` / `56`** are opt-in for transmit (`p_XX = 0` by default) so firmware updates never inject unexpected GPS traffic onto a boat's bus.
@@ -84,5 +96,6 @@ Base angle is `(U & 3) * 90 + (VW & 0x3F) * 2 + corr` degrees. Per Knauf rev. 3.
 - Foreign `99` datagrams forwarded to Signal K also feed the bridge's [magnetic fallback](architecture.md#magnetic-fallback-mag_fallback).
 
 ### Planned / future
+- **`9E` (waypoint definition):** once a bus capture gives the scale of its position (see [above](#destination-name-a1-and-arrival-a2)).
 - **`86` (keystrokes):** Autopilot control (`Auto`, `Standby`, `-1`, `+1`, `-10`, `+10`) via Signal K PUT handlers at `HIGH` priority.
 - **NMEA 0183 / `$STALK`:** Standalone TCP/UART `$STALK` raw stream and NMEA 0183 sentence output.

@@ -72,7 +72,7 @@ Every supported datagram type has its own `mode`:
 | **`both`** | Always | Always | Both directions without the 10 s native-device hold (echo and `$source` loop prevention still protect against loops). |
 | **`off`** | Never | Never | Ignore this datagram type completely. |
 
-*Decode-only datagrams (such as autopilot status `84`/`95`) only offer `off`, `to_sk`, and `auto`.*
+*Decode-only datagrams (such as autopilot status `84`/`95`) only offer `off`, `to_sk`, and `auto`. All modes default to `auto` except `A2` (arrival, `m_a2`), which defaults to `off`: its notifications use the paths of Signal K's own course provider and can make a chart plotter such as Freeboard-SK advance the route, so turn it on only when no Signal K course provider manages the route (see [arrival notifications](architecture.md#destination-name-a1-and-arrival-notifications-a2)).*
 
 #### Other useful settings
 

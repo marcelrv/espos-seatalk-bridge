@@ -10,8 +10,15 @@
  *  - on_rx() runs on st_task (the bus task): it only calls the non-blocking
  *    espos_sk_publish_*(), and hands a variation from the bus (99) to the
  *    stream task under the s_mux spinlock (s_bus_var*). The position and
- *    date/time pairing state (s_pair, s_dt) is touched only there, so it
- *    needs no lock.
+ *    date/time state (s_pair, s_dt) is touched only there, so it needs no
+ *    lock. The destination name and arrival state (s_name, s_arrival) is
+ *    also touched by the "st_sk" task's housekeeping, so both hold the
+ *    s_note_mtx mutex while they change it and publish (only non-blocking
+ *    espos_sk_publish_*() calls, so it is held briefly; one mutex for both
+ *    keeps a raise and a clear of one path in order). s_a2_on is written by
+ *    the "st_sk" task under s_note_mtx too, when it applies the config.
+ *    s_restate is set by the event loop task when the stream reconnects and
+ *    taken under s_mux.
  *  - on_sk() runs on espOS's Signal K stream task: it copies nothing it does
  *    not need, takes only st_core_set_value()'s short mutex and a short
  *    spinlock for the source filter, and never calls an espos_sk_* that
@@ -24,10 +31,15 @@
  *    callback only wakes it, debounced, because an import fires one callback
  *    per key) and publishes the diagnostics every 10 s while the Signal K
  *    stream is connected (never into the offline buffer). It is the only task
- *    that reads the config store.
- *  - the per-path counters (s_in, s_out) are written by one task each (s_in:
- *    the stream task; s_out: st_task) and read by the HTTP server task through
- *    st_sk_get_in_stats() / st_sk_get_out_stats() without a lock: aligned
+ *    that reads the config store. Every second it also runs the notification
+ *    housekeeping (timeouts, restate after a reconnect) under s_note_mtx, so
+ *    a raised notification is cleared even when the bus goes silent.
+ *  - the per-path counters (s_in, s_out) and the published total are read by
+ *    the HTTP server task through st_sk_get_stats() / st_sk_get_in_stats() /
+ *    st_sk_get_out_stats() without a lock. s_in is written by the stream task
+ *    only. s_out and s_st.published are written by st_task and by the
+ *    "st_sk" task (the arrival notifications), so count_published()
+ *    increments them atomically. Aligned
  *    32-bit loads and stores are atomic on Xtensa and RISC-V, so a reader sees
  *    an old or a new count, never a torn one. Like s_st, no lock on the hot
  *    paths.
@@ -45,7 +57,11 @@
 #include "espos_config.h"
 #include "espos_net.h"
 #include "espos_sk.h"
+#ifdef ESPOS_SEATALK_HAVE_EVENT
+#include "espos_event.h"
+#endif
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "st_core.h"
 #include "st_sk_map.h"
@@ -54,6 +70,7 @@ static const char *TAG = "st_sk";
 
 #define CFG_NS "seatalk"
 #define DIAG_PERIOD_MS 10000
+#define HOUSEKEEP_MS 1000 /* notification timeouts, also while the bus is silent */
 #define HWM_LOG_MS 30000
 #define CFG_DEBOUNCE_MS 150
 #define TASK_STACK 4096
@@ -64,9 +81,11 @@ static const char *TAG = "st_sk";
 static char s_host[ESPOS_NET_HOSTNAME_MAX];
 static bool s_started;
 static TaskHandle_t s_task;
+static SemaphoreHandle_t s_note_mtx; /* notification state, see Threading */
 
-/* Written by one task each (published: st_task; the rest: the stream task);
- * read racily by st_sk_get_stats(), which is fine for 32-bit counters. */
+/* published: st_task and the st_sk task, atomic increments (count_published());
+ * the rest: the stream task only. Read racily by st_sk_get_stats(), which is
+ * fine for 32-bit counters. */
 static volatile st_sk_stats_t s_st;
 
 /* Per subscription (index as s_age) and per published path (st_sk_out_index());
@@ -115,9 +134,20 @@ static volatile st_sk_subst_t s_hdg_subst = ST_SK_SUBST_OFF;
 static int64_t s_stw_native_ms = ST_SK_NEVER; /* STW last set from its own path */
 static int64_t s_hdg_native_ms = ST_SK_NEVER; /* heading last set (direct or derived) */
 
-/* Position and date/time pairing. st_task only (on_rx), so no lock. */
+/* Position and date/time pairing: st_task only (on_rx), so no lock. Destination
+ * name and arrival: also the st_sk task, under s_note_mtx (see Threading). */
 static st_sk_pair_t s_pair;
 static st_sk_dt_t s_dt;
+static st_sk_name_t s_name;
+static st_sk_arrival_t s_arrival;
+/* A2 is not off (m_a2). Guarded by s_note_mtx. While false, no A2 updates the
+ * arrival state and nothing is restated. Off until the config says otherwise,
+ * like m_a2's default. */
+static bool s_a2_on;
+/* The stream reconnected: restate the raised arrival notifications (their
+ * raise is published live, so one made while offline was dropped). Guarded by
+ * s_mux. */
+static bool s_restate;
 
 /* Which course family feeds 85 and 82, and the waypoint identity and last
  * name of every family (also those not in use). Stream task only. */
@@ -144,13 +174,15 @@ static esp_err_t publish_value(const char *path, const st_value_t *v)
     return ESP_ERR_NOT_SUPPORTED;
 }
 
-/* One value published on path: the total and the path's own count. st_task only. */
+/* One value published on path: the total and the path's own count. Called by
+ * st_task and by the st_sk task (the arrival notifications), so atomic: a
+ * plain ++ of one task could lose the other's increment. */
 static void count_published(const char *path)
 {
-    s_st.published++;
+    (void)__atomic_fetch_add(&s_st.published, 1, __ATOMIC_RELAXED);
     const int i = st_sk_out_index(path);
     if (i >= 0) {
-        s_out[i]++;
+        (void)__atomic_fetch_add(&s_out[i], 1, __ATOMIC_RELAXED);
     }
 }
 
@@ -199,11 +231,117 @@ static void on_gnss(const st_decoded_t *dec)
     }
 }
 
+/* Arrival notifications. A raise is live data: published only while the
+ * stream is up, never replayed from the offline buffer, so an arrival that has
+ * ended cannot look current after a reconnect (a raise that still holds is
+ * restated then). A clear goes through the buffer, so it is never lost. */
+static void publish_arrival(const st_sk_note_t note[ST_SK_ARR_N])
+{
+    static const espos_sk_pub_opts_t live = {.flags = ESPOS_SK_PUB_LIVE};
+    for (int i = 0; i < ST_SK_ARR_N; i++) {
+        char json[ST_SK_JSON_ARRIVAL_MAX];
+        const char *path = st_sk_arrival_path((st_sk_arr_t)i);
+        if (!path || !st_sk_format_arrival((st_sk_arr_t)i, note[i], s_arrival.id, json, sizeof json)) {
+            continue;
+        }
+        const esp_err_t err = note[i] == ST_SK_NOTE_RAISE ? espos_sk_publish_json_opts(NULL, path, json, &live)
+                                                          : espos_sk_publish_json(path, json);
+        if (err == ESP_OK) {
+            count_published(path);
+        }
+    }
+}
+
+/* Destination name (A1, records joined) and arrival (A2). */
+static void on_waypoint(const st_decoded_t *dec, int64_t now_ms)
+{
+    const st_value_t *part = NULL, *record = NULL, *key = NULL, *arrival = NULL;
+    for (uint8_t i = 0; i < dec->n && i < ST_DEC_MAX_VALUES; i++) {
+        const st_value_t *v = &dec->v[i];
+        if (v->q == ST_Q_DEST_NAME_PART && v->kind == ST_V_TEXT) {
+            part = v;
+        } else if (v->q == ST_Q_DEST_NAME_RECORD && v->kind == ST_V_CODE) {
+            record = v;
+        } else if (v->q == ST_Q_DEST_NAME_KEY && v->kind == ST_V_TEXT) {
+            key = v;
+        } else if (v->q == ST_Q_ARRIVAL_WAYPOINT && v->kind == ST_V_TEXT) {
+            arrival = v;
+        }
+    }
+    if (part && record && key) {
+        char json[ST_SK_JSON_NAME_MAX];
+        if (st_sk_name_record(&s_name, record->code, part->text, key->text, now_ms, json, sizeof json) > 0) {
+            publish_json_counted(ST_SK_PATH_DEST_NAME, json);
+        }
+    }
+    if (arrival && s_a2_on) { /* one in flight while A2 was turned off: dropped */
+        st_sk_note_t note[ST_SK_ARR_N];
+        st_sk_arrival_update(&s_arrival, (dec->flags & ST_DF_ARRIVAL_CIRCLE) != 0,
+                             (dec->flags & ST_DF_PERPENDICULAR_PASSED) != 0, arrival->text, now_ms, note);
+        publish_arrival(note);
+    }
+}
+
+/* On every datagram, forwarded or not, and every HOUSEKEEP_MS from the st_sk
+ * task (so a silent bus still clears): clear the arrival notifications when A2
+ * stopped, restate them after a reconnect (only while A2 is on: turning it off
+ * clears them, see set_a2_on()). Call with s_note_mtx held. */
+static void notification_housekeeping(int64_t now_ms)
+{
+    st_sk_note_t note[ST_SK_ARR_N];
+    bool restate;
+    if (st_sk_arrival_expire(&s_arrival, now_ms, note)) {
+        publish_arrival(note);
+    }
+    portENTER_CRITICAL(&s_mux);
+    restate = s_restate;
+    s_restate = false;
+    portEXIT_CRITICAL(&s_mux);
+    if (restate && s_a2_on && st_sk_arrival_restate(&s_arrival, note)) {
+        publish_arrival(note);
+    }
+}
+
+/* m_a2 applied. Turned off: clear the raised arrival notifications now (through
+ * the offline buffer, so the clear is not lost) instead of leaving them raised
+ * until the hold runs out or restating them on a reconnect; a clear does not
+ * advance a route. Config task. */
+static void set_a2_on(bool on)
+{
+    st_sk_note_t note[ST_SK_ARR_N];
+    xSemaphoreTake(s_note_mtx, portMAX_DELAY);
+    s_a2_on = on;
+    if (!on && st_sk_arrival_stop(&s_arrival, note)) {
+        publish_arrival(note);
+    }
+    xSemaphoreGive(s_note_mtx);
+}
+
+#ifdef ESPOS_SEATALK_HAVE_EVENT
+static void on_stream_connected(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    (void)arg;
+    (void)base;
+    (void)id;
+    (void)data;
+    portENTER_CRITICAL(&s_mux);
+    s_restate = true;
+    portEXIT_CRITICAL(&s_mux);
+}
+#endif
+
 static void on_rx(st_link_event_t ev, const st_datagram_t *dg, st_dec_status_t ds, const st_decoded_t *dec,
                   bool forward, void *arg)
 {
     (void)arg;
-    if (ev != ST_LINK_DATAGRAM || !forward || ds != ST_DEC_OK || !dec) {
+    if (ev != ST_LINK_DATAGRAM) {
+        return;
+    }
+    const int64_t now_ms = esp_timer_get_time() / 1000;
+    xSemaphoreTake(s_note_mtx, portMAX_DELAY);
+    notification_housekeeping(now_ms);
+    xSemaphoreGive(s_note_mtx);
+    if (!forward || ds != ST_DEC_OK || !dec) {
         return;
     }
     for (uint8_t i = 0; i < dec->n && i < ST_DEC_MAX_VALUES; i++) {
@@ -221,6 +359,9 @@ static void on_rx(st_link_event_t ev, const st_datagram_t *dg, st_dec_status_t d
         }
     }
     on_gnss(dec);
+    xSemaphoreTake(s_note_mtx, portMAX_DELAY);
+    on_waypoint(dec, now_ms);
+    xSemaphoreGive(s_note_mtx);
     if (dec->flags & ST_DF_SENSOR_DEFECTIVE) {
         const char *path = st_sk_defective_path(dg->b[0]);
         if (path) {
@@ -647,7 +788,8 @@ static void apply_config(void)
         char key[16];
         char val[16] = "";
         size_t len = 0;
-        st_dgram_cfg_t c = {.mode = ST_MODE_AUTO, .period_ms = t->default_period_ms, .stale_ms = (uint32_t)stale_ms};
+        st_dgram_cfg_t c = {
+            .mode = st_sk_default_mode(t->cmd), .period_ms = t->default_period_ms, .stale_ms = (uint32_t)stale_ms};
         if (t->cmd == 0x99) {
             /* Signal K sends variation only when it changes, which can be
              * minutes apart: hold it as long as the magnetic fallback does. */
@@ -658,8 +800,8 @@ static void apply_config(void)
 
         snprintf(key, sizeof key, "m_%02x", t->cmd);
         if (espos_config_get_str(CFG_NS, key, val, sizeof val, &len) != ESP_OK || !st_mode_from_name(val, &c.mode)) {
-            ESP_LOGW(TAG, "%s: unreadable mode '%s', using auto", key, val);
-            c.mode = ST_MODE_AUTO;
+            c.mode = st_sk_default_mode(t->cmd);
+            ESP_LOGW(TAG, "%s: unreadable mode '%s', using %s", key, val, st_mode_name(c.mode));
         }
         if (t->can_encode) {
             int32_t p = (int32_t)t->default_period_ms;
@@ -669,10 +811,26 @@ static void apply_config(void)
         } else {
             c.period_ms = 0;
         }
+        /* A2 on: s_a2_on before st_core, so an A2 forwarded right after the
+         * mode changes is not dropped (one sent once would raise nothing).
+         * A2 off: after st_core, so no new A2 is forwarded once the state is
+         * cleared. s_a2_on is written only by this task, so reading it here
+         * needs no lock. */
+        const bool a2 = t->cmd == 0xA2;
+        const bool a2_was = s_a2_on;
+        const bool a2_on = c.mode != ST_MODE_OFF && c.mode != ST_MODE_TO_BUS;
+        if (a2 && a2_on) {
+            set_a2_on(true);
+        }
         const esp_err_t err = st_core_set_dgram_cfg(t->cmd, &c);
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "datagram %02X (%s): st_core refused mode %s period %u ms: %s", t->cmd, t->name,
                      st_mode_name(c.mode), (unsigned)c.period_ms, esp_err_to_name(err));
+            if (a2 && a2_on && !a2_was) {
+                set_a2_on(false); /* st_core kept the old mode, which is off */
+            }
+        } else if (a2 && !a2_on) {
+            set_a2_on(false);
         }
     }
 
@@ -870,6 +1028,8 @@ static void sk_task(void *arg)
     const TickType_t diag_every = pdMS_TO_TICKS(DIAG_PERIOD_MS);
     const TickType_t t0 = xTaskGetTickCount();
     TickType_t next_diag = t0 + diag_every;
+    const TickType_t house_every = pdMS_TO_TICKS(HOUSEKEEP_MS);
+    TickType_t next_house = t0 + house_every;
     const TickType_t hwm_at = t0 + pdMS_TO_TICKS(HWM_LOG_MS);
     bool hwm_done = false;
 
@@ -878,6 +1038,9 @@ static void sk_task(void *arg)
         int32_t wait = ticks_until(now, next_diag);
         if (!hwm_done && ticks_until(now, hwm_at) < wait) {
             wait = ticks_until(now, hwm_at);
+        }
+        if (ticks_until(now, next_house) < wait) {
+            wait = ticks_until(now, next_house);
         }
         if (wait < 0) {
             wait = 0;
@@ -889,6 +1052,15 @@ static void sk_task(void *arg)
             ESP_LOGI(TAG, "config applied");
         }
         now = xTaskGetTickCount();
+        if (ticks_until(now, next_house) <= 0) {
+            xSemaphoreTake(s_note_mtx, portMAX_DELAY);
+            notification_housekeeping(esp_timer_get_time() / 1000);
+            xSemaphoreGive(s_note_mtx);
+            next_house += house_every;
+            if (ticks_until(now, next_house) < 0) {
+                next_house = now + house_every;
+            }
+        }
         if (ticks_until(now, next_diag) <= 0) {
             /* Only while the stream is up: offline, every diag delta would sit
              * in espos_sk's offline ring (~600 B per period) until it fills,
@@ -927,9 +1099,15 @@ esp_err_t st_sk_start(void)
     snprintf(s_diag_base, sizeof s_diag_base, "espos.%s.seatalk.", s_host);
     ESP_LOGI(TAG, "own Signal K source: %s (and %s.*)", s_host, s_host);
 
+    if (!s_note_mtx) { /* before apply_config(): it takes it */
+        s_note_mtx = xSemaphoreCreateMutex();
+        if (!s_note_mtx) {
+            ESP_LOGE(TAG, "mutex create failed");
+            return ESP_ERR_NO_MEM;
+        }
+    }
     check_descriptor();
     apply_config();
-
     esp_err_t err = st_core_add_rx(on_rx, NULL);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "st_core_add_rx failed: %s", esp_err_to_name(err));
@@ -937,6 +1115,13 @@ esp_err_t st_sk_start(void)
     }
 
     declare_diag_meta();
+#ifdef ESPOS_SEATALK_HAVE_EVENT
+    err = espos_event_subscribe(ESPOS_EVENT_SK_STREAM_CONNECTED, on_stream_connected, NULL);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "stream event subscribe failed (%s): raised arrival notifications are not restated",
+                 esp_err_to_name(err));
+    }
+#endif
 
     size_t n = 0;
     const st_sk_sub_t *subs = st_sk_subs(&n);

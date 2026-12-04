@@ -479,7 +479,7 @@ static void test_table(void)
     st_decoded_t d;
     uint8_t b[8] = {0x87, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
 
-    CHECK_EQ_INT(n, 27);
+    CHECK_EQ_INT(n, 29);
     for (i = 0; i < n; i++) {
         uint8_t o[18];
         uint8_t len;
@@ -549,7 +549,14 @@ static void test_table(void)
     CHECK_EQ_INT(ST_Q_SATELLITES, 27);
     CHECK_EQ_INT(ST_Q_HDOP_RAW, 28);
     CHECK_EQ_INT(ST_Q_GNSS_QUALITY, 29);
-    CHECK_EQ_INT(ST_Q_COUNT, 30);
+    CHECK_EQ_INT(ST_Q_DEST_NAME_PART, 30);
+    CHECK_EQ_INT(ST_Q_DEST_NAME_RECORD, 31);
+    CHECK_EQ_INT(ST_Q_DEST_NAME_KEY, 32);
+    CHECK_EQ_INT(ST_Q_ARRIVAL_WAYPOINT, 33);
+    CHECK_EQ_INT(ST_Q_COUNT, 34);
+    CHECK_EQ_INT(ST_DEST_SINGLE, 0);
+    CHECK_EQ_INT(ST_DEST_FIRST, 1);
+    CHECK_EQ_INT(ST_DEST_LAST, 3);
     CHECK_EQ_INT(ST_AP_STANDBY, 0);
     CHECK_EQ_INT(ST_AP_AUTO, 1);
     CHECK_EQ_INT(ST_AP_WIND, 2);
@@ -575,6 +582,10 @@ static void test_table(void)
     CHECK(strcmp(st_quantity_name(ST_Q_SATELLITES), "satellites") == 0);
     CHECK(strcmp(st_quantity_name(ST_Q_HDOP_RAW), "hdop_raw") == 0);
     CHECK(strcmp(st_quantity_name(ST_Q_GNSS_QUALITY), "gnss_quality") == 0);
+    CHECK(strcmp(st_quantity_name(ST_Q_DEST_NAME_PART), "dest_name_part") == 0);
+    CHECK(strcmp(st_quantity_name(ST_Q_DEST_NAME_RECORD), "dest_name_record") == 0);
+    CHECK(strcmp(st_quantity_name(ST_Q_DEST_NAME_KEY), "dest_name_key") == 0);
+    CHECK(strcmp(st_quantity_name(ST_Q_ARRIVAL_WAYPOINT), "arrival_waypoint") == 0);
     CHECK(strcmp(st_quantity_name(ST_Q_COUNT), "?") == 0);
     CHECK(strcmp(st_quantity_name((st_quantity_t)99), "?") == 0);
 }
@@ -595,6 +606,16 @@ static uint8_t sample_dgram(uint8_t cmd, uint8_t *o)
     static const uint8_t raw[] = {0x58, 0x25, 0x34, 0x77, 0x24, 0x04, 0xCF, 0xD0};
     static const uint8_t fix[] = {0xA5, 0x57, 0x72, 0x97, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
     static const uint8_t ap[] = {0x00, 0x36, 0x10, 0x20, 0x02, 0x00, 0x03, 0x00, 0x00};
+    static const uint8_t dest[] = {0xA1, 0x0D, 0x49, 0x49, 'P', '1', '2', '3', 'W', 'A', 'Y', 'P', 'T', '1', '2', '3'};
+    static const uint8_t arr[] = {0xA2, 0x64, 0x00, 'P', '1', '2', '3'};
+    if (cmd == 0xA1) {
+        memcpy(o, dest, sizeof dest);
+        return sizeof dest;
+    }
+    if (cmd == 0xA2) {
+        memcpy(o, arr, sizeof arr);
+        return sizeof arr;
+    }
     if (cmd == 0x30) {
         memcpy(o, lamp, sizeof lamp);
         return sizeof lamp;
@@ -667,8 +688,12 @@ static void test_result_shape(void)
         CHECK_EQ_INT(d.flags & 0xFFFF0000u, 0);
         for (k = 0; k < d.n; k++) {
             bool listed = false;
-            CHECK_EQ_INT(d.v[k].kind, d.v[k].q == ST_Q_AUTOPILOT_STATE ? ST_V_CODE
-                                      : d.v[k].q == ST_Q_WAYPOINT_NAME ? ST_V_TEXT
+            CHECK_EQ_INT(d.v[k].kind, d.v[k].q == ST_Q_AUTOPILOT_STATE   ? ST_V_CODE
+                                      : d.v[k].q == ST_Q_DEST_NAME_RECORD ? ST_V_CODE
+                                      : d.v[k].q == ST_Q_WAYPOINT_NAME   ? ST_V_TEXT
+                                      : d.v[k].q == ST_Q_DEST_NAME_PART  ? ST_V_TEXT
+                                      : d.v[k].q == ST_Q_DEST_NAME_KEY   ? ST_V_TEXT
+                                      : d.v[k].q == ST_Q_ARRIVAL_WAYPOINT ? ST_V_TEXT
                                       : d.v[k].q == ST_Q_TIME          ? ST_V_TIME
                                       : d.v[k].q == ST_Q_DATE          ? ST_V_DATE : ST_V_NUMBER);
             for (m = 0; m < ST_DGRAM_MAX_Q; m++) listed = listed || t[i].q[m] == d.v[k].q;
@@ -682,6 +707,11 @@ static void test_result_shape(void)
         if (t[i].cmd == 0x82) CHECK_EQ_INT(d.n, 1);
         if (t[i].cmd == 0x58 || t[i].cmd == 0x57) CHECK_EQ_INT(d.n, 2);
         if (t[i].cmd == 0xA5) CHECK_EQ_INT(d.n, 3);
+        if (t[i].cmd == 0xA1) {
+            CHECK_EQ_INT(d.n, 3);
+            for (k = 0; k < 3; k++) CHECK_EQ_INT(d.v[k].q, t[i].q[k]);
+        }
+        if (t[i].cmd == 0xA2) CHECK_EQ_INT(d.n, 1);
         if (t[i].cmd == 0x50 || t[i].cmd == 0x51 || t[i].cmd == 0x54 || t[i].cmd == 0x56) CHECK_EQ_INT(d.n, 1);
         for (; k < ST_DEC_MAX_VALUES; k++) {
             CHECK_EQ_INT(d.v[k].q, ST_Q_NONE);
@@ -1523,6 +1553,187 @@ static void expect_invalid(const uint8_t *b, size_t len, int line)
 
 #define EXPECT_NUM(b, q, want) expect_num((b), sizeof(b), (q), (want), __LINE__)
 #define EXPECT_INVALID(b) expect_invalid((b), sizeof(b), __LINE__)
+
+/* ---- 7f. destination (A1) and arrival (A2) --------------------------- */
+
+/* A1 XD 49 49 GG HH II JJ C1..C8 with key and part given as text (shorter
+ * ones padded with 0). */
+static void mkA1(unsigned x, const char *key, const char *part, uint8_t *b)
+{
+    size_t i;
+    memset(b, 0, 16);
+    b[0] = 0xA1;
+    b[1] = (uint8_t)((x << 4) | 0x0D);
+    b[2] = 0x49;
+    b[3] = 0x49;
+    for (i = 0; i < 4 && key[i]; i++) b[4 + i] = (uint8_t)key[i];
+    for (i = 0; i < 8 && part[i]; i++) b[8 + i] = (uint8_t)part[i];
+}
+
+static void check_a1(const uint8_t *b, const char *part, int record, const char *key, int line)
+{
+    st_decoded_t d;
+    memset(&d, 0xFF, sizeof d);
+    if (dec(b, 16, &d) != ST_DEC_OK || d.n != 3 || d.flags != 0 || d.v[0].q != ST_Q_DEST_NAME_PART ||
+        d.v[0].kind != ST_V_TEXT || strcmp(d.v[0].text, part) != 0 || d.v[1].q != ST_Q_DEST_NAME_RECORD ||
+        d.v[1].kind != ST_V_CODE || d.v[1].code != record || d.v[2].q != ST_Q_DEST_NAME_KEY ||
+        d.v[2].kind != ST_V_TEXT || strcmp(d.v[2].text, key) != 0) {
+        printf("%s:%d: A1 check failed, wanted \"%s\" record %d key \"%s\"\n", __FILE__, line, part, record, key);
+        g_failures++;
+    }
+}
+
+static void test_destination(void)
+{
+    const st_dgram_info_t *info = st_codec_info(0xA1);
+    st_decoded_t d;
+    uint8_t b[17];
+
+    CHECK(info != NULL);
+    if (info) {
+        CHECK_EQ_INT(info->len, 16);
+        CHECK(info->can_decode && !info->can_encode);
+        CHECK_EQ_INT(info->default_period_ms, 0);
+        CHECK_EQ_INT(info->q[0], ST_Q_DEST_NAME_PART);
+        CHECK_EQ_INT(info->q[1], ST_Q_DEST_NAME_RECORD);
+        CHECK_EQ_INT(info->q[2], ST_Q_DEST_NAME_KEY);
+        CHECK_EQ_INT(info->q[3], ST_Q_NONE);
+        CHECK(strcmp(info->name, "destination") == 0);
+    }
+
+    /* Bytes as on the bus (attribute 0D: 13 more bytes, 16 in all). */
+    {
+        static const uint8_t single[] = {0xA1, 0x0D, 0x49, 0x49, 0x57, 0x50, 0x31, 0x32,
+                                         0x48, 0x4F, 0x4D, 0x45, 0x57, 0x50, 0x31, 0x32}; /* "HOMEWP12", key "WP12" */
+        static const uint8_t short_[] = {0xA1, 0x0D, 0x49, 0x49, 0x30, 0x30, 0x30, 0x37,
+                                         0x30, 0x30, 0x30, 0x37, 0x00, 0x00, 0x00, 0x00}; /* "0007" */
+        static const uint8_t first[] = {0xA1, 0x1D, 0x49, 0x49, 0x4E, 0x43, 0x45, 0x31,
+                                        0x4E, 0x4F, 0x52, 0x54, 0x48, 0x20, 0x45, 0x4E}; /* "NORTH EN", key "NCE1" */
+        static const uint8_t last[] = {0xA1, 0x3D, 0x49, 0x49, 0x4E, 0x43, 0x45, 0x31,
+                                       0x54, 0x52, 0x41, 0x4E, 0x43, 0x45, 0x31, 0x00}; /* "TRANCE1" */
+        check_a1(single, "HOMEWP12", ST_DEST_SINGLE, "WP12", __LINE__);
+        check_a1(short_, "0007", ST_DEST_SINGLE, "0007", __LINE__); /* no zeros stripped */
+        check_a1(first, "NORTH EN", ST_DEST_FIRST, "NCE1", __LINE__);
+        check_a1(last, "TRANCE1", ST_DEST_LAST, "NCE1", __LINE__);
+        /* wrong lengths */
+        CHECK_EQ_INT(dec(single, 15, &d), ST_DEC_BAD_LENGTH);
+        memcpy(b, single, 16);
+        b[16] = 0;
+        CHECK_EQ_INT(dec(b, 17, &d), ST_DEC_BAD_LENGTH);
+        CHECK_EQ_INT(dec(b, 8, &d), ST_DEC_BAD_LENGTH);
+        CHECK_EQ_INT(dec(b, 1, &d), ST_DEC_BAD_LENGTH);
+    }
+    /* bytes 2 and 3 and the attribute's low nibble are not checked; the
+     * characters and quotes or backslashes pass as they are */
+    mkA1(0, "AB\"\\", "x\"y\\ ~", b);
+    b[2] = 0x00;
+    b[3] = 0xFF;
+    check_a1(b, "x\"y\\ ~", ST_DEST_SINGLE, "AB\"\\", __LINE__);
+    /* a short key, or none */
+    mkA1(0, "A", "A", b);
+    check_a1(b, "A", ST_DEST_SINGLE, "A", __LINE__);
+    mkA1(3, "", "Z", b);
+    check_a1(b, "Z", ST_DEST_LAST, "", __LINE__);
+
+    /* invalid: an empty part, a control or 8-bit character, a character after
+     * a 0, record types other than 0, 1, 3 */
+    mkA1(0, "WP12", "", b);
+    expect_invalid(b, 16, __LINE__);
+    mkA1(0, "WP12", "WP12", b);
+    b[9] = 0x0A;
+    expect_invalid(b, 16, __LINE__);
+    mkA1(0, "WP12", "WP12", b);
+    b[15] = 0x7F;
+    expect_invalid(b, 16, __LINE__);
+    mkA1(0, "WP12", "WP12", b);
+    b[10] = 0xC4;
+    expect_invalid(b, 16, __LINE__);
+    mkA1(0, "WP12", "WP12", b);
+    b[13] = 'X'; /* "WP12", 0, 'X' */
+    expect_invalid(b, 16, __LINE__);
+    mkA1(0, "WP12", "WP12", b);
+    b[5] = 0x01; /* in the key */
+    expect_invalid(b, 16, __LINE__);
+    mkA1(0, "W", "WP12", b);
+    b[6] = 'X'; /* key "W", 0, 'X' */
+    expect_invalid(b, 16, __LINE__);
+    for (unsigned x = 0; x < 16; x++) {
+        mkA1(x, "WP12", "WP12", b);
+        if (x == 0 || x == 1 || x == 3) {
+            check_a1(b, "WP12", (int)x, "WP12", __LINE__);
+        } else {
+            expect_invalid(b, 16, __LINE__);
+        }
+    }
+    CHECK_EQ_INT(st_codec_encode(0xA1, all_get, NULL, b), 0);
+}
+
+static void check_a2(const uint8_t *b, uint32_t flags, const char *id, int line)
+{
+    st_decoded_t d;
+    memset(&d, 0xFF, sizeof d);
+    if (dec(b, 7, &d) != ST_DEC_OK || d.n != 1 || d.flags != flags || d.v[0].q != ST_Q_ARRIVAL_WAYPOINT ||
+        d.v[0].kind != ST_V_TEXT || strcmp(d.v[0].text, id) != 0) {
+        printf("%s:%d: A2 check failed, wanted flags 0x%X id \"%s\"\n", __FILE__, line, (unsigned)flags, id);
+        g_failures++;
+    }
+}
+
+static void test_arrival(void)
+{
+    const st_dgram_info_t *info = st_codec_info(0xA2);
+    st_decoded_t d;
+    uint8_t b[8] = {0xA2, 0x04, 0x00, 'W', 'P', '1', '2', 0};
+
+    CHECK(info != NULL);
+    if (info) {
+        CHECK_EQ_INT(info->len, 7);
+        CHECK(info->can_decode && !info->can_encode);
+        CHECK_EQ_INT(info->default_period_ms, 0);
+        CHECK_EQ_INT(info->q[0], ST_Q_ARRIVAL_WAYPOINT);
+        CHECK_EQ_INT(info->q[1], ST_Q_NONE);
+        CHECK(strcmp(info->name, "arrival") == 0);
+    }
+    CHECK_EQ_INT(ST_DF_PERPENDICULAR_PASSED, 0x0800);
+    CHECK_EQ_INT(ST_DF_ARRIVAL_CIRCLE, 0x1000);
+
+    /* X: bit 2 perpendicular passed, bit 4 arrival circle entered; the others ignored */
+    for (unsigned x = 0; x < 16; x++) {
+        uint32_t f = 0;
+        b[1] = (uint8_t)((x << 4) | 0x04);
+        if (x & 2) f |= ST_DF_PERPENDICULAR_PASSED;
+        if (x & 4) f |= ST_DF_ARRIVAL_CIRCLE;
+        check_a2(b, f, "WP12", __LINE__);
+    }
+    {
+        static const uint8_t circle[] = {0xA2, 0x44, 0x00, 0x30, 0x39, 0x39, 0x39}; /* "0999" */
+        static const uint8_t both[] = {0xA2, 0x64, 0x00, 0x57, 0x50, 0x00, 0x00};   /* "WP" */
+        static const uint8_t none[] = {0xA2, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00};   /* no id */
+        check_a2(circle, ST_DF_ARRIVAL_CIRCLE, "0999", __LINE__);
+        check_a2(both, ST_DF_ARRIVAL_CIRCLE | ST_DF_PERPENDICULAR_PASSED, "WP", __LINE__);
+        check_a2(none, 0, "", __LINE__);
+        /* byte 2 is ignored */
+        memcpy(b, circle, 7);
+        b[2] = 0x5A;
+        check_a2(b, ST_DF_ARRIVAL_CIRCLE, "0999", __LINE__);
+        /* wrong lengths */
+        CHECK_EQ_INT(dec(circle, 6, &d), ST_DEC_BAD_LENGTH);
+        memcpy(b, circle, 7);
+        b[7] = 0;
+        CHECK_EQ_INT(dec(b, 8, &d), ST_DEC_BAD_LENGTH);
+        CHECK_EQ_INT(dec(b, 3, &d), ST_DEC_BAD_LENGTH);
+    }
+    /* invalid characters: no id and no flags either */
+    {
+        static const uint8_t ctl[] = {0xA2, 0x64, 0x00, 'W', 0x07, '1', '2'};
+        static const uint8_t hi[] = {0xA2, 0x64, 0x00, 'W', 'P', '1', 0x80};
+        static const uint8_t gap[] = {0xA2, 0x64, 0x00, 'W', 0x00, '1', '2'};
+        EXPECT_INVALID(ctl);
+        EXPECT_INVALID(hi);
+        EXPECT_INVALID(gap);
+    }
+    CHECK_EQ_INT(st_codec_encode(0xA2, all_get, NULL, b), 0);
+}
 
 static void test_gps_coordinates(void)
 {
@@ -2764,6 +2975,8 @@ int main(void)
     RUN(test_variation);
     RUN(test_waypoint_nav);
     RUN(test_waypoint_name);
+    RUN(test_destination);
+    RUN(test_arrival);
     RUN(test_gps_coordinates);
     RUN(test_gps_time_date);
     RUN(test_gps_fix);
