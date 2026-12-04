@@ -20,12 +20,12 @@ import {
 } from "../../espos/ui/src/api";
 import { Badge, Msg, useAsync } from "../../espos/ui/src/app";
 import { hrefFor, navigate } from "../../espos/ui/src/router";
+import { POLL_MS, useBusStatus, type BusStatus } from "./bus";
 
 /** The namespace with the per-type settings (components/espos_seatalk/config/seatalk.json). */
 const NS = "seatalk";
 /** Every namespace of this firmware starts with it: seatalk, seatalk_hw, seatalk_console. */
 const NS_PREFIX = "seatalk";
-const POLL_MS = 3000;
 /** A config group that is one datagram type: "52 sog", "9C heading_rudder". */
 const TYPE_GROUP = /^([0-9A-Fa-f]{2})\s+(\S.*)$/;
 
@@ -46,11 +46,6 @@ interface DgramLive {
   stale_skips?: number; native_pauses?: number;
 }
 interface DgramDoc { running: boolean; native_hold_ms?: number; types: DgramLive[] }
-/** GET /api/v1/seatalk, the fields read here. */
-interface BusStatus {
-  running: boolean; sk_running: boolean; bus_held_low: boolean; no_echo_pause: boolean; paused: boolean;
-  rx_datagrams: number; rx_errors: number; tx_ok: number; tx_collisions: number; tx_dropped: number;
-}
 
 /** GET /api/v1/seatalk/sk (main/st_api.c): per subscribed path, every update
  *  received counts once as used or as one of the ignore reasons. */
@@ -77,6 +72,7 @@ export function SeatalkPage() {
   const [cfg, setCfg] = useState<ConfigDoc | null>(null);
   const [cfgErr, setCfgErr] = useState("");
   const remote = useStore(configChangeStore);
+  const busState = useBusStatus();
   const live = useLive();
 
   // Reload the values when anyone saves a setting (the Config page in
@@ -100,32 +96,28 @@ export function SeatalkPage() {
       <h1>SeaTalk</h1>
       {schema.error && <Msg text={`Config schema: ${schema.error}`} />}
       <Msg text={cfgErr ? `Settings: ${cfgErr}` : ""} />
-      <BusSummary bus={live.bus} error={live.busError} />
+      <BusSummary bus={busState.bus} error={busState.error} />
       {schema.data && !nsSchema && (
         <Msg kind="warn" text={`This firmware's settings have no "${NS}" namespace, so there is no datagram table to show.`} />
       )}
       {!schema.data && !schema.error && <p class="muted">Loading…</p>}
-      {schema.data && cfg && (
-        <>
-          <General schema={schema.data} cfg={cfg} unmappedSrc={model.unmappedSrc} />
-          {nsSchema && (
-            <TypeTable rows={model.rows} cols={model.cols} cfg={cfg} nsSchema={nsSchema}
-              liveError={live.dgramError} haveLive={!!live.dgrams} />
-          )}
-        </>
+      {schema.data && cfg && nsSchema && (
+        <TypeTable rows={model.rows} cols={model.cols} cfg={cfg} nsSchema={nsSchema}
+          liveError={live.dgramError} haveLive={!!live.dgrams} />
       )}
       <SkCounts sk={live.sk} error={live.skError} />
+      {schema.data && cfg && (
+        <General schema={schema.data} cfg={cfg} unmappedSrc={model.unmappedSrc} />
+      )}
     </>
   );
 }
 
-/* ---- live state: the three endpoints every POLL_MS while the page is visible */
+/* ---- live state: page-only endpoints every POLL_MS while the page is visible */
 
 function useLive() {
   const [dgrams, setDgrams] = useState<DgramDoc>();
-  const [bus, setBus] = useState<BusStatus>();
   const [dgramError, setDgramError] = useState("");
-  const [busError, setBusError] = useState("");
   const [sk, setSk] = useState<SkDoc>();
   const [skError, setSkError] = useState("");
   useEffect(() => {
@@ -148,13 +140,6 @@ function useLive() {
         },
         (e: unknown) => { if (alive) setDgramError(failText(e, "/seatalk/datagrams")); },
       ));
-      track("/seatalk", () => get<BusStatus>("/seatalk").then(
-        (v) => {
-          if (!alive) return;
-          if (v) { setBus(v); setBusError(""); } else setBusError("unexpected answer");
-        },
-        (e: unknown) => { if (alive) setBusError(failText(e, "/seatalk")); },
-      ));
       track("/seatalk/sk", () => get<SkDoc>("/seatalk/sk").then(
         (v) => {
           if (!alive) return;
@@ -169,7 +154,7 @@ function useLive() {
     document.addEventListener("visibilitychange", onVis);
     return () => { alive = false; clearInterval(t); document.removeEventListener("visibilitychange", onVis); };
   }, []);
-  return { dgrams, bus, dgramError, busError, sk, skError };
+  return { dgrams, dgramError, sk, skError };
 }
 
 function failText(e: unknown, path: string): string {
@@ -523,41 +508,45 @@ function SkCounts({ sk, error }: { sk: SkDoc | undefined; error: string }) {
               than the source filter takes, <b>stale</b> had an old or frozen timestamp, <b>bad</b> was not a
               valid value for its path (a number, or a position object or date string for those paths) or null.
             </p>
-            <table>
-              <thead>
-                <tr><th>Path</th><th>Received</th><th>Used</th><th>Own</th><th>Filtered</th><th>Stale</th><th>Bad</th></tr>
-              </thead>
-              <tbody>
-                {sk.in.map((r) => (
-                  <tr key={r.path}>
-                    <td class="mono">{r.path}</td>
-                    <td><Num n={r.received} /></td>
-                    <td><Num n={r.used} /></td>
-                    <td><Num n={r.own} /></td>
-                    <td><Num n={r.filtered} /></td>
-                    <td><Num n={r.stale} /></td>
-                    <td><Num n={r.bad} /></td>
-                  </tr>
-                ))}
-                {!sk.in.length && <tr><td colSpan={7} class="muted">No subscriptions.</td></tr>}
-              </tbody>
-            </table>
+            <div class="st-scroll">
+              <table>
+                <thead>
+                  <tr><th>Path</th><th>Received</th><th>Used</th><th>Own</th><th>Filtered</th><th>Stale</th><th>Bad</th></tr>
+                </thead>
+                <tbody>
+                  {sk.in.map((r) => (
+                    <tr key={r.path}>
+                      <td class="mono">{r.path}</td>
+                      <td><Num n={r.received} /></td>
+                      <td><Num n={r.used} /></td>
+                      <td><Num n={r.own} /></td>
+                      <td><Num n={r.filtered} /></td>
+                      <td><Num n={r.stale} /></td>
+                      <td><Num n={r.bad} /></td>
+                    </tr>
+                  ))}
+                  {!sk.in.length && <tr><td colSpan={7} class="muted">No subscriptions.</td></tr>}
+                </tbody>
+              </table>
+            </div>
           </div>
           <div>
             <h3>From the bus, to Signal K</h3>
             <p class="muted small">Values published per path since start.</p>
-            <table>
-              <thead><tr><th>Path</th><th>Published</th></tr></thead>
-              <tbody>
-                {sk.out.map((r) => (
-                  <tr key={r.path}>
-                    <td class="mono">{r.path}</td>
-                    <td><Num n={r.published} /></td>
-                  </tr>
-                ))}
-                {!sk.out.length && <tr><td colSpan={2} class="muted">No paths.</td></tr>}
-              </tbody>
-            </table>
+            <div class="st-scroll">
+              <table>
+                <thead><tr><th>Path</th><th>Published</th></tr></thead>
+                <tbody>
+                  {sk.out.map((r) => (
+                    <tr key={r.path}>
+                      <td class="mono">{r.path}</td>
+                      <td><Num n={r.published} /></td>
+                    </tr>
+                  ))}
+                  {!sk.out.length && <tr><td colSpan={2} class="muted">No paths.</td></tr>}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
