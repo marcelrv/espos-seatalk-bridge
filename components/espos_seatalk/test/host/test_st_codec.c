@@ -1903,6 +1903,15 @@ static void test_course_computer(void)
     CHECK_EQ_INT(dec(b, 3, &d), ST_DEC_BAD_LENGTH);
     CHECK_EQ_INT(dec(b, 9, &d), ST_DEC_BAD_LENGTH);
     CHECK_EQ_INT(dec(b, 12, &d), ST_DEC_BAD_LENGTH);
+    /* real frames (spirit_ap bus log, track mode waiting for confirmation) */
+    {
+        static const uint8_t port[] = {0x83, 0x07, 0x06, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00};
+        static const uint8_t stbd[] = {0x83, 0x07, 0x02, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00};
+        CHECK_EQ_INT(dec(port, 10, &d), ST_DEC_OK);
+        CHECK_EQ_INT(d.v[0].code, 0x06);
+        CHECK_EQ_INT(dec(stbd, 10, &d), ST_DEC_OK);
+        CHECK_EQ_INT(d.v[0].code, 0x02);
+    }
     /* st_link cuts at the attribute: 07 is 10 bytes, 08 is 11 */
     CHECK_EQ_INT(st_datagram_len(0x07), 10);
     CHECK_EQ_INT(st_datagram_len(0x08), 11);
@@ -1931,11 +1940,11 @@ static void test_waypoint_def(void)
     /* 52 deg 3050 N, 4 deg 5320 E (52 30.50', 4 53.20' if the field is 1/100 minute), "WP12" */
     static const uint8_t base[15] = {0x9E, 0xFC, 0x49, 0x49, 0x03, 0x34, 0xEA, 0x0B,
                                      0x04, 0xC8, 0x94, 'W',  'P',  '1',  '2'};
-    uint8_t b[16];
+    uint8_t b[17];
 
     CHECK(info != NULL);
     if (info) {
-        CHECK_EQ_INT(info->len, 15);
+        CHECK_EQ_INT(info->len, 0); /* 15 (Knauf) or 16 (real devices) */
         CHECK_EQ_INT(st_datagram_len(0xFC), 15); /* the attribute's low nibble */
         CHECK(info->can_decode && !info->can_encode);
         CHECK_EQ_INT(info->default_period_ms, 0);
@@ -2016,11 +2025,39 @@ static void test_waypoint_def(void)
         b[12] = 0x00; /* a 0 followed by a character */
         expect_invalid(b, 15, __LINE__);
     }
+    /* Real 16-byte captures: 9E FD 00 00 00 ... and a 16th byte that is
+     * ignored. spirit_ap's bus log (Raymarine plotter, waypoint "0001"): the
+     * same log's 50/51 put the boat at 59 06.38' N 18 16.53' E and its 85 says
+     * 0.38 nm at 315 T, which fits 59 06.64' N 18 16.01' E (the field in
+     * 1/100 minute). The OpenCPN wiki's capture from a SeaTalk-to-SeaTalkNG
+     * converter: 41 30.22' N 2 24.87' E. */
+    {
+        static const uint8_t spirit[16] = {0x9E, 0xFD, 0x00, 0x00, 0x00, 0x3B, 0x98, 0x02,
+                                           0x12, 0x41, 0x86, 0x30, 0x30, 0x30, 0x31, 0x11};
+        static const uint8_t ocpn[16] = {0x9E, 0xFD, 0x00, 0x00, 0x00, 0x29, 0xCE, 0x0B,
+                                         0x02, 0xB7, 0x89, 0x30, 0x30, 0x30, 0x31, 0x88};
+        memset(&d, 0xFF, sizeof d);
+        CHECK_EQ_INT(dec(spirit, 16, &d), ST_DEC_OK);
+        CHECK_EQ_INT(d.n, 3);
+        CHECK(strcmp(d.v[0].text, "0001") == 0);
+        CHECK_EQ_INT(d.v[1].code, 590664);
+        CHECK_EQ_INT(d.v[2].code, 181601);
+        memcpy(b, spirit, 16);
+        b[15] = 0x00; /* the 16th byte does not matter */
+        CHECK_EQ_INT(dec(b, 16, &d), ST_DEC_OK);
+        CHECK_EQ_INT(d.v[1].code, 590664);
+        CHECK_EQ_INT(dec(ocpn, 16, &d), ST_DEC_OK);
+        CHECK_EQ_INT(d.n, 3);
+        CHECK(strcmp(d.v[0].text, "0001") == 0);
+        CHECK_EQ_INT(d.v[1].code, 413022);
+        CHECK_EQ_INT(d.v[2].code, 22487);
+    }
     /* wrong lengths */
     memcpy(b, base, 15);
     b[15] = 0;
+    b[16] = 0;
     CHECK_EQ_INT(dec(b, 14, &d), ST_DEC_BAD_LENGTH);
-    CHECK_EQ_INT(dec(b, 16, &d), ST_DEC_BAD_LENGTH);
+    CHECK_EQ_INT(dec(b, 17, &d), ST_DEC_BAD_LENGTH);
     CHECK_EQ_INT(dec(b, 3, &d), ST_DEC_BAD_LENGTH);
     CHECK_EQ_INT(st_codec_encode(0x9E, all_get, NULL, b), 0);
 }

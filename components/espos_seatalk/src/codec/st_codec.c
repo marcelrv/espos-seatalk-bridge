@@ -55,7 +55,7 @@ static const st_dgram_info_t k_table[] = {
      {ST_Q_HEADING_MAGNETIC, ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC, ST_Q_RUDDER_ANGLE, ST_Q_AUTOPILOT_STATE}, 0},
     {0x99, 3, "variation", true, true, {ST_Q_MAGNETIC_VARIATION, ST_Q_NONE}, 0},
     {0x9C, 4, "heading_rudder", true, true, {ST_Q_HEADING_MAGNETIC, ST_Q_RUDDER_ANGLE}, 0}, /* autopilot style; ST50 ignores it */
-    {0x9E, 15, "waypoint_def", true, false,
+    {0x9E, 0, "waypoint_def", true, false, /* 15 or 16 bytes, see decode */
      {ST_Q_WAYPOINT_DEF_ID, ST_Q_WAYPOINT_DEF_LAT_RAW, ST_Q_WAYPOINT_DEF_LON_RAW}, 0},
     {0xA5, 0, "gps_fix", true, false, {ST_Q_SATELLITES, ST_Q_GNSS_QUALITY, ST_Q_HDOP_RAW}, 0}, /* length varies, see decode */
     {0xA1, 16, "destination", true, false, {ST_Q_DEST_NAME_PART, ST_Q_DEST_NAME_RECORD, ST_Q_DEST_NAME_KEY}, 0},
@@ -453,7 +453,10 @@ static void decode_alarm_ack(const uint8_t *b, st_decoded_t *out)
 }
 
 /* 9E (Knauf): 9E FC 49 49 03 XX AA BB YY OO PP GG HH II JJ, waypoint
- * definition. XX latitude degrees, AA + (BB & 0x1F) * 256 its minutes field,
+ * definition. Real devices send 16 bytes, 9E FD 00 00 00 ... JJ KK (a
+ * Raymarine plotter in the spirit_ap bus log, a SeaTalk-to-SeaTalkNG
+ * converter in the OpenCPN wiki); KK is not a simple checksum and is ignored.
+ * Both lengths are accepted. XX latitude degrees, AA + (BB & 0x1F) * 256 its minutes field,
  * BB & 0x80 south; YY longitude degrees, OO + (PP & 0x1F) * 256 its minutes
  * field, PP & 0x80 east (clear: west); GG..JJ the last four characters of the
  * name. The field's scale is unknown (see ST_CODEC_9E_RAW_DEG), so the
@@ -616,7 +619,10 @@ st_dec_status_t st_codec_decode(const uint8_t *b, uint8_t len, st_decoded_t *out
         out->flags |= ST_DF_MOB;
         break;
     case 0x83:
-        /* 83 07 XX 00 00 00 00 00 80 00 00 (Knauf), course computer failure:
+        /* 83 07 XX 00 00 00 00 00 80 00 00 (Knauf), course computer failure;
+         * a bus capture (spirit_ap) shows 10 bytes, 83 07 XX 00 00 00 00 80 00
+         * 00, and XX 02 / 06 while a turn into track mode waits for
+         * confirmation (dotnet/iot reads 4 as "turn to port"):
          * XX 0 cleared (also once after power-up), 1 auto release error, 8
          * drive stopped (ST_PF_*). Knauf prints 11 bytes, but attribute 07
          * means 10: both lengths are accepted until a bus capture settles it
@@ -646,6 +652,7 @@ st_dec_status_t st_codec_decode(const uint8_t *b, uint8_t len, st_decoded_t *out
         add(out, ST_Q_MAGNETIC_VARIATION, deg_to_rad((double)(-(int)(int8_t)b[2])));
         break;
     case 0x9E:
+        if (len != 15 && len != 16) return ST_DEC_BAD_LENGTH;
         decode_waypoint_def(b, out);
         break;
     case 0x9C:
