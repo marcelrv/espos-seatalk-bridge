@@ -185,8 +185,8 @@ const char *st_sk_out_path(size_t i)
     if (i < N_QPATHS) {
         return k_qpaths[i].path;
     }
-    static const char *const extra[] = {ST_SK_PATH_POSITION, ST_SK_PATH_DATETIME, ST_SK_PATH_DEST_NAME,
-                                        ST_SK_PATH_ARRIVAL_CIRCLE, ST_SK_PATH_PERPENDICULAR};
+    static const char *const extra[] = {ST_SK_PATH_POSITION,       ST_SK_PATH_DATETIME,      ST_SK_PATH_DEST_NAME,
+                                        ST_SK_PATH_ARRIVAL_CIRCLE, ST_SK_PATH_PERPENDICULAR, ST_SK_PATH_WP_POSITION};
     enum { N_EXTRA = sizeof extra / sizeof extra[0] };
     _Static_assert(N_QPATHS + N_EXTRA + ST_SK_AL_N == ST_SK_N_OUT, "update ST_SK_N_OUT");
     if (i < N_QPATHS + N_EXTRA) {
@@ -1894,7 +1894,7 @@ bool st_sk_arrival_stop(st_sk_arrival_t *a, st_sk_note_t out[ST_SK_ARR_N])
 
 st_mode_t st_sk_default_mode(uint8_t cmd)
 {
-    return cmd == 0xA2 ? ST_MODE_OFF : ST_MODE_AUTO;
+    return (cmd == 0xA2 || cmd == 0x9E) ? ST_MODE_OFF : ST_MODE_AUTO;
 }
 
 const char *st_sk_arrival_path(st_sk_arr_t which)
@@ -1960,6 +1960,10 @@ static const struct {
                                "Course computer failure: auto release error"},
     [ST_SK_AL_DRIVE_STOPPED] = {ST_SK_ALG_COURSE, "notifications.autopilot.PilotDriveStopped",
                                 "Course computer failure: drive stopped"},
+    [ST_SK_AL_TURN_PORT] = {ST_SK_ALG_TRACK, "notifications.autopilot.PilotWayPointAdvancePort",
+                            "Autopilot: press TRACK to confirm the turn to port"},
+    [ST_SK_AL_TURN_STBD] = {ST_SK_ALG_TRACK, "notifications.autopilot.PilotWayPointAdvanceStbd",
+                            "Autopilot: press TRACK to confirm the turn to starboard"},
     [ST_SK_AL_MOB] = {ST_SK_ALG_MOB, "notifications.mob", "Man overboard"},
 };
 
@@ -1969,6 +1973,7 @@ static const int64_t k_alarm_hold_ms[ST_SK_ALG_N] = {
     [ST_SK_ALG_WIND] = ST_SK_WIND_ALARM_HOLD_MS,
     [ST_SK_ALG_PILOT] = ST_SK_PILOT_ALARM_HOLD_MS,
     [ST_SK_ALG_COURSE] = ST_SK_COURSE_ALARM_HOLD_MS,
+    [ST_SK_ALG_TRACK] = ST_SK_TRACK_ALARM_HOLD_MS,
     [ST_SK_ALG_MOB] = 0,
 };
 
@@ -2444,6 +2449,14 @@ uint32_t st_sk_course_alarm_bits(int32_t code)
            ((code & ST_PF_DRIVE_STOPPED) ? ST_SK_ALARM_BIT(ST_SK_AL_DRIVE_STOPPED) : 0u);
 }
 
+uint32_t st_sk_track_alarm_bits(int32_t code)
+{
+    if (!(code & ST_PF_TURN_CONFIRM)) {
+        return 0;
+    }
+    return ST_SK_ALARM_BIT((code & ST_PF_TURN_PORT) ? ST_SK_AL_TURN_PORT : ST_SK_AL_TURN_STBD);
+}
+
 const char *st_sk_alarm_path(st_sk_alarm_t which)
 {
     return ((int)which >= 0 && which < ST_SK_AL_N) ? k_alarm[which].path : NULL;
@@ -2461,7 +2474,10 @@ size_t st_sk_format_alarm(st_sk_alarm_t which, st_sk_note_t note, bool silenced,
     size_t n = 0;
     bool ok;
     if (note == ST_SK_NOTE_RAISE) {
-        ok = put_raw(buf, size, &n, which == ST_SK_AL_MOB ? "{\"state\":\"emergency\"" : "{\"state\":\"alarm\"", 0) &&
+        const char *state = which == ST_SK_AL_MOB                                     ? "{\"state\":\"emergency\""
+                            : (which == ST_SK_AL_TURN_PORT || which == ST_SK_AL_TURN_STBD) ? "{\"state\":\"alert\""
+                                                                                           : "{\"state\":\"alarm\"";
+        ok = put_raw(buf, size, &n, state, 0) &&
              put_raw(buf, size, &n, silenced ? ",\"method\":[\"visual\"]" : ",\"method\":[\"visual\",\"sound\"]", 0) &&
              put_raw(buf, size, &n, ",\"message\":\"", 0) && put_raw(buf, size, &n, k_alarm[which].message, 0) &&
              put_raw(buf, size, &n, "\"}", 0);

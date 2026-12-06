@@ -33,9 +33,9 @@ const char *st_sk_path_of(st_quantity_t q); /* NULL when q has no path */
  * st_sk_qpaths() rows in table order (0..ST_SK_N_QPATHS-1; the defective-
  * sensor paths are among them), then ST_SK_PATH_POSITION,
  * ST_SK_PATH_DATETIME, ST_SK_PATH_DEST_NAME, ST_SK_PATH_ARRIVAL_CIRCLE,
- * ST_SK_PATH_PERPENDICULAR, then the ST_SK_AL_N (16) alarm paths in
- * st_sk_alarm_t order. */
-#define ST_SK_N_OUT (ST_SK_N_QPATHS + 5 + 16)
+ * ST_SK_PATH_PERPENDICULAR, ST_SK_PATH_WP_POSITION, then the ST_SK_AL_N (18)
+ * alarm paths in st_sk_alarm_t order. */
+#define ST_SK_N_OUT (ST_SK_N_QPATHS + 6 + 18)
 /* Index of path (compared as a string) in that list; -1 when it is not one. */
 int st_sk_out_index(const char *path);
 /* Path of out index i; NULL when i is out of range. */
@@ -463,6 +463,7 @@ bool st_sk_use_subst(st_sk_subst_t mode, int64_t now_ms, int64_t native_ms, uint
  * Times are ms on one clock. A zeroed state is empty. All of this is used
  * from one task only; no locking. ---- */
 #define ST_SK_PATH_POSITION "navigation.position"
+#define ST_SK_PATH_WP_POSITION "navigation.courseRhumbline.nextPoint.position" /* 9E, m_9e off by default */
 #define ST_SK_PATH_DATETIME "navigation.datetime"
 #define ST_SK_PAIR_MS 2000          /* latitude and longitude at most this far apart */
 #define ST_SK_RAW_HOLD_MS 5000      /* raw position (58) waits this long after a filtered one */
@@ -583,8 +584,8 @@ size_t st_sk_name_record(st_sk_name_t *s, int32_t record, const char *part, cons
 
 /* Mode of datagram cmd when its m_xx setting is missing or unreadable, the
  * default in config/seatalk.json: off for A2 (its notifications share the
- * paths of the Signal K course provider and can advance a route), auto for
- * the rest. */
+ * paths of the Signal K course provider and can advance a route) and 9E (its
+ * position is the course provider's nextPoint.position), auto for the rest. */
 st_mode_t st_sk_default_mode(uint8_t cmd);
 
 /* ---- arrival (A2) as Signal K notifications. ---- */
@@ -643,7 +644,8 @@ size_t st_sk_format_arrival(st_sk_arr_t which, st_sk_note_t note, const char *id
 /* ---- alarms (00, 66, 83, 84) and man overboard (6E, 36) as notifications. ----
  * Paths (docs/architecture.md, alarm notifications): the instrument alarms as n2k-signalk names the
  * same Raymarine alarms from SeaTalkNG (PGN 65288, notifications.instrument.*),
- * the course computer failures (83) the same way (notifications.autopilot.*),
+ * the course computer failures and turn confirmations (83) the same way
+ * (notifications.autopilot.*),
  * the 84 autopilot ones at signalk-server's normalised autopilot paths, man
  * overboard at the specification's well-known notifications.mob. */
 typedef enum {
@@ -662,6 +664,8 @@ typedef enum {
     ST_SK_AL_WIND_SHIFT,  /* 84 M&8 */
     ST_SK_AL_AUTO_RELEASE,  /* 83 XX&1 */
     ST_SK_AL_DRIVE_STOPPED, /* 83 XX&8 */
+    ST_SK_AL_TURN_PORT,     /* 83 XX&2 with XX&4: confirm the turn to port (track_confirm) */
+    ST_SK_AL_TURN_STBD,     /* 83 XX&2 without XX&4: confirm the turn to starboard (track_confirm) */
     ST_SK_AL_MOB,         /* 6E raises, 36 clears */
     ST_SK_AL_N
 } st_sk_alarm_t;
@@ -672,6 +676,7 @@ typedef enum {
     ST_SK_ALG_WIND,      /* 66: the eight wind alarms */
     ST_SK_ALG_PILOT,     /* 84: off course, wind shift */
     ST_SK_ALG_COURSE,    /* 83: course computer failures */
+    ST_SK_ALG_TRACK,     /* 83: turn confirmations, only with track_confirm on */
     ST_SK_ALG_MOB,       /* 6E / 36 */
     ST_SK_ALG_N
 } st_sk_alg_t;
@@ -681,6 +686,7 @@ typedef enum {
 #define ST_SK_WIND_ALARM_HOLD_MS 30000  /* no 66 for longer than this: its alarms are cleared */
 #define ST_SK_PILOT_ALARM_HOLD_MS 10000 /* no 84 for longer than this: its alarms are cleared */
 #define ST_SK_COURSE_ALARM_HOLD_MS 30000 /* no 83 for longer than this: its alarms are cleared */
+#define ST_SK_TRACK_ALARM_HOLD_MS 5000   /* no 83 for longer than this: a turn confirmation is cleared */
 #define ST_SK_JSON_ALARM_MAX 128
 #define ST_SK_ALARM_RETRY_MS 1000 /* a rejected publish is retried at most this often */
 
@@ -758,7 +764,8 @@ bool st_sk_alarms_restate(st_sk_alarms_t *a, st_sk_note_t out[ST_SK_AL_N]);
 bool st_sk_alarms_stop(st_sk_alarms_t *a, st_sk_alg_t group, st_sk_note_t out[ST_SK_AL_N]);
 
 /* The group whose alarms datagram cmd raises (its mode gates the group): 00
- * DEPTH, 66 WIND, 83 COURSE, 84 PILOT, 6E MOB. -1 for any other, also 68 (it only
+ * DEPTH, 66 WIND, 83 COURSE, 84 PILOT, 6E MOB. 83 also raises TRACK, gated by
+ * its mode and track_confirm together. -1 for any other, also 68 (it only
  * silences a raised alarm) and 36 (it only clears man overboard). */
 int st_sk_alarm_group_of(uint8_t cmd);
 
@@ -854,13 +861,18 @@ uint32_t st_sk_depth_alarm_bits(uint32_t dec_flags);
 uint32_t st_sk_pilot_alarm_bits(uint32_t dec_flags);
 uint32_t st_sk_wind_alarm_bits(int32_t code);
 uint32_t st_sk_course_alarm_bits(int32_t code);
+/* The turn confirmation of an 83 (ST_PF_TURN_CONFIRM, its side from
+ * ST_PF_TURN_PORT), as ST_SK_ALARM_BIT()s of the TRACK group. */
+uint32_t st_sk_track_alarm_bits(int32_t code);
 
 /* Path of an alarm; NULL for an unknown one. */
 const char *st_sk_alarm_path(st_sk_alarm_t which);
 
 /* The notification value:
  * raise {"state":"alarm","method":["visual","sound"],"message":"Shallow water"}
- *       (MOB: "state":"emergency"; silenced: "method":["visual"])
+ *       (MOB: "state":"emergency"; a turn confirmation: "state":"alert", as
+ *       n2k-signalk gives SeaTalkNG's waypoint advance; silenced:
+ *       "method":["visual"])
  * clear {"state":"normal","method":[],"message":""}
  * Returns the length, or 0 (buf is then "") for NONE, an unknown alarm or a
  * buffer that is too small. */

@@ -557,8 +557,8 @@ static void test_table(void)
     CHECK_EQ_INT(ST_Q_WIND_ALARM, 34);
     CHECK_EQ_INT(ST_Q_ALARM_ACK, 35);
     CHECK_EQ_INT(ST_Q_WAYPOINT_DEF_ID, 36);
-    CHECK_EQ_INT(ST_Q_WAYPOINT_DEF_LAT_RAW, 37);
-    CHECK_EQ_INT(ST_Q_WAYPOINT_DEF_LON_RAW, 38);
+    CHECK_EQ_INT(ST_Q_WAYPOINT_DEF_LATITUDE, 37);
+    CHECK_EQ_INT(ST_Q_WAYPOINT_DEF_LONGITUDE, 38);
     CHECK_EQ_INT(ST_Q_PILOT_FAILURE, 39);
     CHECK_EQ_INT(ST_Q_COUNT, 40);
     CHECK_EQ_INT(ST_DEST_SINGLE, 0);
@@ -596,8 +596,8 @@ static void test_table(void)
     CHECK(strcmp(st_quantity_name(ST_Q_WIND_ALARM), "wind_alarm") == 0);
     CHECK(strcmp(st_quantity_name(ST_Q_ALARM_ACK), "alarm_ack") == 0);
     CHECK(strcmp(st_quantity_name(ST_Q_WAYPOINT_DEF_ID), "waypoint_def_id") == 0);
-    CHECK(strcmp(st_quantity_name(ST_Q_WAYPOINT_DEF_LAT_RAW), "waypoint_def_lat_raw") == 0);
-    CHECK(strcmp(st_quantity_name(ST_Q_WAYPOINT_DEF_LON_RAW), "waypoint_def_lon_raw") == 0);
+    CHECK(strcmp(st_quantity_name(ST_Q_WAYPOINT_DEF_LATITUDE), "waypoint_def_latitude") == 0);
+    CHECK(strcmp(st_quantity_name(ST_Q_WAYPOINT_DEF_LONGITUDE), "waypoint_def_longitude") == 0);
     CHECK(strcmp(st_quantity_name(ST_Q_PILOT_FAILURE), "pilot_failure") == 0);
     CHECK(strcmp(st_quantity_name(ST_Q_COUNT), "?") == 0);
     CHECK(strcmp(st_quantity_name((st_quantity_t)99), "?") == 0);
@@ -740,8 +740,6 @@ static void test_result_shape(void)
                                       : d.v[k].q == ST_Q_WIND_ALARM      ? ST_V_CODE
                                       : d.v[k].q == ST_Q_ALARM_ACK       ? ST_V_CODE
                                       : d.v[k].q == ST_Q_PILOT_FAILURE   ? ST_V_CODE
-                                      : d.v[k].q == ST_Q_WAYPOINT_DEF_LAT_RAW ? ST_V_CODE
-                                      : d.v[k].q == ST_Q_WAYPOINT_DEF_LON_RAW ? ST_V_CODE
                                       : d.v[k].q == ST_Q_WAYPOINT_DEF_ID ? ST_V_TEXT
                                       : d.v[k].q == ST_Q_DEST_NAME_RECORD ? ST_V_CODE
                                       : d.v[k].q == ST_Q_WAYPOINT_NAME   ? ST_V_TEXT
@@ -1871,6 +1869,8 @@ static void test_course_computer(void)
     check_info(0x83, 0, "course_computer", ST_Q_PILOT_FAILURE, __LINE__);
     CHECK_EQ_INT(ST_PF_AUTO_RELEASE, 0x01);
     CHECK_EQ_INT(ST_PF_DRIVE_STOPPED, 0x08);
+    CHECK_EQ_INT(ST_PF_TURN_CONFIRM, 0x02);
+    CHECK_EQ_INT(ST_PF_TURN_PORT, 0x04);
 
     /* Knauf's three values, and every other one passed on as received, in
      * both lengths (attribute 07 = 10 bytes; Knauf prints 11) */
@@ -1917,73 +1917,91 @@ static void test_course_computer(void)
     CHECK_EQ_INT(st_datagram_len(0x08), 11);
 }
 
-static void check_9e(const uint8_t *b, const char *id, int32_t lat, int32_t lon, int line)
+static void check_9e(const uint8_t *b, uint8_t len, const char *id, double lat, double lon, int line)
 {
     st_decoded_t d;
     memset(&d, 0xFF, sizeof d);
-    if (dec(b, 15, &d) != ST_DEC_OK || d.n != 3 || d.flags != 0 || d.v[0].q != ST_Q_WAYPOINT_DEF_ID ||
-        d.v[0].kind != ST_V_TEXT || strcmp(d.v[0].text, id) != 0 || d.v[1].q != ST_Q_WAYPOINT_DEF_LAT_RAW ||
-        d.v[1].kind != ST_V_CODE || d.v[1].code != lat || d.v[2].q != ST_Q_WAYPOINT_DEF_LON_RAW ||
-        d.v[2].kind != ST_V_CODE || d.v[2].code != lon) {
-        printf("%s:%d: 9E check failed, wanted id \"%s\" lat %ld lon %ld\n", __FILE__, line, id, (long)lat,
-               (long)lon);
+    if (dec(b, len, &d) != ST_DEC_OK || d.n != 3 || d.flags != 0 || d.v[0].q != ST_Q_WAYPOINT_DEF_ID ||
+        d.v[0].kind != ST_V_TEXT || strcmp(d.v[0].text, id) != 0 || d.v[1].q != ST_Q_WAYPOINT_DEF_LATITUDE ||
+        d.v[1].kind != ST_V_NUMBER || fabs(d.v[1].value - lat) > 1e-9 || d.v[2].q != ST_Q_WAYPOINT_DEF_LONGITUDE ||
+        d.v[2].kind != ST_V_NUMBER || fabs(d.v[2].value - lon) > 1e-9) {
+        printf("%s:%d: 9E check failed, wanted id \"%s\" lat %.9f lon %.9f\n", __FILE__, line, id, lat, lon);
         g_failures++;
     }
 }
 
-/* 9E FC 49 49 03 XX AA BB YY OO PP GG HH II JJ: the position raw (scale
- * unknown), the last four characters of the name. */
+/* 9E FC 49 49 03 XX AA BB YY OO PP GG HH II JJ (Knauf) or 9E FD 00 00 00 ...
+ * JJ KK (real devices): position in degrees + 1/100 minutes, the last four
+ * characters of the name. */
 static void test_waypoint_def(void)
 {
     const st_dgram_info_t *info = st_codec_info(0x9E);
     st_decoded_t d;
-    /* 52 deg 3050 N, 4 deg 5320 E (52 30.50', 4 53.20' if the field is 1/100 minute), "WP12" */
+    /* 52 30.50' N, 4 53.20' E, "WP12" */
     static const uint8_t base[15] = {0x9E, 0xFC, 0x49, 0x49, 0x03, 0x34, 0xEA, 0x0B,
                                      0x04, 0xC8, 0x94, 'W',  'P',  '1',  '2'};
+    const double lat0 = 52 + 30.50 / 60, lon0 = 4 + 53.20 / 60;
     uint8_t b[17];
 
     CHECK(info != NULL);
     if (info) {
         CHECK_EQ_INT(info->len, 0); /* 15 (Knauf) or 16 (real devices) */
-        CHECK_EQ_INT(st_datagram_len(0xFC), 15); /* the attribute's low nibble */
         CHECK(info->can_decode && !info->can_encode);
         CHECK_EQ_INT(info->default_period_ms, 0);
         CHECK_EQ_INT(info->q[0], ST_Q_WAYPOINT_DEF_ID);
-        CHECK_EQ_INT(info->q[1], ST_Q_WAYPOINT_DEF_LAT_RAW);
-        CHECK_EQ_INT(info->q[2], ST_Q_WAYPOINT_DEF_LON_RAW);
+        CHECK_EQ_INT(info->q[1], ST_Q_WAYPOINT_DEF_LATITUDE);
+        CHECK_EQ_INT(info->q[2], ST_Q_WAYPOINT_DEF_LONGITUDE);
         CHECK_EQ_INT(info->q[3], ST_Q_NONE);
         CHECK(strcmp(info->name, "waypoint_def") == 0);
     }
-    CHECK_EQ_INT(ST_CODEC_9E_RAW_DEG, 10000);
-    check_9e(base, "WP12", 523050, 45320, __LINE__);
+    CHECK_EQ_INT(st_datagram_len(0xFC), 15);
+    CHECK_EQ_INT(st_datagram_len(0xFD), 16);
+    check_9e(base, 15, "WP12", lat0, lon0, __LINE__);
 
     /* hemispheres: BB & 0x80 south, PP & 0x80 east (clear: west) */
     memcpy(b, base, 15);
     b[7] |= 0x80;
     b[10] &= 0x7F;
-    check_9e(b, "WP12", -523050, -45320, __LINE__);
-    /* the field's high bits are BB & 0x1F: 0x60 is ignored */
+    check_9e(b, 15, "WP12", -lat0, -lon0, __LINE__);
+    /* the minutes' high bits are BB & 0x1F: 0x60 is ignored */
     memcpy(b, base, 15);
     b[7] |= 0x60;
     b[10] |= 0x60;
-    check_9e(b, "WP12", 523050, 45320, __LINE__);
-    /* bytes 2 to 4 are ignored */
+    check_9e(b, 15, "WP12", lat0, lon0, __LINE__);
+    /* bytes 2 to 4 and the attribute's high nibble are ignored */
     memcpy(b, base, 15);
+    b[1] = 0x0C;
     b[2] = 0x00;
     b[3] = 0xFF;
     b[4] = 0x5A;
-    b[1] = 0x0C; /* and the attribute's high nibble */
-    check_9e(b, "WP12", 523050, 45320, __LINE__);
-    /* the limits: 0, the largest field, 90 S / 180 E with a zero field */
+    check_9e(b, 15, "WP12", lat0, lon0, __LINE__);
+    /* the limits: 0 (no -0), 59.99', 90 S / 180 E */
     {
         static const uint8_t zero[15] = {0x9E, 0xFC, 0x49, 0x49, 0x03, 0, 0, 0x80, 0, 0, 0x00, '0', '9', '9', '9'};
         static const uint8_t max[15] = {0x9E, 0xFC, 0x49, 0x49, 0x03, 89, 0x6F, 0x17, 179, 0x6F, 0x97, 'A', 0, 0, 0};
         static const uint8_t pole[15] = {0x9E, 0xFC, 0x49, 0x49, 0x03, 90, 0, 0x80, 180, 0, 0x80, 0, 0, 0, 0};
-        check_9e(zero, "0999", 0, 0, __LINE__); /* the equator and Greenwich, signs or not */
-        check_9e(max, "A", 895999, 1795999, __LINE__);
-        check_9e(pole, "", -900000, 1800000, __LINE__);
+        check_9e(zero, 15, "0999", 0.0, 0.0, __LINE__);
+        CHECK(dec(zero, 15, &d) == ST_DEC_OK && !signbit(d.v[1].value) && !signbit(d.v[2].value));
+        check_9e(max, 15, "A", 89 + 59.99 / 60, 179 + 59.99 / 60, __LINE__);
+        check_9e(pole, 15, "", -90.0, 180.0, __LINE__);
     }
-    /* out of range, whatever the scale: no values, ST_DF_INVALID */
+    /* Real 16-byte captures, the 16th byte ignored. spirit_ap's bus log
+     * (Raymarine plotter, waypoint "0001"): the same log's 50/51 put the boat
+     * at 59 06.38' N 18 16.53' E and its 85 says 0.38 nm at 315 T, which fits
+     * 59 06.64' N 18 16.01' E with the minutes in 1/100. The OpenCPN wiki's
+     * capture from a SeaTalk-to-SeaTalkNG converter: 41 30.22' N 2 24.87' E. */
+    {
+        static const uint8_t spirit[16] = {0x9E, 0xFD, 0x00, 0x00, 0x00, 0x3B, 0x98, 0x02,
+                                           0x12, 0x41, 0x86, 0x30, 0x30, 0x30, 0x31, 0x11};
+        static const uint8_t ocpn[16] = {0x9E, 0xFD, 0x00, 0x00, 0x00, 0x29, 0xCE, 0x0B,
+                                         0x02, 0xB7, 0x89, 0x30, 0x30, 0x30, 0x31, 0x88};
+        check_9e(spirit, 16, "0001", 59 + 6.64 / 60, 18 + 16.01 / 60, __LINE__);
+        memcpy(b, spirit, 16);
+        b[15] = 0x00;
+        check_9e(b, 16, "0001", 59 + 6.64 / 60, 18 + 16.01 / 60, __LINE__);
+        check_9e(ocpn, 16, "0001", 41 + 30.22 / 60, 2 + 24.87 / 60, __LINE__);
+    }
+    /* out of range: no values, ST_DF_INVALID */
     {
         static const struct {
             unsigned at;
@@ -1993,8 +2011,8 @@ static void test_waypoint_def(void)
             {5, 0xFF},
             {8, 181},  /* longitude degrees */
             {8, 0xFF},
-            {6, 0x70}, /* latitude field 6000 (0x1770) */
-            {9, 0x70}, /* longitude field 6000 */
+            {6, 0x70}, /* latitude minutes 60.00 (0x1770) */
+            {9, 0x70}, /* longitude minutes 60.00 */
         };
         for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
             memcpy(b, base, 15);
@@ -2004,10 +2022,10 @@ static void test_waypoint_def(void)
             expect_invalid(b, 15, __LINE__);
         }
         memcpy(b, base, 15);
-        b[7] = 0x1F; /* field 8170 + AA */
+        b[7] = 0x1F; /* 81.xx minutes */
         expect_invalid(b, 15, __LINE__);
         memcpy(b, base, 15);
-        b[5] = 90; /* 90 degrees and a field */
+        b[5] = 90; /* 90 degrees and minutes */
         expect_invalid(b, 15, __LINE__);
         memcpy(b, base, 15);
         b[8] = 180;
@@ -2024,33 +2042,6 @@ static void test_waypoint_def(void)
         memcpy(b, base, 15);
         b[12] = 0x00; /* a 0 followed by a character */
         expect_invalid(b, 15, __LINE__);
-    }
-    /* Real 16-byte captures: 9E FD 00 00 00 ... and a 16th byte that is
-     * ignored. spirit_ap's bus log (Raymarine plotter, waypoint "0001"): the
-     * same log's 50/51 put the boat at 59 06.38' N 18 16.53' E and its 85 says
-     * 0.38 nm at 315 T, which fits 59 06.64' N 18 16.01' E (the field in
-     * 1/100 minute). The OpenCPN wiki's capture from a SeaTalk-to-SeaTalkNG
-     * converter: 41 30.22' N 2 24.87' E. */
-    {
-        static const uint8_t spirit[16] = {0x9E, 0xFD, 0x00, 0x00, 0x00, 0x3B, 0x98, 0x02,
-                                           0x12, 0x41, 0x86, 0x30, 0x30, 0x30, 0x31, 0x11};
-        static const uint8_t ocpn[16] = {0x9E, 0xFD, 0x00, 0x00, 0x00, 0x29, 0xCE, 0x0B,
-                                         0x02, 0xB7, 0x89, 0x30, 0x30, 0x30, 0x31, 0x88};
-        memset(&d, 0xFF, sizeof d);
-        CHECK_EQ_INT(dec(spirit, 16, &d), ST_DEC_OK);
-        CHECK_EQ_INT(d.n, 3);
-        CHECK(strcmp(d.v[0].text, "0001") == 0);
-        CHECK_EQ_INT(d.v[1].code, 590664);
-        CHECK_EQ_INT(d.v[2].code, 181601);
-        memcpy(b, spirit, 16);
-        b[15] = 0x00; /* the 16th byte does not matter */
-        CHECK_EQ_INT(dec(b, 16, &d), ST_DEC_OK);
-        CHECK_EQ_INT(d.v[1].code, 590664);
-        CHECK_EQ_INT(dec(ocpn, 16, &d), ST_DEC_OK);
-        CHECK_EQ_INT(d.n, 3);
-        CHECK(strcmp(d.v[0].text, "0001") == 0);
-        CHECK_EQ_INT(d.v[1].code, 413022);
-        CHECK_EQ_INT(d.v[2].code, 22487);
     }
     /* wrong lengths */
     memcpy(b, base, 15);

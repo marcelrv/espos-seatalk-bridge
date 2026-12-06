@@ -56,7 +56,7 @@ static const st_dgram_info_t k_table[] = {
     {0x99, 3, "variation", true, true, {ST_Q_MAGNETIC_VARIATION, ST_Q_NONE}, 0},
     {0x9C, 4, "heading_rudder", true, true, {ST_Q_HEADING_MAGNETIC, ST_Q_RUDDER_ANGLE}, 0}, /* autopilot style; ST50 ignores it */
     {0x9E, 0, "waypoint_def", true, false, /* 15 or 16 bytes, see decode */
-     {ST_Q_WAYPOINT_DEF_ID, ST_Q_WAYPOINT_DEF_LAT_RAW, ST_Q_WAYPOINT_DEF_LON_RAW}, 0},
+     {ST_Q_WAYPOINT_DEF_ID, ST_Q_WAYPOINT_DEF_LATITUDE, ST_Q_WAYPOINT_DEF_LONGITUDE}, 0},
     {0xA5, 0, "gps_fix", true, false, {ST_Q_SATELLITES, ST_Q_GNSS_QUALITY, ST_Q_HDOP_RAW}, 0}, /* length varies, see decode */
     {0xA1, 16, "destination", true, false, {ST_Q_DEST_NAME_PART, ST_Q_DEST_NAME_RECORD, ST_Q_DEST_NAME_KEY}, 0},
     {0xA2, 7, "arrival", true, false, {ST_Q_ARRIVAL_WAYPOINT, ST_Q_NONE}, 0},
@@ -119,8 +119,8 @@ const char *st_quantity_name(st_quantity_t q)
         "wind_alarm",
         "alarm_ack",
         "waypoint_def_id",
-        "waypoint_def_lat_raw",
-        "waypoint_def_lon_raw",
+        "waypoint_def_latitude",
+        "waypoint_def_longitude",
         "pilot_failure",
     };
     if ((int)q < 0 || (int)q >= (int)ST_Q_COUNT) return "?";
@@ -456,35 +456,27 @@ static void decode_alarm_ack(const uint8_t *b, st_decoded_t *out)
  * definition. Real devices send 16 bytes, 9E FD 00 00 00 ... JJ KK (a
  * Raymarine plotter in the spirit_ap bus log, a SeaTalk-to-SeaTalkNG
  * converter in the OpenCPN wiki); KK is not a simple checksum and is ignored.
- * Both lengths are accepted. XX latitude degrees, AA + (BB & 0x1F) * 256 its minutes field,
- * BB & 0x80 south; YY longitude degrees, OO + (PP & 0x1F) * 256 its minutes
- * field, PP & 0x80 east (clear: west); GG..JJ the last four characters of the
- * name. The field's scale is unknown (see ST_CODEC_9E_RAW_DEG), so the
- * position is passed on raw. Rejected whatever the scale: degrees beyond 90 /
- * 180, a field of 6000 or more (60 minutes as 1/100 minute; seconds would stop
- * at 3599), a nonzero field at 90 / 180 degrees, or a name that is not
- * printable ASCII. Bytes 2 to 4 and the other bits of BB and PP are ignored. Not
- * verified against a bus capture. */
-static bool raw_coord(unsigned deg, unsigned field, bool negative, unsigned max_deg, int32_t *out)
-{
-    if (deg > max_deg || field >= 6000 || (deg == max_deg && field != 0)) return false;
-    *out = (int32_t)(deg * ST_CODEC_9E_RAW_DEG + field);
-    if (negative) *out = -*out;
-    return true;
-}
-
+ * Both lengths are accepted. XX latitude degrees + (AA + (BB & 0x1F) * 256) /
+ * 100 minutes, BB & 0x80 south; YY longitude degrees + (OO + (PP & 0x1F) *
+ * 256) / 100 minutes, PP & 0x80 east (clear: west); GG..JJ the last four
+ * characters of the name. Knauf calls the minutes "min&sec" without a scale:
+ * 1/100 minute is from the spirit_ap capture, where it puts the waypoint at
+ * the distance and bearing the plotter's own 85 gives, and from the OpenCPN
+ * wiki ("min*100"). Rejected: minutes of 60 or more, beyond 90 / 180
+ * degrees, or a name that is not printable ASCII. Bytes 2 to 4 and the other
+ * bits of BB and PP are ignored. */
 static void decode_waypoint_def(const uint8_t *b, st_decoded_t *out)
 {
     const int id = ascii_text(&b[11], 4);
-    int32_t lat, lon;
-    if (id < 0 || !raw_coord(b[5], b[6] + (b[7] & 0x1Fu) * 256u, (b[7] & 0x80) != 0, 90, &lat) ||
-        !raw_coord(b[8], b[9] + (b[10] & 0x1Fu) * 256u, (b[10] & 0x80) == 0, 180, &lon)) {
+    double lat, lon;
+    if (id < 0 || !coord(b[5], b[6] + (b[7] & 0x1Fu) * 256u, 100, (b[7] & 0x80) != 0, 90.0, &lat) ||
+        !coord(b[8], b[9] + (b[10] & 0x1Fu) * 256u, 100, (b[10] & 0x80) == 0, 180.0, &lon)) {
         out->flags |= ST_DF_INVALID;
         return;
     }
     add_text(out, ST_Q_WAYPOINT_DEF_ID, (const char *)&b[11], (size_t)id);
-    add_code(out, ST_Q_WAYPOINT_DEF_LAT_RAW, lat);
-    add_code(out, ST_Q_WAYPOINT_DEF_LON_RAW, lon);
+    add(out, ST_Q_WAYPOINT_DEF_LATITUDE, lat);
+    add(out, ST_Q_WAYPOINT_DEF_LONGITUDE, lon);
 }
 
 st_dec_status_t st_codec_decode(const uint8_t *b, uint8_t len, st_decoded_t *out)
@@ -619,16 +611,15 @@ st_dec_status_t st_codec_decode(const uint8_t *b, uint8_t len, st_decoded_t *out
         out->flags |= ST_DF_MOB;
         break;
     case 0x83:
-        /* 83 07 XX 00 00 00 00 00 80 00 00 (Knauf), course computer failure;
-         * a bus capture (spirit_ap) shows 10 bytes, 83 07 XX 00 00 00 00 80 00
-         * 00, and XX 02 / 06 while a turn into track mode waits for
-         * confirmation (dotnet/iot reads 4 as "turn to port"):
-         * XX 0 cleared (also once after power-up), 1 auto release error, 8
-         * drive stopped (ST_PF_*). Knauf prints 11 bytes, but attribute 07
-         * means 10: both lengths are accepted until a bus capture settles it
-         * (st_link always cuts at the attribute, so an 11th byte would arrive
-         * as a stray). Only XX is read: a failure is never dropped for a byte
-         * whose meaning is unknown. */
+        /* 83 07 XX 00 00 00 00 80 00 00, course computer status (a bus
+         * capture, spirit_ap; Knauf prints 11 bytes, 83 07 XX 00 00 00 00 00
+         * 80 00 00, one more than attribute 07 allows: both lengths are
+         * accepted; st_link cuts at the attribute, so an 11th byte would
+         * arrive as a stray). XX (ST_PF_*): Knauf 0 cleared (also once after
+         * power-up), 1 auto release error, 8 drive stopped; the capture shows
+         * 02 / 06 while a turn onto the track waits for confirmation, 4 the
+         * turn to port (as dotnet/iot reads it). Only XX is read: a failure
+         * is never dropped for a byte whose meaning is unknown. */
         if (len != 10 && len != 11) return ST_DEC_BAD_LENGTH;
         add_code(out, ST_Q_PILOT_FAILURE, (int32_t)b[2]);
         break;

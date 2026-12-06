@@ -66,10 +66,10 @@ typedef enum {
     ST_Q_WIND_ALARM = 34,            /* code   wind alarm bits (66 XY, ST_WA_*), no path: the adapter raises notifications */
     ST_Q_ALARM_ACK = 35,             /* code   alarm acknowledged at an instrument (68 X, st_alarm_ack_t), no path */
     ST_Q_WAYPOINT_DEF_ID = 36,       /* text   waypoint of a definition (9E GG..JJ, last four characters), no path */
-    ST_Q_WAYPOINT_DEF_LAT_RAW = 37,  /* code   its latitude as sent (9E): +-(degrees * 10000 + minutes field), the field's
-                                      * scale is unknown (ST_CODEC_9E_RAW_DEG), - = south, no path */
-    ST_Q_WAYPOINT_DEF_LON_RAW = 38,  /* code   its longitude as sent (9E), the same, - = west, no path */
-    ST_Q_PILOT_FAILURE = 39,         /* code   course computer failure (83 XX, ST_PF_* bits; 0 = cleared), no path:
+    ST_Q_WAYPOINT_DEF_LATITUDE = 37, /* deg    its latitude (9E), + = north, no path: the adapter pairs it into
+                                      * navigation.courseRhumbline.nextPoint.position */
+    ST_Q_WAYPOINT_DEF_LONGITUDE = 38, /* deg   its longitude (9E), + = east, no path: paired as the latitude */
+    ST_Q_PILOT_FAILURE = 39,         /* code   course computer status (83 XX, ST_PF_* bits; 0 = nothing), no path:
                                       * the adapter raises notifications */
     ST_Q_COUNT
 } st_quantity_t;
@@ -124,18 +124,14 @@ typedef enum {
     ST_ACK_AWA_LOW = 11,
 } st_alarm_ack_t;
 
-/* Bits of ST_Q_PILOT_FAILURE (83 XX, Knauf). Never renumber. Other bits are
- * passed on as received; their meaning is unknown. */
+/* Bits of ST_Q_PILOT_FAILURE (83 XX). Never renumber. Other bits are passed
+ * on as received; their meaning is unknown. */
 enum {
-    ST_PF_AUTO_RELEASE = 0x01, /* auto release error (repeated once a second) */
-    ST_PF_DRIVE_STOPPED = 0x08, /* drive stopped */
+    ST_PF_AUTO_RELEASE = 0x01,  /* Knauf: auto release error (repeated once a second) */
+    ST_PF_TURN_CONFIRM = 0x02,  /* the autopilot waits for TRACK to confirm a turn (bus capture, dotnet/iot) */
+    ST_PF_TURN_PORT = 0x04,     /* with ST_PF_TURN_CONFIRM: the turn is to port, else to starboard */
+    ST_PF_DRIVE_STOPPED = 0x08, /* Knauf: drive stopped */
 };
-
-/* 9E raw position: ST_Q_WAYPOINT_DEF_LAT_RAW / _LON_RAW = sign * (degrees *
- * ST_CODEC_9E_RAW_DEG + field), field = the 13-bit minutes field (0..5999).
- * Knauf calls the field "min&sec" without a scale (1/100 minute as in 50/51,
- * or seconds?): it is not turned into a position until a bus capture shows it. */
-#define ST_CODEC_9E_RAW_DEG 10000
 
 /* What a value holds. NUMBER is 0, so a cleared value is the number 0. */
 typedef enum {

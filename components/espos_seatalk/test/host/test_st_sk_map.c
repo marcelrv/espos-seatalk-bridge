@@ -2082,10 +2082,12 @@ static void test_out_paths(void)
     CHECK_EQ_INT(st_sk_out_index(ST_SK_PATH_DEST_NAME), ST_SK_N_QPATHS + 2);
     CHECK_EQ_INT(st_sk_out_index(st_sk_arrival_path(ST_SK_ARR_CIRCLE)), ST_SK_N_QPATHS + 3);
     CHECK_EQ_INT(st_sk_out_index(st_sk_arrival_path(ST_SK_ARR_PERP)), ST_SK_N_QPATHS + 4);
+    CHECK_EQ_INT(st_sk_out_index(ST_SK_PATH_WP_POSITION), ST_SK_N_QPATHS + 5);
+    CHECK(strcmp(ST_SK_PATH_WP_POSITION, "navigation.courseRhumbline.nextPoint.position") == 0);
     /* then the alarm paths, in st_sk_alarm_t order */
     for (int a = 0; a < ST_SK_AL_N; a++) {
-        CHECK(st_sk_out_path(ST_SK_N_QPATHS + 5 + (size_t)a) == st_sk_alarm_path((st_sk_alarm_t)a));
-        CHECK_EQ_INT(st_sk_out_index(st_sk_alarm_path((st_sk_alarm_t)a)), ST_SK_N_QPATHS + 5 + a);
+        CHECK(st_sk_out_path(ST_SK_N_QPATHS + 6 + (size_t)a) == st_sk_alarm_path((st_sk_alarm_t)a));
+        CHECK_EQ_INT(st_sk_out_index(st_sk_alarm_path((st_sk_alarm_t)a)), ST_SK_N_QPATHS + 6 + a);
     }
     CHECK(strcmp(st_sk_out_path(ST_SK_N_OUT - 1), "notifications.mob") == 0);
     CHECK(st_sk_out_path(ST_SK_N_OUT) == NULL);
@@ -3098,6 +3100,12 @@ static void test_alarm_paths(void)
         {ST_SK_AL_DRIVE_STOPPED, "notifications.autopilot.PilotDriveStopped",
          "{\"state\":\"alarm\",\"method\":[\"visual\",\"sound\"],\"message\":\"Course computer failure: drive "
          "stopped\"}"},
+        {ST_SK_AL_TURN_PORT, "notifications.autopilot.PilotWayPointAdvancePort",
+         "{\"state\":\"alert\",\"method\":[\"visual\",\"sound\"],\"message\":\"Autopilot: press TRACK to confirm the "
+         "turn to port\"}"},
+        {ST_SK_AL_TURN_STBD, "notifications.autopilot.PilotWayPointAdvanceStbd",
+         "{\"state\":\"alert\",\"method\":[\"visual\",\"sound\"],\"message\":\"Autopilot: press TRACK to confirm the "
+         "turn to starboard\"}"},
         {ST_SK_AL_MOB, "notifications.mob",
          "{\"state\":\"emergency\",\"method\":[\"visual\",\"sound\"],\"message\":\"Man overboard\"}"},
     };
@@ -3181,6 +3189,14 @@ static void test_alarm_bits(void)
     CHECK_EQ_INT(st_sk_course_alarm_bits(0x09), AB(AUTO_RELEASE) | AB(DRIVE_STOPPED));
     CHECK_EQ_INT(st_sk_course_alarm_bits(0xF6), 0);
     CHECK_EQ_INT(st_sk_course_alarm_bits(0xFF), AB(AUTO_RELEASE) | AB(DRIVE_STOPPED));
+    CHECK_EQ_INT(st_sk_course_alarm_bits(0x06), 0); /* a turn confirmation is no failure */
+    /* 83: the turn confirmations (bus capture: 06 port, 02 starboard) */
+    CHECK_EQ_INT(st_sk_track_alarm_bits(0x00), 0);
+    CHECK_EQ_INT(st_sk_track_alarm_bits(0x06), AB(TURN_PORT));
+    CHECK_EQ_INT(st_sk_track_alarm_bits(0x02), AB(TURN_STBD));
+    CHECK_EQ_INT(st_sk_track_alarm_bits(0x04), 0); /* the side alone confirms nothing */
+    CHECK_EQ_INT(st_sk_track_alarm_bits(0x09), 0);
+    CHECK_EQ_INT(st_sk_track_alarm_bits(0xFF), AB(TURN_PORT));
 }
 
 static void test_alarm_notes(void)
@@ -3321,6 +3337,32 @@ static void test_alarm_notes(void)
     CHECK(st_sk_alarms_stop(&a, ST_SK_ALG_COURSE, n));
     ALARMS(0, AB(AUTO_RELEASE));
     CHECK(a.raised[ST_SK_AL_SHALLOW]);
+
+    /* 83 turn confirmations: their own group with a 5 s hold, since the
+     * autopilot stops sending 83 once the turn is confirmed (bus capture);
+     * the side can change; the failures are untouched */
+    CHECK_EQ_INT(ST_SK_TRACK_ALARM_HOLD_MS, 5000);
+    memset(&a, 0, sizeof a);
+    update_ok(&a, ST_SK_ALG_COURSE, st_sk_course_alarm_bits(0x07), 0, n);
+    ALARMS(AB(AUTO_RELEASE), 0);
+    update_ok(&a, ST_SK_ALG_TRACK, st_sk_track_alarm_bits(0x07), 0, n);
+    ALARMS(AB(TURN_PORT), 0);
+    update_ok(&a, ST_SK_ALG_TRACK, st_sk_track_alarm_bits(0x06), 1000, n);
+    ALARMS(0, 0);
+    update_ok(&a, ST_SK_ALG_TRACK, st_sk_track_alarm_bits(0x02), 2000, n);
+    ALARMS(AB(TURN_STBD), AB(TURN_PORT));
+    update_ok(&a, ST_SK_ALG_COURSE, st_sk_course_alarm_bits(0x01), 6000, n); /* keeps the failure group alive */
+    CHECK(!st_sk_alarms_expire(&a, 7000, n));
+    CHECK(st_sk_alarms_expire(&a, 7001, n)); /* 5 s without a TRACK update */
+    ALARMS(0, AB(TURN_STBD));
+    CHECK(a.raised[ST_SK_AL_AUTO_RELEASE]);
+    update_ok(&a, ST_SK_ALG_TRACK, st_sk_track_alarm_bits(0x00), 8000, n); /* 83 00 */
+    ALARMS(0, 0);
+    update_ok(&a, ST_SK_ALG_TRACK, st_sk_track_alarm_bits(0x06), 9000, n);
+    ALARMS(AB(TURN_PORT), 0);
+    CHECK(st_sk_alarms_stop(&a, ST_SK_ALG_TRACK, n)); /* track_confirm turned off */
+    ALARMS(0, AB(TURN_PORT));
+    CHECK(a.raised[ST_SK_AL_AUTO_RELEASE]);
 
     /* bad arguments */
     update_ok(&a, ST_SK_ALG_N, depth, 0, n);
@@ -3466,6 +3508,7 @@ static void test_alarm_stop(void)
     CHECK_EQ_INT(st_sk_alarm_group_of(0x83), ST_SK_ALG_COURSE);
     CHECK_EQ_INT(st_sk_alarm_group_of(0x6E), ST_SK_ALG_MOB);
     CHECK_EQ_INT(st_sk_alarm_group_of(0x9E), -1);
+    CHECK(ST_SK_ALG_TRACK != ST_SK_ALG_COURSE); /* 83's second group, gated in st_sk.c */
     CHECK_EQ_INT(st_sk_alarm_group_of(0x68), -1); /* only silences */
     CHECK_EQ_INT(st_sk_alarm_group_of(0x36), -1); /* only clears man overboard */
     CHECK_EQ_INT(st_sk_alarm_group_of(0xA2), -1);
@@ -4108,8 +4151,9 @@ static void test_descriptor_matches_codec(void)
             }
             /* A2 is off by default: its notifications share the course provider's paths.
              * The firmware's fallback for an unreadable setting is the same. */
-            CHECK(line_has(m, tab[i].cmd == 0xA2 ? "\"default\": \"off\"" : "\"default\": \"auto\""));
-            CHECK_EQ_INT(st_sk_default_mode(tab[i].cmd), tab[i].cmd == 0xA2 ? ST_MODE_OFF : ST_MODE_AUTO);
+            const bool off = tab[i].cmd == 0xA2 || tab[i].cmd == 0x9E; /* course provider paths */
+            CHECK(line_has(m, off ? "\"default\": \"off\"" : "\"default\": \"auto\""));
+            CHECK_EQ_INT(st_sk_default_mode(tab[i].cmd), off ? ST_MODE_OFF : ST_MODE_AUTO);
             CHECK(line_has(m, st_sk_default_mode(tab[i].cmd) == ST_MODE_OFF ? "\"default\": \"off\""
                                                                             : "\"default\": \"auto\""));
             CHECK(line_has(m, grp));
@@ -4159,16 +4203,21 @@ static void test_descriptor_matches_codec(void)
     }
 
     /* Sending 30 from Signal K: its own switch, off by default, in 30's group. */
+    /* 83's turn confirmations: their own switch, off by default, in 83's group. */
+    k = find_key_line("track_confirm");
+    CHECK(k && line_has(k, "\"type\": \"bool\"") && line_has(k, "\"default\": false") &&
+          line_has(k, "\"group\": \"83 course_computer\""));
+
     k = find_key_line("lamp_put");
     CHECK(k && line_has(k, "\"type\": \"bool\"") && line_has(k, "\"default\": false") &&
           line_has(k, "\"group\": \"30 lamp\""));
 
-    /* Key count: 4 general + 2 substitutes + 1 lamp switch + 35 modes + 21 periods + 15 sources. */
+    /* Key count: 4 general + 2 substitutes + 2 switches (lamp, turn confirmations) + 35 modes + 21 periods + 15 sources. */
     int keys = 0;
     for (const char *p = s_json; (p = strstr(p, "{\"name\": \"")) != NULL; p++) {
         keys++;
     }
-    CHECK_EQ_INT(keys, 4 + 2 + 1 + 35 + 21 + 15);
+    CHECK_EQ_INT(keys, 4 + 2 + 2 + 35 + 21 + 15);
     free(s_json);
 }
 

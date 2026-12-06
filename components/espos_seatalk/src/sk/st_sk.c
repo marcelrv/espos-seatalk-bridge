@@ -155,11 +155,15 @@ static st_sk_alarms_t s_alarms;
  * arrival state and nothing is restated. Off until the config says otherwise,
  * like m_a2's default. */
 static bool s_a2_on;
-/* The datagram that raises an alarm group is not off (m_00, m_66, m_84, m_6e;
+/* The datagram that raises an alarm group is not off (m_00, m_66, m_83, m_84, m_6e;
  * st_sk_alarm_group_of()). Guarded by s_note_mtx. While false, no datagram
  * updates the group and nothing of it is restated. Off until the config is
  * applied (their default is auto). */
 static bool s_alg_on[ST_SK_ALG_N];
+/* Config "track_confirm" (off by default): with it, 83's turn confirmations
+ * are raised too (s_alg_on[ST_SK_ALG_TRACK] = m_83 forwards && this). Config
+ * task only. */
+static bool s_track_cfg;
 
 /* Lamp level (30). s_lamp_put mirrors config "lamp_put" (off by default);
  * s_lamp_level is the last level seen on the bus or sent from a PUT, -1 while
@@ -254,11 +258,12 @@ static void lamp_set(int level)
 }
 
 /* Latitude/longitude (50, 51), raw position (58), time (54) and date (56):
- * they only make a Signal K value when paired, see st_sk_map.h. */
+ * they only make a Signal K value when paired, see st_sk_map.h. The waypoint
+ * position of a 9E has both halves in one datagram. */
 static void on_gnss(const st_decoded_t *dec)
 {
     const int64_t now_ms = esp_timer_get_time() / 1000;
-    const st_value_t *raw_lat = NULL, *raw_lon = NULL;
+    const st_value_t *raw_lat = NULL, *raw_lon = NULL, *wp_lat = NULL, *wp_lon = NULL;
     char json[ST_SK_JSON_POSITION_MAX];
     for (uint8_t i = 0; i < dec->n && i < ST_DEC_MAX_VALUES; i++) {
         const st_value_t *v = &dec->v[i];
@@ -274,6 +279,10 @@ static void on_gnss(const st_decoded_t *dec)
             raw_lat = v;
         } else if (v->q == ST_Q_LONGITUDE_RAW && v->kind == ST_V_NUMBER) {
             raw_lon = v;
+        } else if (v->q == ST_Q_WAYPOINT_DEF_LATITUDE && v->kind == ST_V_NUMBER) {
+            wp_lat = v;
+        } else if (v->q == ST_Q_WAYPOINT_DEF_LONGITUDE && v->kind == ST_V_NUMBER) {
+            wp_lon = v;
         } else if (v->q == ST_Q_DATE && v->kind == ST_V_DATE) {
             st_sk_datetime_date(&s_dt, v->date.year, v->date.month, v->date.day, now_ms);
         } else if (v->q == ST_Q_TIME && v->kind == ST_V_TIME) {
@@ -282,6 +291,9 @@ static void on_gnss(const st_decoded_t *dec)
                 publish_json_counted(ST_SK_PATH_DATETIME, dt);
             }
         }
+    }
+    if (wp_lat && wp_lon && st_sk_format_position(wp_lat->value, wp_lon->value, json, sizeof json)) {
+        publish_json_counted(ST_SK_PATH_WP_POSITION, json); /* 9E: both halves in one datagram */
     }
     if (raw_lat && raw_lon && st_sk_pair_raw_due(&s_pair, now_ms) &&
         st_sk_format_position(raw_lat->value, raw_lon->value, json, sizeof json)) {
@@ -457,6 +469,10 @@ static void on_alarms(uint8_t cmd, const st_decoded_t *dec, int64_t now_ms)
             return;
         }
         st_sk_alarms_update(&s_alarms, ST_SK_ALG_COURSE, st_sk_course_alarm_bits(code->code), now_ms, note);
+        if (s_alg_on[ST_SK_ALG_TRACK]) {
+            publish_alarms(note);
+            st_sk_alarms_update(&s_alarms, ST_SK_ALG_TRACK, st_sk_track_alarm_bits(code->code), now_ms, note);
+        }
         break;
     case 0x68:
         if (!code || code->q != ST_Q_ALARM_ACK || !st_sk_alarms_ack(&s_alarms, code->code, note)) {
@@ -598,6 +614,15 @@ static void set_note_on(uint8_t cmd, bool on)
         if (st_sk_alarms_stop(&s_alarms, (st_sk_alg_t)st_sk_alarm_group_of(cmd), al)) {
             publish_alarms(al);
         }
+    }
+    if (cmd == 0x83) {
+        /* the turn confirmations: m_83 and track_confirm together */
+        const bool track = on && s_track_cfg;
+        st_sk_note_t al[ST_SK_AL_N];
+        if (!track && s_alg_on[ST_SK_ALG_TRACK] && st_sk_alarms_stop(&s_alarms, ST_SK_ALG_TRACK, al)) {
+            publish_alarms(al);
+        }
+        s_alg_on[ST_SK_ALG_TRACK] = track;
     }
     xSemaphoreGive(s_note_mtx);
 }
@@ -1125,6 +1150,11 @@ static void apply_config(void)
 
     /* Lamp level PUT: the handler exists only while it is on, so a PUT to a
      * bridge with it off is answered 405 by espos_sk. */
+    /* 83's turn confirmations: applied with m_83 below (set_note_on()). */
+    bool track_confirm = false;
+    (void)espos_config_get_bool(CFG_NS, "track_confirm", &track_confirm);
+    s_track_cfg = track_confirm;
+
     bool lamp_put = false;
     (void)espos_config_get_bool(CFG_NS, "lamp_put", &lamp_put);
     s_lamp_put = lamp_put;
@@ -1273,7 +1303,7 @@ static void check_descriptor(void)
         }
     }
     static const char *const extra[] = {"idle_us", "jitter_us", "stale_ms", "mag_fallback", "stw_from_sog",
-                                        "hdg_from_cog", "lamp_put"};
+                                        "hdg_from_cog", "lamp_put", "track_confirm"};
     for (size_t i = 0; i < sizeof extra / sizeof extra[0]; i++) {
         if (!espos_config_find_key(ns, extra[i])) {
             ESP_LOGE(TAG, "descriptor lacks key %s", extra[i]);

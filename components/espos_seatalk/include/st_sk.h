@@ -94,7 +94,7 @@ typedef struct {
  * also before st_sk_start() (all zero); 0 rows in builds without the
  * adapter. ST_SK_MAX_IN_PATHS / ST_SK_MAX_OUT_PATHS are always enough. */
 #define ST_SK_MAX_IN_PATHS 33
-#define ST_SK_MAX_OUT_PATHS 42
+#define ST_SK_MAX_OUT_PATHS 45
 size_t st_sk_get_in_stats(st_sk_in_stats_t *out, size_t max);
 size_t st_sk_get_out_stats(st_sk_out_stats_t *out, size_t max);
 
