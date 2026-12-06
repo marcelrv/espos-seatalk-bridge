@@ -423,14 +423,15 @@ static void publish_mob_clear(int64_t now_ms)
     st_sk_alarms_mob_sent(&s_alarms, ok);
 }
 
-/* Depth (00), wind (66) and autopilot (84) alarms, their acknowledgement (68)
- * and man overboard (6E, 36). */
+/* Depth (00), wind (66), course computer (83) and autopilot (84) alarms, their
+ * acknowledgement (68) and man overboard (6E, 36). */
 static void on_alarms(uint8_t cmd, const st_decoded_t *dec, int64_t now_ms)
 {
     st_sk_note_t note[ST_SK_AL_N];
     const st_value_t *code = NULL;
     for (uint8_t i = 0; i < dec->n && i < ST_DEC_MAX_VALUES; i++) {
-        if ((dec->v[i].q == ST_Q_WIND_ALARM || dec->v[i].q == ST_Q_ALARM_ACK) && dec->v[i].kind == ST_V_CODE) {
+        if ((dec->v[i].q == ST_Q_WIND_ALARM || dec->v[i].q == ST_Q_ALARM_ACK || dec->v[i].q == ST_Q_PILOT_FAILURE) &&
+            dec->v[i].kind == ST_V_CODE) {
             code = &dec->v[i];
         }
     }
@@ -450,6 +451,12 @@ static void on_alarms(uint8_t cmd, const st_decoded_t *dec, int64_t now_ms)
             return;
         }
         st_sk_alarms_update(&s_alarms, ST_SK_ALG_WIND, st_sk_wind_alarm_bits(code->code), now_ms, note);
+        break;
+    case 0x83:
+        if (!code || code->q != ST_Q_PILOT_FAILURE) {
+            return;
+        }
+        st_sk_alarms_update(&s_alarms, ST_SK_ALG_COURSE, st_sk_course_alarm_bits(code->code), now_ms, note);
         break;
     case 0x68:
         if (!code || code->q != ST_Q_ALARM_ACK || !st_sk_alarms_ack(&s_alarms, code->code, note)) {
@@ -558,7 +565,7 @@ static void notification_housekeeping(int64_t now_ms)
 }
 
 /* Which notification gate the mode of cmd sets: s_a2_on for A2, the alarm
- * group's s_alg_on for 00, 66, 84 and 6E, else NULL. */
+ * group's s_alg_on for 00, 66, 83, 84 and 6E, else NULL. */
 static bool *note_gate(uint8_t cmd)
 {
     if (cmd == 0xA2) {

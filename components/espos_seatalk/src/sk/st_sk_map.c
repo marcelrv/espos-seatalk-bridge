@@ -1936,7 +1936,7 @@ size_t st_sk_format_arrival(st_sk_arr_t which, st_sk_note_t note, const char *id
     return n;
 }
 
-/* ------------------------------------- alarms (00, 66, 84) and MOB (6E, 36) */
+/* --------------------------------- alarms (00, 66, 83, 84) and MOB (6E, 36) */
 
 static const struct {
     st_sk_alg_t group;
@@ -1956,6 +1956,10 @@ static const struct {
     [ST_SK_AL_TWS_HIGH] = {ST_SK_ALG_WIND, "notifications.instrument.TWSHigh", "True wind speed high"},
     [ST_SK_AL_OFF_COURSE] = {ST_SK_ALG_PILOT, "notifications.steering.autopilot.heading", "Off course"},
     [ST_SK_AL_WIND_SHIFT] = {ST_SK_ALG_PILOT, "notifications.steering.autopilot.wind", "Wind shift"},
+    [ST_SK_AL_AUTO_RELEASE] = {ST_SK_ALG_COURSE, "notifications.autopilot.PilotAutoRelease",
+                               "Course computer failure: auto release error"},
+    [ST_SK_AL_DRIVE_STOPPED] = {ST_SK_ALG_COURSE, "notifications.autopilot.PilotDriveStopped",
+                                "Course computer failure: drive stopped"},
     [ST_SK_AL_MOB] = {ST_SK_ALG_MOB, "notifications.mob", "Man overboard"},
 };
 
@@ -1964,6 +1968,7 @@ static const int64_t k_alarm_hold_ms[ST_SK_ALG_N] = {
     [ST_SK_ALG_DEPTH] = ST_SK_DEPTH_ALARM_HOLD_MS,
     [ST_SK_ALG_WIND] = ST_SK_WIND_ALARM_HOLD_MS,
     [ST_SK_ALG_PILOT] = ST_SK_PILOT_ALARM_HOLD_MS,
+    [ST_SK_ALG_COURSE] = ST_SK_COURSE_ALARM_HOLD_MS,
     [ST_SK_ALG_MOB] = 0,
 };
 
@@ -2368,6 +2373,7 @@ int st_sk_alarm_group_of(uint8_t cmd)
     switch (cmd) {
     case 0x00: return ST_SK_ALG_DEPTH;
     case 0x66: return ST_SK_ALG_WIND;
+    case 0x83: return ST_SK_ALG_COURSE;
     case 0x84: return ST_SK_ALG_PILOT;
     case 0x6E: return ST_SK_ALG_MOB;
     default: return -1;
@@ -2430,6 +2436,12 @@ uint32_t st_sk_wind_alarm_bits(int32_t code)
         }
     }
     return bits;
+}
+
+uint32_t st_sk_course_alarm_bits(int32_t code)
+{
+    return ((code & ST_PF_AUTO_RELEASE) ? ST_SK_ALARM_BIT(ST_SK_AL_AUTO_RELEASE) : 0u) |
+           ((code & ST_PF_DRIVE_STOPPED) ? ST_SK_ALARM_BIT(ST_SK_AL_DRIVE_STOPPED) : 0u);
 }
 
 const char *st_sk_alarm_path(st_sk_alarm_t which)

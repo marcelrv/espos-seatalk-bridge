@@ -3092,6 +3092,12 @@ static void test_alarm_paths(void)
          "{\"state\":\"alarm\",\"method\":[\"visual\",\"sound\"],\"message\":\"Off course\"}"},
         {ST_SK_AL_WIND_SHIFT, "notifications.steering.autopilot.wind",
          "{\"state\":\"alarm\",\"method\":[\"visual\",\"sound\"],\"message\":\"Wind shift\"}"},
+        {ST_SK_AL_AUTO_RELEASE, "notifications.autopilot.PilotAutoRelease",
+         "{\"state\":\"alarm\",\"method\":[\"visual\",\"sound\"],\"message\":\"Course computer failure: auto release "
+         "error\"}"},
+        {ST_SK_AL_DRIVE_STOPPED, "notifications.autopilot.PilotDriveStopped",
+         "{\"state\":\"alarm\",\"method\":[\"visual\",\"sound\"],\"message\":\"Course computer failure: drive "
+         "stopped\"}"},
         {ST_SK_AL_MOB, "notifications.mob",
          "{\"state\":\"emergency\",\"method\":[\"visual\",\"sound\"],\"message\":\"Man overboard\"}"},
     };
@@ -3168,6 +3174,13 @@ static void test_alarm_bits(void)
     CHECK_EQ_INT(st_sk_wind_alarm_bits(0xFF), AB(AWA_LOW) | AB(AWA_HIGH) | AB(AWS_LOW) | AB(AWS_HIGH) |
                                                   AB(TWA_LOW) | AB(TWA_HIGH) | AB(TWS_LOW) | AB(TWS_HIGH));
     CHECK_EQ_INT(st_sk_wind_alarm_bits(0x100), 0); /* only XY */
+    /* 83: Knauf's XX 1 and 8; the other bits are not alarms */
+    CHECK_EQ_INT(st_sk_course_alarm_bits(0x00), 0);
+    CHECK_EQ_INT(st_sk_course_alarm_bits(ST_PF_AUTO_RELEASE), AB(AUTO_RELEASE));
+    CHECK_EQ_INT(st_sk_course_alarm_bits(ST_PF_DRIVE_STOPPED), AB(DRIVE_STOPPED));
+    CHECK_EQ_INT(st_sk_course_alarm_bits(0x09), AB(AUTO_RELEASE) | AB(DRIVE_STOPPED));
+    CHECK_EQ_INT(st_sk_course_alarm_bits(0xF6), 0);
+    CHECK_EQ_INT(st_sk_course_alarm_bits(0xFF), AB(AUTO_RELEASE) | AB(DRIVE_STOPPED));
 }
 
 static void test_alarm_notes(void)
@@ -3268,6 +3281,46 @@ static void test_alarm_notes(void)
     ALARMS(0, AB(OFF_COURSE));
     CHECK(st_sk_alarms_expire(&a, 11001, n));
     ALARMS(0, AB(WIND_SHIFT));
+
+    /* 83: course computer failures, cleared by XX 0 or after 30 s without 83;
+     * the other groups are untouched */
+    CHECK_EQ_INT(ST_SK_COURSE_ALARM_HOLD_MS, 30000);
+    memset(&a, 0, sizeof a);
+    update_ok(&a, ST_SK_ALG_COURSE, st_sk_course_alarm_bits(0x00), 0, n); /* after power-up */
+    ALARMS(0, 0);
+    update_ok(&a, ST_SK_ALG_DEPTH, AB(SHALLOW), 0, n);
+    ALARMS(AB(SHALLOW), 0);
+    update_ok(&a, ST_SK_ALG_COURSE, st_sk_course_alarm_bits(ST_PF_AUTO_RELEASE), 1000, n);
+    ALARMS(AB(AUTO_RELEASE), 0);
+    update_ok(&a, ST_SK_ALG_COURSE, st_sk_course_alarm_bits(ST_PF_AUTO_RELEASE), 2000, n); /* repeats */
+    ALARMS(0, 0);
+    update_ok(&a, ST_SK_ALG_COURSE, st_sk_course_alarm_bits(ST_PF_DRIVE_STOPPED), 3000, n);
+    ALARMS(AB(DRIVE_STOPPED), AB(AUTO_RELEASE));
+    update_ok(&a, ST_SK_ALG_COURSE, st_sk_course_alarm_bits(0x00), 4000, n); /* cleared */
+    ALARMS(0, AB(DRIVE_STOPPED));
+    CHECK(a.raised[ST_SK_AL_SHALLOW]);
+    update_ok(&a, ST_SK_ALG_DEPTH, AB(SHALLOW), 4000, n);
+    update_ok(&a, ST_SK_ALG_COURSE, st_sk_course_alarm_bits(ST_PF_DRIVE_STOPPED), 5000, n);
+    ALARMS(AB(DRIVE_STOPPED), 0);
+    update_ok(&a, ST_SK_ALG_DEPTH, AB(SHALLOW), 13000, n);
+    update_ok(&a, ST_SK_ALG_DEPTH, AB(SHALLOW), 25000, n);
+    CHECK(!st_sk_alarms_expire(&a, 35000, n)); /* 30 s since the last 83: still held */
+    ALARMS(0, 0);
+    update_ok(&a, ST_SK_ALG_DEPTH, AB(SHALLOW), 35000, n);
+    CHECK(st_sk_alarms_expire(&a, 35001, n)); /* the course computer went quiet */
+    ALARMS(0, AB(DRIVE_STOPPED));
+    CHECK(a.raised[ST_SK_AL_SHALLOW]);
+    /* a 68 acknowledgement has no code for these: it does not silence them */
+    update_ok(&a, ST_SK_ALG_COURSE, st_sk_course_alarm_bits(ST_PF_AUTO_RELEASE), 36000, n);
+    ALARMS(AB(AUTO_RELEASE), 0);
+    for (int32_t c = ST_ACK_SHALLOW + 1; c <= ST_ACK_AWA_LOW; c++) {
+        CHECK(!st_sk_alarms_ack(&a, c, n));
+    }
+    CHECK(!a.silenced[ST_SK_AL_AUTO_RELEASE]);
+    /* turned off: cleared at once, the other groups untouched */
+    CHECK(st_sk_alarms_stop(&a, ST_SK_ALG_COURSE, n));
+    ALARMS(0, AB(AUTO_RELEASE));
+    CHECK(a.raised[ST_SK_AL_SHALLOW]);
 
     /* bad arguments */
     update_ok(&a, ST_SK_ALG_N, depth, 0, n);
@@ -3410,7 +3463,9 @@ static void test_alarm_stop(void)
     CHECK_EQ_INT(st_sk_alarm_group_of(0x00), ST_SK_ALG_DEPTH);
     CHECK_EQ_INT(st_sk_alarm_group_of(0x66), ST_SK_ALG_WIND);
     CHECK_EQ_INT(st_sk_alarm_group_of(0x84), ST_SK_ALG_PILOT);
+    CHECK_EQ_INT(st_sk_alarm_group_of(0x83), ST_SK_ALG_COURSE);
     CHECK_EQ_INT(st_sk_alarm_group_of(0x6E), ST_SK_ALG_MOB);
+    CHECK_EQ_INT(st_sk_alarm_group_of(0x9E), -1);
     CHECK_EQ_INT(st_sk_alarm_group_of(0x68), -1); /* only silences */
     CHECK_EQ_INT(st_sk_alarm_group_of(0x36), -1); /* only clears man overboard */
     CHECK_EQ_INT(st_sk_alarm_group_of(0xA2), -1);
