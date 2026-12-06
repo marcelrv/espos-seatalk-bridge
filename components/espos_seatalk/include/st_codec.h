@@ -65,6 +65,12 @@ typedef enum {
     ST_Q_ARRIVAL_WAYPOINT = 33,      /* text   waypoint of an arrival (A2 WW..ZZ), no path: in the notification message */
     ST_Q_WIND_ALARM = 34,            /* code   wind alarm bits (66 XY, ST_WA_*), no path: the adapter raises notifications */
     ST_Q_ALARM_ACK = 35,             /* code   alarm acknowledged at an instrument (68 X, st_alarm_ack_t), no path */
+    ST_Q_WAYPOINT_DEF_ID = 36,       /* text   waypoint of a definition (9E GG..JJ, last four characters), no path */
+    ST_Q_WAYPOINT_DEF_LAT_RAW = 37,  /* code   its latitude as sent (9E): +-(degrees * 10000 + minutes field), the field's
+                                      * scale is unknown (ST_CODEC_9E_RAW_DEG), - = south, no path */
+    ST_Q_WAYPOINT_DEF_LON_RAW = 38,  /* code   its longitude as sent (9E), the same, - = west, no path */
+    ST_Q_PILOT_FAILURE = 39,         /* code   course computer failure (83 XX, ST_PF_* bits; 0 = cleared), no path:
+                                      * the adapter raises notifications */
     ST_Q_COUNT
 } st_quantity_t;
 
@@ -118,6 +124,19 @@ typedef enum {
     ST_ACK_AWA_LOW = 11,
 } st_alarm_ack_t;
 
+/* Bits of ST_Q_PILOT_FAILURE (83 XX, Knauf). Never renumber. Other bits are
+ * passed on as received; their meaning is unknown. */
+enum {
+    ST_PF_AUTO_RELEASE = 0x01, /* auto release error (repeated once a second) */
+    ST_PF_DRIVE_STOPPED = 0x08, /* drive stopped */
+};
+
+/* 9E raw position: ST_Q_WAYPOINT_DEF_LAT_RAW / _LON_RAW = sign * (degrees *
+ * ST_CODEC_9E_RAW_DEG + field), field = the 13-bit minutes field (0..5999).
+ * Knauf calls the field "min&sec" without a scale (1/100 minute as in 50/51,
+ * or seconds?): it is not turned into a position until a bus capture shows it. */
+#define ST_CODEC_9E_RAW_DEG 10000
+
 /* What a value holds. NUMBER is 0, so a cleared value is the number 0. */
 typedef enum {
     ST_V_NUMBER = 0, /* value */
@@ -164,7 +183,9 @@ enum {
                                       a value out of range (then n = 0); A1, A2: a character that is not
                                       printable ASCII, or an unknown record type (then n = 0, and no
                                       A2 flags); 36: not 36 00 01 (then no ST_DF_MOB_CANCEL); 66: a high
-                                      nibble in byte 1; 68: an unknown alarm type (both then n = 0) */
+                                      nibble in byte 1; 68: an unknown alarm type (both then n = 0); 9E: a
+                                      position out of range or a character that is not printable ASCII
+                                      (then n = 0) */
     ST_DF_TURNING_RIGHT = 0x0100,    /* 9C, 84, 95 U&8 */
     ST_DF_OFF_COURSE = 0x0200,       /* 84 M&4 */
     ST_DF_WIND_SHIFT = 0x0400,       /* 84 M&8 */

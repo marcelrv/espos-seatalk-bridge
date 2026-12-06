@@ -480,7 +480,7 @@ static void test_table(void)
     st_decoded_t d;
     uint8_t b[8] = {0x87, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
 
-    CHECK_EQ_INT(n, 33);
+    CHECK_EQ_INT(n, 35);
     for (i = 0; i < n; i++) {
         uint8_t o[18];
         uint8_t len;
@@ -556,7 +556,11 @@ static void test_table(void)
     CHECK_EQ_INT(ST_Q_ARRIVAL_WAYPOINT, 33);
     CHECK_EQ_INT(ST_Q_WIND_ALARM, 34);
     CHECK_EQ_INT(ST_Q_ALARM_ACK, 35);
-    CHECK_EQ_INT(ST_Q_COUNT, 36);
+    CHECK_EQ_INT(ST_Q_WAYPOINT_DEF_ID, 36);
+    CHECK_EQ_INT(ST_Q_WAYPOINT_DEF_LAT_RAW, 37);
+    CHECK_EQ_INT(ST_Q_WAYPOINT_DEF_LON_RAW, 38);
+    CHECK_EQ_INT(ST_Q_PILOT_FAILURE, 39);
+    CHECK_EQ_INT(ST_Q_COUNT, 40);
     CHECK_EQ_INT(ST_DEST_SINGLE, 0);
     CHECK_EQ_INT(ST_DEST_FIRST, 1);
     CHECK_EQ_INT(ST_DEST_LAST, 3);
@@ -591,6 +595,10 @@ static void test_table(void)
     CHECK(strcmp(st_quantity_name(ST_Q_ARRIVAL_WAYPOINT), "arrival_waypoint") == 0);
     CHECK(strcmp(st_quantity_name(ST_Q_WIND_ALARM), "wind_alarm") == 0);
     CHECK(strcmp(st_quantity_name(ST_Q_ALARM_ACK), "alarm_ack") == 0);
+    CHECK(strcmp(st_quantity_name(ST_Q_WAYPOINT_DEF_ID), "waypoint_def_id") == 0);
+    CHECK(strcmp(st_quantity_name(ST_Q_WAYPOINT_DEF_LAT_RAW), "waypoint_def_lat_raw") == 0);
+    CHECK(strcmp(st_quantity_name(ST_Q_WAYPOINT_DEF_LON_RAW), "waypoint_def_lon_raw") == 0);
+    CHECK(strcmp(st_quantity_name(ST_Q_PILOT_FAILURE), "pilot_failure") == 0);
     CHECK(strcmp(st_quantity_name(ST_Q_COUNT), "?") == 0);
     CHECK(strcmp(st_quantity_name((st_quantity_t)99), "?") == 0);
 }
@@ -617,6 +625,16 @@ static uint8_t sample_dgram(uint8_t cmd, uint8_t *o)
     static const uint8_t mob_cancel[] = {0x36, 0x00, 0x01};
     static const uint8_t wind_alarm[] = {0x66, 0x00, 0x81};
     static const uint8_t ack[] = {0x68, 0x41, 0x15, 0x00};
+    static const uint8_t ccf[] = {0x83, 0x07, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00};
+    static const uint8_t wpdef[] = {0x9E, 0xFC, 0x49, 0x49, 0x03, 0x34, 0xEA, 0x0B, 0x04, 0xC8, 0x94, 'W', 'P', '1', '2'};
+    if (cmd == 0x83) {
+        memcpy(o, ccf, sizeof ccf);
+        return sizeof ccf;
+    }
+    if (cmd == 0x9E) {
+        memcpy(o, wpdef, sizeof wpdef);
+        return sizeof wpdef;
+    }
     if (cmd == 0x6E) {
         memcpy(o, mob, sizeof mob);
         return sizeof mob;
@@ -721,6 +739,10 @@ static void test_result_shape(void)
             CHECK_EQ_INT(d.v[k].kind, d.v[k].q == ST_Q_AUTOPILOT_STATE   ? ST_V_CODE
                                       : d.v[k].q == ST_Q_WIND_ALARM      ? ST_V_CODE
                                       : d.v[k].q == ST_Q_ALARM_ACK       ? ST_V_CODE
+                                      : d.v[k].q == ST_Q_PILOT_FAILURE   ? ST_V_CODE
+                                      : d.v[k].q == ST_Q_WAYPOINT_DEF_LAT_RAW ? ST_V_CODE
+                                      : d.v[k].q == ST_Q_WAYPOINT_DEF_LON_RAW ? ST_V_CODE
+                                      : d.v[k].q == ST_Q_WAYPOINT_DEF_ID ? ST_V_TEXT
                                       : d.v[k].q == ST_Q_DEST_NAME_RECORD ? ST_V_CODE
                                       : d.v[k].q == ST_Q_WAYPOINT_NAME   ? ST_V_TEXT
                                       : d.v[k].q == ST_Q_DEST_NAME_PART  ? ST_V_TEXT
@@ -743,7 +765,11 @@ static void test_result_shape(void)
             CHECK_EQ_INT(d.n, 3);
             for (k = 0; k < 3; k++) CHECK_EQ_INT(d.v[k].q, t[i].q[k]);
         }
-        if (t[i].cmd == 0xA2 || t[i].cmd == 0x66 || t[i].cmd == 0x68) CHECK_EQ_INT(d.n, 1);
+        if (t[i].cmd == 0xA2 || t[i].cmd == 0x66 || t[i].cmd == 0x68 || t[i].cmd == 0x83) CHECK_EQ_INT(d.n, 1);
+        if (t[i].cmd == 0x9E) {
+            CHECK_EQ_INT(d.n, 3);
+            for (k = 0; k < 3; k++) CHECK_EQ_INT(d.v[k].q, t[i].q[k]);
+        }
         if (t[i].cmd == 0x50 || t[i].cmd == 0x51 || t[i].cmd == 0x54 || t[i].cmd == 0x56) CHECK_EQ_INT(d.n, 1);
         for (; k < ST_DEC_MAX_VALUES; k++) {
             CHECK_EQ_INT(d.v[k].q, ST_Q_NONE);
@@ -1835,6 +1861,168 @@ static void test_mob(void)
         b[3] = 0;
         CHECK_EQ_INT(dec(b, 4, &d), ST_DEC_BAD_LENGTH);
     }
+}
+
+/* 83 07 XX 00 00 00 00 00 80 00 00: XX is the code; 10 or 11 bytes. */
+static void test_course_computer(void)
+{
+    st_decoded_t d;
+    uint8_t b[13] = {0x83, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00};
+    check_info(0x83, 0, "course_computer", ST_Q_PILOT_FAILURE, __LINE__);
+    CHECK_EQ_INT(ST_PF_AUTO_RELEASE, 0x01);
+    CHECK_EQ_INT(ST_PF_DRIVE_STOPPED, 0x08);
+
+    /* Knauf's three values, and every other one passed on as received, in
+     * both lengths (attribute 07 = 10 bytes; Knauf prints 11) */
+    for (unsigned len = 10; len <= 11; len++) {
+        b[1] = (uint8_t)(len - 3);
+        for (unsigned xx = 0; xx < 256; xx++) {
+            b[2] = (uint8_t)xx;
+            memset(&d, 0xFF, sizeof d);
+            CHECK_EQ_INT(dec(b, (uint8_t)len, &d), ST_DEC_OK);
+            CHECK_EQ_INT(d.n, 1);
+            CHECK_EQ_INT(d.flags, 0);
+            CHECK_EQ_INT(d.v[0].q, ST_Q_PILOT_FAILURE);
+            CHECK_EQ_INT(d.v[0].kind, ST_V_CODE);
+            CHECK_EQ_INT(d.v[0].code, (int32_t)xx);
+        }
+    }
+    /* the other bytes are ignored: a failure is never dropped for them */
+    b[2] = ST_PF_DRIVE_STOPPED;
+    for (unsigned i = 3; i < 10; i++) {
+        memset(&b[3], 0, 8);
+        b[i] = 0xA5;
+        CHECK_EQ_INT(dec(b, 10, &d), ST_DEC_OK);
+        CHECK_EQ_INT(d.n, 1);
+        CHECK_EQ_INT(d.v[0].code, ST_PF_DRIVE_STOPPED);
+    }
+    b[1] = 0x57; /* a high nibble in the attribute byte, too */
+    CHECK_EQ_INT(dec(b, 10, &d), ST_DEC_OK);
+    CHECK_EQ_INT(d.v[0].code, ST_PF_DRIVE_STOPPED);
+    /* wrong lengths */
+    CHECK_EQ_INT(dec(b, 3, &d), ST_DEC_BAD_LENGTH);
+    CHECK_EQ_INT(dec(b, 9, &d), ST_DEC_BAD_LENGTH);
+    CHECK_EQ_INT(dec(b, 12, &d), ST_DEC_BAD_LENGTH);
+    /* st_link cuts at the attribute: 07 is 10 bytes, 08 is 11 */
+    CHECK_EQ_INT(st_datagram_len(0x07), 10);
+    CHECK_EQ_INT(st_datagram_len(0x08), 11);
+}
+
+static void check_9e(const uint8_t *b, const char *id, int32_t lat, int32_t lon, int line)
+{
+    st_decoded_t d;
+    memset(&d, 0xFF, sizeof d);
+    if (dec(b, 15, &d) != ST_DEC_OK || d.n != 3 || d.flags != 0 || d.v[0].q != ST_Q_WAYPOINT_DEF_ID ||
+        d.v[0].kind != ST_V_TEXT || strcmp(d.v[0].text, id) != 0 || d.v[1].q != ST_Q_WAYPOINT_DEF_LAT_RAW ||
+        d.v[1].kind != ST_V_CODE || d.v[1].code != lat || d.v[2].q != ST_Q_WAYPOINT_DEF_LON_RAW ||
+        d.v[2].kind != ST_V_CODE || d.v[2].code != lon) {
+        printf("%s:%d: 9E check failed, wanted id \"%s\" lat %ld lon %ld\n", __FILE__, line, id, (long)lat,
+               (long)lon);
+        g_failures++;
+    }
+}
+
+/* 9E FC 49 49 03 XX AA BB YY OO PP GG HH II JJ: the position raw (scale
+ * unknown), the last four characters of the name. */
+static void test_waypoint_def(void)
+{
+    const st_dgram_info_t *info = st_codec_info(0x9E);
+    st_decoded_t d;
+    /* 52 deg 3050 N, 4 deg 5320 E (52 30.50', 4 53.20' if the field is 1/100 minute), "WP12" */
+    static const uint8_t base[15] = {0x9E, 0xFC, 0x49, 0x49, 0x03, 0x34, 0xEA, 0x0B,
+                                     0x04, 0xC8, 0x94, 'W',  'P',  '1',  '2'};
+    uint8_t b[16];
+
+    CHECK(info != NULL);
+    if (info) {
+        CHECK_EQ_INT(info->len, 15);
+        CHECK_EQ_INT(st_datagram_len(0xFC), 15); /* the attribute's low nibble */
+        CHECK(info->can_decode && !info->can_encode);
+        CHECK_EQ_INT(info->default_period_ms, 0);
+        CHECK_EQ_INT(info->q[0], ST_Q_WAYPOINT_DEF_ID);
+        CHECK_EQ_INT(info->q[1], ST_Q_WAYPOINT_DEF_LAT_RAW);
+        CHECK_EQ_INT(info->q[2], ST_Q_WAYPOINT_DEF_LON_RAW);
+        CHECK_EQ_INT(info->q[3], ST_Q_NONE);
+        CHECK(strcmp(info->name, "waypoint_def") == 0);
+    }
+    CHECK_EQ_INT(ST_CODEC_9E_RAW_DEG, 10000);
+    check_9e(base, "WP12", 523050, 45320, __LINE__);
+
+    /* hemispheres: BB & 0x80 south, PP & 0x80 east (clear: west) */
+    memcpy(b, base, 15);
+    b[7] |= 0x80;
+    b[10] &= 0x7F;
+    check_9e(b, "WP12", -523050, -45320, __LINE__);
+    /* the field's high bits are BB & 0x1F: 0x60 is ignored */
+    memcpy(b, base, 15);
+    b[7] |= 0x60;
+    b[10] |= 0x60;
+    check_9e(b, "WP12", 523050, 45320, __LINE__);
+    /* bytes 2 to 4 are ignored */
+    memcpy(b, base, 15);
+    b[2] = 0x00;
+    b[3] = 0xFF;
+    b[4] = 0x5A;
+    b[1] = 0x0C; /* and the attribute's high nibble */
+    check_9e(b, "WP12", 523050, 45320, __LINE__);
+    /* the limits: 0, the largest field, 90 S / 180 E with a zero field */
+    {
+        static const uint8_t zero[15] = {0x9E, 0xFC, 0x49, 0x49, 0x03, 0, 0, 0x80, 0, 0, 0x00, '0', '9', '9', '9'};
+        static const uint8_t max[15] = {0x9E, 0xFC, 0x49, 0x49, 0x03, 89, 0x6F, 0x17, 179, 0x6F, 0x97, 'A', 0, 0, 0};
+        static const uint8_t pole[15] = {0x9E, 0xFC, 0x49, 0x49, 0x03, 90, 0, 0x80, 180, 0, 0x80, 0, 0, 0, 0};
+        check_9e(zero, "0999", 0, 0, __LINE__); /* the equator and Greenwich, signs or not */
+        check_9e(max, "A", 895999, 1795999, __LINE__);
+        check_9e(pole, "", -900000, 1800000, __LINE__);
+    }
+    /* out of range, whatever the scale: no values, ST_DF_INVALID */
+    {
+        static const struct {
+            unsigned at;
+            uint8_t v;
+        } bad[] = {
+            {5, 91},   /* latitude degrees */
+            {5, 0xFF},
+            {8, 181},  /* longitude degrees */
+            {8, 0xFF},
+            {6, 0x70}, /* latitude field 6000 (0x1770) */
+            {9, 0x70}, /* longitude field 6000 */
+        };
+        for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+            memcpy(b, base, 15);
+            b[bad[i].at] = bad[i].v;
+            if (bad[i].at == 6) b[7] = (uint8_t)((b[7] & 0xE0) | 0x17);
+            if (bad[i].at == 9) b[10] = (uint8_t)((b[10] & 0xE0) | 0x17);
+            expect_invalid(b, 15, __LINE__);
+        }
+        memcpy(b, base, 15);
+        b[7] = 0x1F; /* field 8170 + AA */
+        expect_invalid(b, 15, __LINE__);
+        memcpy(b, base, 15);
+        b[5] = 90; /* 90 degrees and a field */
+        expect_invalid(b, 15, __LINE__);
+        memcpy(b, base, 15);
+        b[8] = 180;
+        expect_invalid(b, 15, __LINE__);
+    }
+    /* invalid characters */
+    {
+        static const uint8_t ctl[] = {0x07, 0x80, 0x7F};
+        for (size_t i = 0; i < sizeof ctl; i++) {
+            memcpy(b, base, 15);
+            b[12] = ctl[i];
+            expect_invalid(b, 15, __LINE__);
+        }
+        memcpy(b, base, 15);
+        b[12] = 0x00; /* a 0 followed by a character */
+        expect_invalid(b, 15, __LINE__);
+    }
+    /* wrong lengths */
+    memcpy(b, base, 15);
+    b[15] = 0;
+    CHECK_EQ_INT(dec(b, 14, &d), ST_DEC_BAD_LENGTH);
+    CHECK_EQ_INT(dec(b, 16, &d), ST_DEC_BAD_LENGTH);
+    CHECK_EQ_INT(dec(b, 3, &d), ST_DEC_BAD_LENGTH);
+    CHECK_EQ_INT(st_codec_encode(0x9E, all_get, NULL, b), 0);
 }
 
 static void test_wind_alarm(void)
@@ -3203,6 +3391,8 @@ int main(void)
     RUN(test_destination);
     RUN(test_arrival);
     RUN(test_mob);
+    RUN(test_course_computer);
+    RUN(test_waypoint_def);
     RUN(test_wind_alarm);
     RUN(test_alarm_ack);
     RUN(test_gps_coordinates);

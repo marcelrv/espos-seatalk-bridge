@@ -4035,7 +4035,7 @@ static void test_descriptor_matches_codec(void)
     }
     uint8_t n = 0;
     const st_dgram_info_t *tab = st_codec_table(&n);
-    CHECK_EQ_INT(n, 33);
+    CHECK_EQ_INT(n, 35);
     for (uint8_t i = 0; i < n; i++) {
         char key[16], grp[48];
         snprintf(grp, sizeof grp, "\"group\": \"%02X %s\"", tab[i].cmd, tab[i].name);
@@ -4108,12 +4108,12 @@ static void test_descriptor_matches_codec(void)
     CHECK(k && line_has(k, "\"type\": \"bool\"") && line_has(k, "\"default\": false") &&
           line_has(k, "\"group\": \"30 lamp\""));
 
-    /* Key count: 4 general + 2 substitutes + 1 lamp switch + 33 modes + 21 periods + 15 sources. */
+    /* Key count: 4 general + 2 substitutes + 1 lamp switch + 35 modes + 21 periods + 15 sources. */
     int keys = 0;
     for (const char *p = s_json; (p = strstr(p, "{\"name\": \"")) != NULL; p++) {
         keys++;
     }
-    CHECK_EQ_INT(keys, 4 + 2 + 1 + 33 + 21 + 15);
+    CHECK_EQ_INT(keys, 4 + 2 + 1 + 35 + 21 + 15);
     free(s_json);
 }
 

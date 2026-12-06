@@ -45,6 +45,7 @@ static const st_dgram_info_t k_table[] = {
     {0x57, 3, "gps_info", true, false, {ST_Q_SATELLITES, ST_Q_HDOP_RAW}, 0},
     {0x58, 8, "position_raw", true, false, {ST_Q_LATITUDE_RAW, ST_Q_LONGITUDE_RAW}, 0},
     {0x82, 8, "waypoint_name", true, true, {ST_Q_WAYPOINT_NAME, ST_Q_NONE}, 0},
+    {0x83, 0, "course_computer", true, false, {ST_Q_PILOT_FAILURE, ST_Q_NONE}, 0}, /* 10 or 11 bytes, see decode */
     {0x84, 9, "autopilot_status", true, false,
      {ST_Q_HEADING_MAGNETIC, ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC, ST_Q_RUDDER_ANGLE, ST_Q_AUTOPILOT_STATE}, 0},
     {0x85, 9, "waypoint_nav", true, true,
@@ -54,6 +55,8 @@ static const st_dgram_info_t k_table[] = {
      {ST_Q_HEADING_MAGNETIC, ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC, ST_Q_RUDDER_ANGLE, ST_Q_AUTOPILOT_STATE}, 0},
     {0x99, 3, "variation", true, true, {ST_Q_MAGNETIC_VARIATION, ST_Q_NONE}, 0},
     {0x9C, 4, "heading_rudder", true, true, {ST_Q_HEADING_MAGNETIC, ST_Q_RUDDER_ANGLE}, 0}, /* autopilot style; ST50 ignores it */
+    {0x9E, 15, "waypoint_def", true, false,
+     {ST_Q_WAYPOINT_DEF_ID, ST_Q_WAYPOINT_DEF_LAT_RAW, ST_Q_WAYPOINT_DEF_LON_RAW}, 0},
     {0xA5, 0, "gps_fix", true, false, {ST_Q_SATELLITES, ST_Q_GNSS_QUALITY, ST_Q_HDOP_RAW}, 0}, /* length varies, see decode */
     {0xA1, 16, "destination", true, false, {ST_Q_DEST_NAME_PART, ST_Q_DEST_NAME_RECORD, ST_Q_DEST_NAME_KEY}, 0},
     {0xA2, 7, "arrival", true, false, {ST_Q_ARRIVAL_WAYPOINT, ST_Q_NONE}, 0},
@@ -115,6 +118,10 @@ const char *st_quantity_name(st_quantity_t q)
         "arrival_waypoint",
         "wind_alarm",
         "alarm_ack",
+        "waypoint_def_id",
+        "waypoint_def_lat_raw",
+        "waypoint_def_lon_raw",
+        "pilot_failure",
     };
     if ((int)q < 0 || (int)q >= (int)ST_Q_COUNT) return "?";
     return names[q];
@@ -445,6 +452,38 @@ static void decode_alarm_ack(const uint8_t *b, st_decoded_t *out)
     add_code(out, ST_Q_ALARM_ACK, (int32_t)x);
 }
 
+/* 9E (Knauf): 9E FC 49 49 03 XX AA BB YY OO PP GG HH II JJ, waypoint
+ * definition. XX latitude degrees, AA + (BB & 0x1F) * 256 its minutes field,
+ * BB & 0x80 south; YY longitude degrees, OO + (PP & 0x1F) * 256 its minutes
+ * field, PP & 0x80 east (clear: west); GG..JJ the last four characters of the
+ * name. The field's scale is unknown (see ST_CODEC_9E_RAW_DEG), so the
+ * position is passed on raw. Rejected whatever the scale: degrees beyond 90 /
+ * 180, a field of 6000 or more (60 minutes as 1/100 minute; seconds would stop
+ * at 3599), a nonzero field at 90 / 180 degrees, or a name that is not
+ * printable ASCII. Bytes 2 to 4 and the other bits of BB and PP are ignored. Not
+ * verified against a bus capture. */
+static bool raw_coord(unsigned deg, unsigned field, bool negative, unsigned max_deg, int32_t *out)
+{
+    if (deg > max_deg || field >= 6000 || (deg == max_deg && field != 0)) return false;
+    *out = (int32_t)(deg * ST_CODEC_9E_RAW_DEG + field);
+    if (negative) *out = -*out;
+    return true;
+}
+
+static void decode_waypoint_def(const uint8_t *b, st_decoded_t *out)
+{
+    const int id = ascii_text(&b[11], 4);
+    int32_t lat, lon;
+    if (id < 0 || !raw_coord(b[5], b[6] + (b[7] & 0x1Fu) * 256u, (b[7] & 0x80) != 0, 90, &lat) ||
+        !raw_coord(b[8], b[9] + (b[10] & 0x1Fu) * 256u, (b[10] & 0x80) == 0, 180, &lon)) {
+        out->flags |= ST_DF_INVALID;
+        return;
+    }
+    add_text(out, ST_Q_WAYPOINT_DEF_ID, (const char *)&b[11], (size_t)id);
+    add_code(out, ST_Q_WAYPOINT_DEF_LAT_RAW, lat);
+    add_code(out, ST_Q_WAYPOINT_DEF_LON_RAW, lon);
+}
+
 st_dec_status_t st_codec_decode(const uint8_t *b, uint8_t len, st_decoded_t *out)
 {
     const st_dgram_info_t *info;
@@ -576,6 +615,17 @@ st_dec_status_t st_codec_decode(const uint8_t *b, uint8_t len, st_decoded_t *out
          * is never dropped for a byte whose meaning is unknown. */
         out->flags |= ST_DF_MOB;
         break;
+    case 0x83:
+        /* 83 07 XX 00 00 00 00 00 80 00 00 (Knauf), course computer failure:
+         * XX 0 cleared (also once after power-up), 1 auto release error, 8
+         * drive stopped (ST_PF_*). Knauf prints 11 bytes, but attribute 07
+         * means 10: both lengths are accepted until a bus capture settles it
+         * (st_link always cuts at the attribute, so an 11th byte would arrive
+         * as a stray). Only XX is read: a failure is never dropped for a byte
+         * whose meaning is unknown. */
+        if (len != 10 && len != 11) return ST_DEC_BAD_LENGTH;
+        add_code(out, ST_Q_PILOT_FAILURE, (int32_t)b[2]);
+        break;
     case 0x84:
         if (b[5] & 4) out->flags |= ST_DF_OFF_COURSE;
         if (b[5] & 8) out->flags |= ST_DF_WIND_SHIFT;
@@ -594,6 +644,9 @@ st_dec_status_t st_codec_decode(const uint8_t *b, uint8_t len, st_decoded_t *out
         /* XX = signed degrees, positive = west; Signal K is east positive.
          * Negated as an integer: a double -0.0 would be published for 0. */
         add(out, ST_Q_MAGNETIC_VARIATION, deg_to_rad((double)(-(int)(int8_t)b[2])));
+        break;
+    case 0x9E:
+        decode_waypoint_def(b, out);
         break;
     case 0x9C:
         add(out, ST_Q_HEADING_MAGNETIC, heading_rad(heading_deg_9c(b, out)));
