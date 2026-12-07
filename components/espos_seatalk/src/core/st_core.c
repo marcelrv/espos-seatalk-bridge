@@ -291,16 +291,18 @@ static st_once_result_t once_result(send_result_t r)
 
 /* One-off datagram: retried after a collision up to its max_retries, but no
  * attempt (first or retry) once it has expired (st_sched_once_step). Its done
- * callback, if any, gets the outcome. */
+ * callback, if any, gets the outcome before RX is drained again: a reply to
+ * the datagram (an autopilot's new status after a key) is then delivered
+ * after the callback, never before it. */
 static void send_once_item(const once_item_t *it)
 {
     st_once_result_t last = ST_ONCE_NONE;
     uint8_t retries = 0;
     for (;;) {
-        process_rx();
         const st_once_step_t step =
             st_sched_once_step(last, retries, it->max_retries, esp_timer_get_time(), it->expires_us);
         if (step == ST_ONCE_ATTEMPT) {
+            process_rx(); /* before each attempt; send_polite() drains during its wait too */
             if (last == ST_ONCE_COLLISION) {
                 retries++;
             }
