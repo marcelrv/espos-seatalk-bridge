@@ -248,6 +248,43 @@ uint8_t st_codec_encode_ex(uint8_t cmd, st_value_get_fn get, st_text_get_fn get_
 #define ST_CODEC_LAMP_MAX 3
 uint8_t st_codec_encode_lamp(int level, uint8_t out[3]);
 
+/* Autopilot keys (86), as the Z101 remote sends them: `86 11 YY yy`, YY the
+ * key code and yy = 0xFF - YY (Knauf rev. 3.23; the same codes as the
+ * signalk-autopilot plugin's raymarinest.js). Only these keys are ever sent;
+ * Knauf's long presses, other combinations and hold-to-repeat codes are not.
+ * Never renumber: the values are the bus codes. */
+typedef enum {
+    ST_AP_KEY_AUTO = 0x01,
+    ST_AP_KEY_STANDBY = 0x02,
+    ST_AP_KEY_TRACK = 0x03,
+    ST_AP_KEY_MINUS_1 = 0x05,
+    ST_AP_KEY_MINUS_10 = 0x06,
+    ST_AP_KEY_PLUS_1 = 0x07,
+    ST_AP_KEY_PLUS_10 = 0x08,
+    ST_AP_KEY_TACK_PORT = 0x21,      /* -1 and -10 together */
+    ST_AP_KEY_TACK_STARBOARD = 0x22, /* +1 and +10 together */
+    ST_AP_KEY_WIND = 0x23,           /* Standby and Auto together */
+} st_ap_key_t;
+
+/* The remote's source nibble: X of `86 X1`. */
+#define ST_CODEC_AP_KEY_SOURCE 1
+
+/* True for a key in st_ap_key_t. */
+bool st_codec_ap_key_valid(int key);
+/* Short name ("auto", "-10", "tack_port" ...) of a key in st_ap_key_t, NULL
+ * for any other code. */
+const char *st_codec_ap_key_name(int key);
+/* key -> `86 11 YY yy` with the check byte computed. Returns 4, or 0 for a
+ * key outside st_ap_key_t or a NULL out. A one-off command for
+ * st_core_send_once_opts(): never sent periodically and never retried. */
+uint8_t st_codec_encode_ap_key(int key, uint8_t out[4]);
+/* A received 86 -> its source nibble X and key code YY. False (outputs
+ * untouched) for a wrong length (must be 4: `86 X1 YY yy`), another
+ * command, or a check byte that is not 0xFF - YY. Any key code with a good
+ * check byte is taken (also long presses and other sources' codes); see
+ * st_codec_ap_key_valid() for the keys this bridge sends. */
+bool st_codec_parse_ap_key(const uint8_t *b, uint8_t len, uint8_t *source, uint8_t *key);
+
 /* Waypoint name -> the four characters of 82 (0x30..0x6F), NUL-terminated.
  * Leading and trailing spaces are dropped; a to z become A to Z; any other
  * character outside 0x30..0x6F becomes ST_CODEC_NAME_SUBST (a UTF-8 sequence

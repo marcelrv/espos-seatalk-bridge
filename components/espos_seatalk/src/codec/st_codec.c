@@ -890,6 +890,47 @@ uint8_t st_codec_encode_lamp(int level, uint8_t out[3])
     return 3;
 }
 
+static const struct {
+    uint8_t key;
+    const char *name;
+} k_ap_keys[] = {
+    {ST_AP_KEY_AUTO, "auto"},          {ST_AP_KEY_STANDBY, "standby"},   {ST_AP_KEY_TRACK, "track"},
+    {ST_AP_KEY_MINUS_1, "-1"},         {ST_AP_KEY_MINUS_10, "-10"},      {ST_AP_KEY_PLUS_1, "+1"},
+    {ST_AP_KEY_PLUS_10, "+10"},        {ST_AP_KEY_TACK_PORT, "tack_port"}, {ST_AP_KEY_TACK_STARBOARD, "tack_starboard"},
+    {ST_AP_KEY_WIND, "wind"},
+};
+
+const char *st_codec_ap_key_name(int key)
+{
+    for (size_t i = 0; i < sizeof k_ap_keys / sizeof k_ap_keys[0]; i++) {
+        if (k_ap_keys[i].key == key) return k_ap_keys[i].name;
+    }
+    return NULL;
+}
+
+bool st_codec_ap_key_valid(int key)
+{
+    return st_codec_ap_key_name(key) != NULL;
+}
+
+uint8_t st_codec_encode_ap_key(int key, uint8_t out[4])
+{
+    if (!out || !st_codec_ap_key_valid(key)) return 0;
+    out[0] = 0x86;
+    out[1] = (uint8_t)((ST_CODEC_AP_KEY_SOURCE << 4) | 0x01);
+    out[2] = (uint8_t)key;
+    out[3] = (uint8_t)(0xFF - key); /* computed, never copied from a table */
+    return 4;
+}
+
+bool st_codec_parse_ap_key(const uint8_t *b, uint8_t len, uint8_t *source, uint8_t *key)
+{
+    if (!b || len != 4 || b[0] != 0x86 || (b[1] & 0x0F) != 0x01 || b[3] != (uint8_t)(0xFF - b[2])) return false;
+    if (source) *source = (uint8_t)(b[1] >> 4);
+    if (key) *key = b[2];
+    return true;
+}
+
 uint8_t st_codec_encode(uint8_t cmd, st_value_get_fn get, void *arg, uint8_t *out)
 {
     return st_codec_encode_ex(cmd, get, NULL, arg, out);

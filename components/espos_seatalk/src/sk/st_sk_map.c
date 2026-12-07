@@ -2493,3 +2493,181 @@ size_t st_sk_format_alarm(st_sk_alarm_t which, st_sk_note_t note, bool silenced,
     buf[n] = '\0';
     return n;
 }
+
+/* ------------------------------------------------ autopilot keys (86) */
+
+#define AP_DEG_PER_RAD (180.0 / 3.14159265358979323846)
+
+/* value_json is exactly one of words[] as a JSON string (no escapes), with
+ * optional white space around it: the index, or -1. */
+static int parse_word(const char *value_json, const char *const *words, size_t n)
+{
+    if (!value_json) {
+        return -1;
+    }
+    const char *s = value_json;
+    while (is_ws(*s)) {
+        s++;
+    }
+    if (*s++ != '"') {
+        return -1;
+    }
+    const char *e = strchr(s, '"');
+    if (!e) {
+        return -1;
+    }
+    const char *t = e + 1;
+    while (is_ws(*t)) {
+        t++;
+    }
+    if (*t != '\0') {
+        return -1;
+    }
+    const size_t len = (size_t)(e - s);
+    for (size_t i = 0; i < n; i++) {
+        if (strlen(words[i]) == len && memcmp(words[i], s, len) == 0) {
+            return (int)i;
+        }
+    }
+    return -1; /* also a backslash: no word holds one */
+}
+
+bool st_sk_parse_ap_state_key(const char *value_json, int *key)
+{
+    static const char *const words[] = {"auto", "standby", "wind", "route"};
+    static const int keys[] = {ST_AP_KEY_AUTO, ST_AP_KEY_STANDBY, ST_AP_KEY_WIND, ST_AP_KEY_TRACK};
+    const int i = parse_word(value_json, words, sizeof words / sizeof words[0]);
+    if (i < 0 || !key) {
+        return false;
+    }
+    *key = keys[i];
+    return true;
+}
+
+bool st_sk_parse_ap_tack_key(const char *value_json, int *key)
+{
+    static const char *const words[] = {"port", "starboard"};
+    static const int keys[] = {ST_AP_KEY_TACK_PORT, ST_AP_KEY_TACK_STARBOARD};
+    const int i = parse_word(value_json, words, sizeof words / sizeof words[0]);
+    if (i < 0 || !key) {
+        return false;
+    }
+    *key = keys[i];
+    return true;
+}
+
+bool st_sk_parse_ap_adjust_key(const char *value_json, int *key)
+{
+    double v;
+    if (!key || st_sk_parse_value(value_json, &v) != ST_SK_VAL_NUMBER) {
+        return false;
+    }
+    if (v == -10.0) {
+        *key = ST_AP_KEY_MINUS_10;
+    } else if (v == -1.0) {
+        *key = ST_AP_KEY_MINUS_1;
+    } else if (v == 1.0) {
+        *key = ST_AP_KEY_PLUS_1;
+    } else if (v == 10.0) {
+        *key = ST_AP_KEY_PLUS_10;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+static int ap_key_delta_deg(int key)
+{
+    switch (key) {
+    case ST_AP_KEY_MINUS_10: return -10;
+    case ST_AP_KEY_MINUS_1: return -1;
+    case ST_AP_KEY_PLUS_1: return 1;
+    case ST_AP_KEY_PLUS_10: return 10;
+    default: return 0;
+    }
+}
+
+static int32_t ap_key_state(int key)
+{
+    switch (key) {
+    case ST_AP_KEY_AUTO: return ST_AP_AUTO;
+    case ST_AP_KEY_STANDBY: return ST_AP_STANDBY;
+    case ST_AP_KEY_WIND: return ST_AP_WIND;
+    case ST_AP_KEY_TRACK: return ST_AP_ROUTE;
+    default: return -1;
+    }
+}
+
+st_sk_ap_verdict_t st_sk_ap_check_start(st_sk_ap_check_t *c, int key, int64_t now_ms, const st_sk_ap_status_t *before)
+{
+    *c = (st_sk_ap_check_t){.v = ST_SK_AP_UNCHECKED, .key = key, .since_ms = now_ms, .want_state = -1,
+                            .want_target_deg = NAN};
+    const int32_t st = ap_key_state(key);
+    const int d = ap_key_delta_deg(key);
+    if (st >= 0) {
+        c->want_state = st;
+    } else if (d != 0 && before && before->have_state && before->state == ST_AP_AUTO && before->have_target &&
+               isfinite(before->target_rad)) {
+        double t = fmod(before->target_rad * AP_DEG_PER_RAD + (double)d, 360.0);
+        c->want_target_deg = t < 0.0 ? t + 360.0 : t;
+    } else {
+        c->v = ST_SK_AP_IDLE;
+        return ST_SK_AP_UNCHECKED;
+    }
+    c->v = ST_SK_AP_WAIT;
+    return ST_SK_AP_WAIT;
+}
+
+static bool ap_status_matches(const st_sk_ap_check_t *c, const st_sk_ap_status_t *st)
+{
+    if (c->want_state >= 0) {
+        return st->have_state && st->state == c->want_state;
+    }
+    if (!st->have_state || st->state != ST_AP_AUTO || !st->have_target || !isfinite(st->target_rad)) {
+        return false;
+    }
+    double diff = fabs(fmod(st->target_rad * AP_DEG_PER_RAD - c->want_target_deg, 360.0));
+    if (diff > 180.0) {
+        diff = 360.0 - diff;
+    }
+    return diff <= ST_SK_AP_TARGET_TOL_DEG;
+}
+
+st_sk_ap_verdict_t st_sk_ap_check_tick(st_sk_ap_check_t *c, int64_t now_ms)
+{
+    if (c->v != ST_SK_AP_WAIT) {
+        return c->v;
+    }
+    if (now_ms - c->since_ms < ST_SK_AP_CONFIRM_MS) {
+        return ST_SK_AP_WAIT;
+    }
+    c->v = ST_SK_AP_IDLE;
+    return c->seen ? ST_SK_AP_NOT_TAKEN : ST_SK_AP_NO_STATUS;
+}
+
+st_sk_ap_verdict_t st_sk_ap_check_status(st_sk_ap_check_t *c, int64_t now_ms, const st_sk_ap_status_t *st)
+{
+    const st_sk_ap_verdict_t v = st_sk_ap_check_tick(c, now_ms); /* a late status does not confirm */
+    if (v != ST_SK_AP_WAIT || !st) {
+        return v;
+    }
+    c->seen = true;
+    if (ap_status_matches(c, st)) {
+        c->v = ST_SK_AP_IDLE;
+        return ST_SK_AP_CONFIRMED;
+    }
+    return ST_SK_AP_WAIT;
+}
+
+const char *st_sk_ap_verdict_name(st_sk_ap_verdict_t v)
+{
+    switch (v) {
+    case ST_SK_AP_IDLE: return "idle";
+    case ST_SK_AP_WAIT: return "waiting";
+    case ST_SK_AP_CONFIRMED: return "confirmed";
+    case ST_SK_AP_NOT_TAKEN: return "not_taken";
+    case ST_SK_AP_NO_STATUS: return "no_status";
+    case ST_SK_AP_UNCHECKED: return "unchecked";
+    default: return "?";
+    }
+}

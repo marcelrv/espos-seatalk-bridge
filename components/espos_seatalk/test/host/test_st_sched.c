@@ -293,6 +293,37 @@ static void test_native_hold(void)
     CHECK(!st_sched_on_foreign(&s, 0x77, 34000));
 }
 
+/* One-off datagrams: expiry and retries (st_sched_once_step, run by
+ * st_core for st_core_send_once_*). Times in us. */
+static void test_once_step(void)
+{
+    const int64_t exp = 1000000;
+    /* first attempt only before the expiry */
+    CHECK_EQ_INT(st_sched_once_step(ST_ONCE_NONE, 0, 5, 0, exp), ST_ONCE_ATTEMPT);
+    CHECK_EQ_INT(st_sched_once_step(ST_ONCE_NONE, 0, 5, exp - 1, exp), ST_ONCE_ATTEMPT);
+    /* queued while sending was blocked (bus held low, no-echo pause) and
+     * taken from the queue after its expiry: gone, never sent late */
+    CHECK_EQ_INT(st_sched_once_step(ST_ONCE_NONE, 0, 5, exp, exp), ST_ONCE_GONE);
+    CHECK_EQ_INT(st_sched_once_step(ST_ONCE_NONE, 0, 0, exp + 60000000, exp), ST_ONCE_GONE);
+    /* outcomes */
+    CHECK_EQ_INT(st_sched_once_step(ST_ONCE_OK, 0, 5, 0, exp), ST_ONCE_SENT);
+    CHECK_EQ_INT(st_sched_once_step(ST_ONCE_OK, 3, 5, exp + 1, exp), ST_ONCE_SENT); /* finished just after */
+    CHECK_EQ_INT(st_sched_once_step(ST_ONCE_EXPIRED, 0, 5, 0, exp), ST_ONCE_GONE);
+    CHECK_EQ_INT(st_sched_once_step(ST_ONCE_FAILED, 0, 5, 0, exp), ST_ONCE_DROPPED); /* no echo: no retry */
+    /* collisions: retried up to max_retries, and only before the expiry */
+    for (uint8_t r = 0; r < ST_SCHED_MAX_RETRIES; r++) {
+        CHECK_EQ_INT(st_sched_once_step(ST_ONCE_COLLISION, r, ST_SCHED_MAX_RETRIES, 0, exp), ST_ONCE_ATTEMPT);
+    }
+    CHECK_EQ_INT(st_sched_once_step(ST_ONCE_COLLISION, ST_SCHED_MAX_RETRIES, ST_SCHED_MAX_RETRIES, 0, exp),
+                 ST_ONCE_DROPPED);
+    CHECK_EQ_INT(st_sched_once_step(ST_ONCE_COLLISION, 1, ST_SCHED_MAX_RETRIES, exp, exp), ST_ONCE_GONE);
+    /* max_retries 0 (autopilot keys): a collision is never retried */
+    CHECK_EQ_INT(st_sched_once_step(ST_ONCE_COLLISION, 0, 0, 0, exp), ST_ONCE_DROPPED);
+    CHECK_EQ_INT(st_sched_once_step(ST_ONCE_COLLISION, 0, 0, exp, exp), ST_ONCE_DROPPED);
+    /* unknown result: dropped, never retried */
+    CHECK_EQ_INT(st_sched_once_step((st_once_result_t)99, 0, 5, 0, exp), ST_ONCE_DROPPED);
+}
+
 static void test_retries(void)
 {
     st_sched_t s;
@@ -1115,6 +1146,7 @@ int main(void)
     RUN(test_stale);
     RUN(test_native_hold);
     RUN(test_retries);
+    RUN(test_once_step);
     RUN(test_no_catch_up);
     RUN(test_set_cfg);
     RUN(test_next_due);

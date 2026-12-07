@@ -456,6 +456,27 @@ void st_sched_reset_stats(st_sched_t *s)
 
 static const char *const k_mode_names[] = {"off", "to_sk", "to_bus", "both", "auto"};
 
+st_once_step_t st_sched_once_step(st_once_result_t last, uint8_t retries, uint8_t max_retries, int64_t now_us,
+                                  int64_t expires_us)
+{
+    switch (last) {
+    case ST_ONCE_OK:
+        return ST_ONCE_SENT;
+    case ST_ONCE_EXPIRED:
+        return ST_ONCE_GONE;
+    case ST_ONCE_COLLISION:
+        if (retries >= max_retries) {
+            return ST_ONCE_DROPPED;
+        }
+        break;
+    case ST_ONCE_NONE:
+        break;
+    default: /* ST_ONCE_FAILED, or anything unknown: never retried */
+        return ST_ONCE_DROPPED;
+    }
+    return now_us < expires_us ? ST_ONCE_ATTEMPT : ST_ONCE_GONE;
+}
+
 const char *st_mode_name(st_mode_t m)
 {
     if (!mode_valid(m)) return "?";

@@ -878,6 +878,76 @@ const char *st_sk_alarm_path(st_sk_alarm_t which);
  * buffer that is too small. */
 size_t st_sk_format_alarm(st_sk_alarm_t which, st_sk_note_t note, bool silenced, char *buf, size_t size);
 
+/* ------------------------------------------------ autopilot keys (86)
+ * Signal K PUTs that send one autopilot key (config "ap_put", off by
+ * default). The paths are those of the signalk-autopilot plugin (v1), so its
+ * clients work unchanged. */
+#define ST_SK_PATH_AP_STATE "steering.autopilot.state"
+#define ST_SK_PATH_AP_ADJUST "steering.autopilot.actions.adjustHeading"
+#define ST_SK_PATH_AP_TACK "steering.autopilot.actions.tack"
+
+/* PUT values -> the key (st_ap_key_t). Each takes only its exact values,
+ * with optional white space around them; anything else (another string,
+ * null, a number for a string, upper case, an escape, trailing garbage) is
+ * refused: false, *key untouched.
+ *  state:  "auto", "standby", "wind", "route" (the Track key)
+ *  adjust: the numbers -10, -1, 1, 10 (degrees; "1.0" counts, 2 or 1.5 do not)
+ *  tack:   "port", "starboard" */
+bool st_sk_parse_ap_state_key(const char *value_json, int *key);
+bool st_sk_parse_ap_adjust_key(const char *value_json, int *key);
+bool st_sk_parse_ap_tack_key(const char *value_json, int *key);
+
+/* Did the pilot act on a key? Checked from the autopilot status (84 or 95)
+ * that follows it on the bus. A status sent before the pilot handled the
+ * key still shows the old values, so a status that does not match yet is
+ * not a failure: only the timeout decides that.
+ *  state keys: the mode (Auto -> auto, Standby -> standby, Wind -> wind,
+ *    Track -> route);
+ *  -1/+1/-10/+10 in auto mode, with a known target heading: the target
+ *    moved by exactly that much (within ST_SK_AP_TARGET_TOL_DEG);
+ *  anything else (tack, adjust in other modes or without a target) cannot be
+ *    checked: UNCHECKED. */
+#define ST_SK_AP_CONFIRM_MS 3000
+#define ST_SK_AP_TARGET_TOL_DEG 0.25
+
+typedef enum {
+    ST_SK_AP_IDLE = 0,  /* nothing being checked */
+    ST_SK_AP_WAIT,      /* sent; no matching status yet */
+    ST_SK_AP_CONFIRMED, /* a status showed the expected result */
+    ST_SK_AP_NOT_TAKEN, /* statuses arrived, none matched within ST_SK_AP_CONFIRM_MS */
+    ST_SK_AP_NO_STATUS, /* no status at all within ST_SK_AP_CONFIRM_MS: no pilot? */
+    ST_SK_AP_UNCHECKED, /* this key's result cannot be seen in the status */
+} st_sk_ap_verdict_t;
+
+/* The last autopilot status seen (84/95): have_* false while unknown. */
+typedef struct {
+    bool have_state;
+    int32_t state; /* st_autopilot_state_t */
+    bool have_target;
+    double target_rad;
+} st_sk_ap_status_t;
+
+typedef struct {
+    st_sk_ap_verdict_t v;
+    int key;
+    int64_t since_ms;
+    int32_t want_state;  /* -1: not a state key */
+    double want_target_deg; /* NAN: no target check */
+    bool seen;           /* a status arrived since */
+} st_sk_ap_check_t;
+
+/* Start checking key, which went on the bus at now_ms; before: the last
+ * status (NULL = none). Replaces any check still running. Returns WAIT, or
+ * UNCHECKED (nothing to wait for). */
+st_sk_ap_verdict_t st_sk_ap_check_start(st_sk_ap_check_t *c, int key, int64_t now_ms, const st_sk_ap_status_t *before);
+/* A status arrived. Returns CONFIRMED once (then IDLE), else the current
+ * verdict (WAIT while waiting; IDLE when nothing is being checked). */
+st_sk_ap_verdict_t st_sk_ap_check_status(st_sk_ap_check_t *c, int64_t now_ms, const st_sk_ap_status_t *st);
+/* Timeout check (housekeeping): NOT_TAKEN or NO_STATUS once, after
+ * ST_SK_AP_CONFIRM_MS without a match (then IDLE), else the current verdict. */
+st_sk_ap_verdict_t st_sk_ap_check_tick(st_sk_ap_check_t *c, int64_t now_ms);
+const char *st_sk_ap_verdict_name(st_sk_ap_verdict_t v);
+
 #ifdef __cplusplus
 }
 #endif

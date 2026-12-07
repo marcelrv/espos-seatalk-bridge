@@ -1227,6 +1227,165 @@ static void test_variation_loop(void)
     CHECK(!st_sk_pick_variation(1000, 0.05, ST_SK_NEVER, 0.5, ST_SK_NEVER, &v, &ms));
 }
 
+static void test_parse_ap_keys(void)
+{
+    static const struct {
+        bool (*fn)(const char *, int *);
+        const char *json;
+        int key;
+    } ok[] = {
+        {st_sk_parse_ap_state_key, "\"auto\"", ST_AP_KEY_AUTO},
+        {st_sk_parse_ap_state_key, " \"standby\" ", ST_AP_KEY_STANDBY},
+        {st_sk_parse_ap_state_key, "\"wind\"", ST_AP_KEY_WIND},
+        {st_sk_parse_ap_state_key, "\"route\"", ST_AP_KEY_TRACK},
+        {st_sk_parse_ap_adjust_key, "-10", ST_AP_KEY_MINUS_10},
+        {st_sk_parse_ap_adjust_key, "-1", ST_AP_KEY_MINUS_1},
+        {st_sk_parse_ap_adjust_key, "1", ST_AP_KEY_PLUS_1},
+        {st_sk_parse_ap_adjust_key, " 10 ", ST_AP_KEY_PLUS_10},
+        {st_sk_parse_ap_adjust_key, "1.0", ST_AP_KEY_PLUS_1},
+        {st_sk_parse_ap_adjust_key, "1e1", ST_AP_KEY_PLUS_10},
+        {st_sk_parse_ap_tack_key, "\"port\"", ST_AP_KEY_TACK_PORT},
+        {st_sk_parse_ap_tack_key, "\"starboard\"", ST_AP_KEY_TACK_STARBOARD},
+    };
+    for (size_t i = 0; i < sizeof ok / sizeof ok[0]; i++) {
+        int key = -7;
+        CHECK(ok[i].fn(ok[i].json, &key));
+        CHECK_EQ_INT(key, ok[i].key);
+        CHECK(st_codec_ap_key_valid(key));
+    }
+    static const char *const bad_state[] = {"\"Auto\"", "\"AUTO\"", "\"track\"", "\"auto \"", "\" auto\"",
+                                            "\"au\\u0074o\"", "\"autopilot\"", "\"aut\"", "\"\"", "auto",
+                                            "\"auto\"x", "\"auto\" \"standby\"", "null", "1", "true",
+                                            "[\"auto\"]", "{\"value\":\"auto\"}", "\"auto", "", " ",
+                                            "\"port\"", "\"off\""};
+    static const char *const bad_adjust[] = {"0", "2", "-2", "5", "-5", "100", "1.5", "-0.5", "9.99", "11",
+                                             "\"1\"", "\"+1\"", "+1", "null", "true", "[1]", "", "1 1",
+                                             "NaN", "0x1", "1e999"};
+    static const char *const bad_tack[] = {"\"Port\"", "\"stbd\"", "\"left\"", "\"auto\"", "-1", "null",
+                                           "\"port\"\"", "port", ""};
+    for (size_t i = 0; i < sizeof bad_state / sizeof bad_state[0]; i++) {
+        int key = -7;
+        CHECK(!st_sk_parse_ap_state_key(bad_state[i], &key));
+        CHECK_EQ_INT(key, -7);
+    }
+    for (size_t i = 0; i < sizeof bad_adjust / sizeof bad_adjust[0]; i++) {
+        int key = -7;
+        CHECK(!st_sk_parse_ap_adjust_key(bad_adjust[i], &key));
+        CHECK_EQ_INT(key, -7);
+    }
+    for (size_t i = 0; i < sizeof bad_tack / sizeof bad_tack[0]; i++) {
+        int key = -7;
+        CHECK(!st_sk_parse_ap_tack_key(bad_tack[i], &key));
+        CHECK_EQ_INT(key, -7);
+    }
+    int key = -7;
+    CHECK(!st_sk_parse_ap_state_key(NULL, &key));
+    CHECK(!st_sk_parse_ap_adjust_key(NULL, &key));
+    CHECK(!st_sk_parse_ap_tack_key(NULL, &key));
+    CHECK(!st_sk_parse_ap_state_key("\"auto\"", NULL));
+    CHECK(!st_sk_parse_ap_adjust_key("1", NULL));
+    CHECK(!st_sk_parse_ap_tack_key("\"port\"", NULL));
+    CHECK_EQ_INT(key, -7);
+}
+
+static double deg(double d)
+{
+    return d * 3.14159265358979323846 / 180.0;
+}
+
+static void test_ap_check(void)
+{
+    st_sk_ap_check_t c;
+    const st_sk_ap_status_t standby = {.have_state = true, .state = ST_AP_STANDBY, .have_target = true,
+                                       .target_rad = deg(90)};
+    const st_sk_ap_status_t auto90 = {.have_state = true, .state = ST_AP_AUTO, .have_target = true,
+                                      .target_rad = deg(90)};
+    st_sk_ap_status_t st;
+
+    /* Auto: an old status first (still standby) is not a failure; the next one confirms, once */
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_AUTO, 1000, &standby), ST_SK_AP_WAIT);
+    CHECK_EQ_INT(st_sk_ap_check_status(&c, 1200, &standby), ST_SK_AP_WAIT);
+    CHECK_EQ_INT(st_sk_ap_check_tick(&c, 2000), ST_SK_AP_WAIT);
+    CHECK_EQ_INT(st_sk_ap_check_status(&c, 2100, &auto90), ST_SK_AP_CONFIRMED);
+    CHECK_EQ_INT(st_sk_ap_check_status(&c, 2200, &auto90), ST_SK_AP_IDLE);
+    CHECK_EQ_INT(st_sk_ap_check_tick(&c, 99999), ST_SK_AP_IDLE);
+
+    /* Standby, Wind, Track -> their modes; no status before is fine */
+    static const struct {
+        int key;
+        int32_t state;
+    } modes[] = {{ST_AP_KEY_STANDBY, ST_AP_STANDBY}, {ST_AP_KEY_WIND, ST_AP_WIND}, {ST_AP_KEY_TRACK, ST_AP_ROUTE}};
+    for (size_t i = 0; i < sizeof modes / sizeof modes[0]; i++) {
+        CHECK_EQ_INT(st_sk_ap_check_start(&c, modes[i].key, 0, NULL), ST_SK_AP_WAIT);
+        st = (st_sk_ap_status_t){.have_state = true, .state = modes[i].state};
+        CHECK_EQ_INT(st_sk_ap_check_status(&c, 500, &st), ST_SK_AP_CONFIRMED);
+    }
+
+    /* statuses that never match: NOT_TAKEN at the timeout, once */
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_AUTO, 1000, &standby), ST_SK_AP_WAIT);
+    CHECK_EQ_INT(st_sk_ap_check_status(&c, 1500, &standby), ST_SK_AP_WAIT);
+    CHECK_EQ_INT(st_sk_ap_check_tick(&c, 1000 + ST_SK_AP_CONFIRM_MS - 1), ST_SK_AP_WAIT);
+    CHECK_EQ_INT(st_sk_ap_check_tick(&c, 1000 + ST_SK_AP_CONFIRM_MS), ST_SK_AP_NOT_TAKEN);
+    CHECK_EQ_INT(st_sk_ap_check_tick(&c, 1000 + ST_SK_AP_CONFIRM_MS + 1), ST_SK_AP_IDLE);
+    /* a matching status after the timeout does not confirm */
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_AUTO, 1000, &standby), ST_SK_AP_WAIT);
+    CHECK_EQ_INT(st_sk_ap_check_status(&c, 1000 + ST_SK_AP_CONFIRM_MS, &auto90), ST_SK_AP_NO_STATUS);
+    /* no status at all: NO_STATUS (no pilot on the bus?) */
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_STANDBY, 0, NULL), ST_SK_AP_WAIT);
+    CHECK_EQ_INT(st_sk_ap_check_tick(&c, ST_SK_AP_CONFIRM_MS), ST_SK_AP_NO_STATUS);
+    /* a status without a mode does not match a mode key */
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_AUTO, 0, NULL), ST_SK_AP_WAIT);
+    st = (st_sk_ap_status_t){.have_target = true, .target_rad = deg(10)};
+    CHECK_EQ_INT(st_sk_ap_check_status(&c, 100, &st), ST_SK_AP_WAIT);
+
+    /* +10 in auto at 90: target 100 confirms; 90 (not yet) waits; 110 (twice!) does not match */
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_PLUS_10, 0, &auto90), ST_SK_AP_WAIT);
+    CHECK_EQ_INT(st_sk_ap_check_status(&c, 100, &auto90), ST_SK_AP_WAIT);
+    st = auto90;
+    st.target_rad = deg(110);
+    CHECK_EQ_INT(st_sk_ap_check_status(&c, 200, &st), ST_SK_AP_WAIT);
+    st.target_rad = deg(100);
+    CHECK_EQ_INT(st_sk_ap_check_status(&c, 300, &st), ST_SK_AP_CONFIRMED);
+    /* -1 across north: 0.5 -> 359.5; the 84's half-degree steps are within the tolerance */
+    st = auto90;
+    st.target_rad = deg(0.5);
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_MINUS_1, 0, &st), ST_SK_AP_WAIT);
+    st.target_rad = deg(359.5);
+    CHECK_EQ_INT(st_sk_ap_check_status(&c, 100, &st), ST_SK_AP_CONFIRMED);
+    /* +1 across north: 359.5 -> 0.5 */
+    st.target_rad = deg(359.5);
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_PLUS_1, 0, &st), ST_SK_AP_WAIT);
+    st.target_rad = deg(0.5);
+    CHECK_EQ_INT(st_sk_ap_check_status(&c, 100, &st), ST_SK_AP_CONFIRMED);
+    /* the target moved, but the pilot dropped to standby: no match */
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_PLUS_1, 0, &auto90), ST_SK_AP_WAIT);
+    st = standby;
+    st.target_rad = deg(91);
+    CHECK_EQ_INT(st_sk_ap_check_status(&c, 100, &st), ST_SK_AP_WAIT);
+
+    /* cannot be checked: tack; adjust outside auto, without a target or without a status */
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_TACK_PORT, 0, &auto90), ST_SK_AP_UNCHECKED);
+    CHECK_EQ_INT(st_sk_ap_check_tick(&c, 99999), ST_SK_AP_IDLE);
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_TACK_STARBOARD, 0, &auto90), ST_SK_AP_UNCHECKED);
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_PLUS_1, 0, &standby), ST_SK_AP_UNCHECKED);
+    st = (st_sk_ap_status_t){.have_state = true, .state = ST_AP_WIND, .have_target = true, .target_rad = deg(40)};
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_MINUS_10, 0, &st), ST_SK_AP_UNCHECKED);
+    st = (st_sk_ap_status_t){.have_state = true, .state = ST_AP_AUTO};
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_MINUS_10, 0, &st), ST_SK_AP_UNCHECKED);
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_MINUS_10, 0, NULL), ST_SK_AP_UNCHECKED);
+    CHECK_EQ_INT(st_sk_ap_check_status(&c, 100, &auto90), ST_SK_AP_IDLE);
+
+    /* a new key replaces a running check */
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_AUTO, 0, &standby), ST_SK_AP_WAIT);
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_STANDBY, 100, &standby), ST_SK_AP_WAIT);
+    CHECK_EQ_INT(st_sk_ap_check_status(&c, 200, &auto90), ST_SK_AP_WAIT);
+    CHECK_EQ_INT(st_sk_ap_check_status(&c, 300, &standby), ST_SK_AP_CONFIRMED);
+
+    CHECK(strcmp(st_sk_ap_verdict_name(ST_SK_AP_CONFIRMED), "confirmed") == 0);
+    CHECK(strcmp(st_sk_ap_verdict_name(ST_SK_AP_NOT_TAKEN), "not_taken") == 0);
+    CHECK(strcmp(st_sk_ap_verdict_name((st_sk_ap_verdict_t)99), "?") == 0);
+}
+
 static void test_parse_lamp_level(void)
 {
     static const struct {
@@ -4212,12 +4371,17 @@ static void test_descriptor_matches_codec(void)
     CHECK(k && line_has(k, "\"type\": \"bool\"") && line_has(k, "\"default\": false") &&
           line_has(k, "\"group\": \"30 lamp\""));
 
-    /* Key count: 4 general + 2 substitutes + 2 switches (lamp, turn confirmations) + 35 modes + 21 periods + 15 sources. */
+    /* Autopilot keys from Signal K: their own switch, off by default, in 84's group. */
+    k = find_key_line("ap_put");
+    CHECK(k && line_has(k, "\"type\": \"bool\"") && line_has(k, "\"default\": false") &&
+          line_has(k, "\"group\": \"84 autopilot_status\""));
+
+    /* Key count: 4 general + 2 substitutes + 3 switches (lamp, turn confirmations, autopilot keys) + 35 modes + 21 periods + 15 sources. */
     int keys = 0;
     for (const char *p = s_json; (p = strstr(p, "{\"name\": \"")) != NULL; p++) {
         keys++;
     }
-    CHECK_EQ_INT(keys, 4 + 2 + 2 + 35 + 21 + 15);
+    CHECK_EQ_INT(keys, 4 + 2 + 3 + 35 + 21 + 15);
     free(s_json);
 }
 
@@ -4243,6 +4407,8 @@ int main(void)
     RUN(test_parse_datetime);
     RUN(test_variation_loop);
     RUN(test_parse_lamp_level);
+    RUN(test_parse_ap_keys);
+    RUN(test_ap_check);
     RUN(test_own_source);
     RUN(test_wrap);
     RUN(test_parse_value);

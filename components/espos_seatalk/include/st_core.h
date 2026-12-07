@@ -99,7 +99,8 @@ double st_core_planned_rate(void);
 
 /* Queue one datagram (e.g. autopilot key 0x86 at HIGH, $STALK at NORMAL,
  * the lamp level 30 from Signal K). Sent politely, before periodic slots of
- * the same or lower priority, with the same retry rules.
+ * the same or lower priority, with the same retry rules (see
+ * st_core_send_once_opts() for fewer retries and a completion callback).
  *
  * A one-off is a command for now, never for later: it expires max_age_ms
  * after this call. An item still queued then (sending was blocked: bus held
@@ -115,6 +116,26 @@ double st_core_planned_rate(void);
  * ESP_ERR_NO_MEM when the queue is full. Neither st_core_pause() nor the
  * per-type mode applies: the caller checks its own enable setting. */
 esp_err_t st_core_send_once_ex(const uint8_t *b, uint8_t len, st_prio_t prio, uint32_t max_age_ms);
+
+/* Called on st_task once a one-off queued by st_core_send_once_opts() is
+ * done: ST_ONCE_SENT, ST_ONCE_DROPPED (failed, not retried further) or
+ * ST_ONCE_GONE (expired, never sent). Keep it short and non-blocking; it runs
+ * outside st_core's lock. An item still queued while sending is blocked (bus
+ * held low, no-echo pause) reports only when sending resumes, so a caller
+ * must not wait for this past the expiry. Never called when queueing failed. */
+typedef void (*st_core_once_done_fn)(st_once_step_t outcome, void *arg);
+
+typedef struct {
+    uint32_t max_age_ms;         /* > 0: expiry, as st_core_send_once_ex() */
+    uint8_t max_retries;         /* collision retries: ST_SCHED_MAX_RETRIES, or 0 for a
+                                  * command that must never act twice (autopilot keys) */
+    st_core_once_done_fn done;   /* NULL = none */
+    void *done_arg;
+} st_core_once_opts_t;
+
+/* st_core_send_once_ex() with the retries and callback of opts; the same
+ * return values (ESP_ERR_INVALID_ARG also for a NULL opts). */
+esp_err_t st_core_send_once_opts(const uint8_t *b, uint8_t len, st_prio_t prio, const st_core_once_opts_t *opts);
 
 /* st_core_send_once_ex() with max_age_ms = ST_CORE_ONCE_MAX_AGE_MS. */
 #define ST_CORE_ONCE_MAX_AGE_MS 2000

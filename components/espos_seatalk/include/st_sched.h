@@ -223,6 +223,33 @@ uint8_t st_sched_retries(const st_sched_t *s, uint8_t cmd);
  *                  st_core pauses sending). */
 void st_sched_done(st_sched_t *s, uint8_t cmd, st_tx_result_t r, int64_t now_ms);
 
+/* One-off datagrams (st_core_send_once_*): the result of the last attempt
+ * and what follows from it. Pure, so the expiry and retry rules are
+ * host-tested; st_core runs the attempts. */
+typedef enum {
+    ST_ONCE_NONE = 0,   /* no attempt yet */
+    ST_ONCE_OK,         /* sent, echo matched */
+    ST_ONCE_COLLISION,  /* another device sent at the same time */
+    ST_ONCE_FAILED,     /* no echo, or no quiet gap: not retried */
+    ST_ONCE_EXPIRED,    /* the expiry passed during the attempt's wait: not sent */
+} st_once_result_t;
+
+typedef enum {
+    ST_ONCE_ATTEMPT = 0, /* start an attempt now */
+    ST_ONCE_SENT,        /* done: on the bus */
+    ST_ONCE_DROPPED,     /* done: an attempt failed and is not retried */
+    ST_ONCE_GONE,        /* done: expired, never sent (counted as once_expired) */
+} st_once_step_t;
+
+/* What a one-off does after `last`. retries: the retries already made (0
+ * after the first attempt); a collision is retried while retries <
+ * max_retries (0 = never: the autopilot keys, where a pilot that took a
+ * collided key would act on it twice). No attempt (first or retry) starts at
+ * or after expires_us: an item that waited in the queue past its expiry,
+ * because sending was blocked, is GONE, never sent late. */
+st_once_step_t st_sched_once_step(st_once_result_t last, uint8_t retries, uint8_t max_retries, int64_t now_us,
+                                  int64_t expires_us);
+
 /* Slot access for stats and config listings (NULL for an unknown cmd). */
 const st_slot_t *st_sched_slot(const st_sched_t *s, uint8_t cmd);
 

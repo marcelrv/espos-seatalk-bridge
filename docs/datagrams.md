@@ -39,6 +39,7 @@ Complete reference of SeaTalk 1 datagrams supported by `espos-seatalk-bridge`, t
 | **`83`** | `83 07 XX 00 00 00 00 80 00 00` | Course computer status: `XX` = `1` auto release error, `8` drive stopped, `0` cleared; `2` a turn onto the track waits for confirmation (`4`: to port) | `notifications.autopilot.PilotAutoRelease`, `.PilotDriveStopped`; with `track_confirm`: `.PilotWayPointAdvancePort`, `.PilotWayPointAdvanceStbd` | → SK | – | – |
 | **`84`** | `84 U6 VW XY 0Z 0M RR SS TT` | Autopilot status (heading, target, rudder, mode); alarms: off course (`M & 4`), wind shift (`M & 8`) | `navigation.headingMagnetic`, `steering.autopilot.target.headingMagnetic`, `steering.rudderAngle`, `steering.autopilot.state`; alarms: `notifications.steering.autopilot.heading`, `.wind` | → SK | – | – |
 | **`85`** | `85 X6 XX VU ZW ZZ YF 00 yf` | Navigation to waypoint (XTE, bearing, distance) | `navigation.courseRhumbline.crossTrackError`, `.nextPoint.bearingTrue` / `.bearingMagnetic`, `.nextPoint.distance` | ↔ | 0 (opt-in) | – |
+| **`86`** | `86 X1 YY yy` | Autopilot key (`YY`, `yy` = `0xFF − YY`); the bridge sends `X` = 1 like the Z101 remote | `steering.autopilot.state`, `steering.autopilot.actions.adjustHeading`, `steering.autopilot.actions.tack` *(PUT only)* | → bus once per Signal K PUT (opt-in, `ap_put`); received ones are logged only | – *(never periodic)* | – |
 | **`89`** | `89 U2 VW XY 2Z` | Compass heading (magnetic) | `navigation.headingMagnetic` | ↔ | 1000 ms | ✓ |
 | **`95`** | `95 U6 VW XY 0Z 00 RR 00 0T` | Autopilot status while adjusting a setting (replaces `84`) | Same as `84`, except the alarm notifications | → SK | – | – |
 | **`99`** | `99 00 XX` | Compass magnetic variation (signed °, + = West) | `navigation.magneticVariation` *(east positive)* | ↔ | 0 (opt-in) | – |
@@ -73,6 +74,23 @@ Base angle is `(U & 3) * 90 + (VW & 0x3F) * 2 + corr` degrees. Per Knauf rev. 3.
 - `84` and `95` publish to the same `navigation.headingMagnetic` and `steering.rudderAngle` paths as `9C` (and `89` for heading). Own-source loop prevention ensures values published from `84`/`95` never bounce back onto the bus as `89`/`9C`.
 - `84` only: `M & 4` is the off course alarm and `M & 8` the wind shift alarm; the Signal K adapter turns them into [notifications](architecture.md#alarm-and-man-overboard-notifications-00-66-84-68-6e-36). `95` has no alarm byte.
 - Receiving `84` or `95` does **not** pause the bridge's `89`/`9C` transmission (`auto` detects native senders per datagram type, and displays such as the ST50 read heading from `89`; whether `84` should pause `9C` remains an open question pending a real autopilot bus capture).
+
+### Autopilot keys (`86`)
+- **Sent only on a Signal K PUT, off by default** (`ap_put`, group *84 autopilot_status*), one key per PUT, never periodically and never repeated. Not verified against a real autopilot: the bench has none. See [autopilot keys](architecture.md#autopilot-keys-86) and [setting it up](getting-started.md#autopilot-keys-from-signal-k).
+- Key codes (Knauf rev. 3.23; the same as the `signalk-autopilot` plugin's `raymarinest.js`), bytes after `86`:
+
+  | Key | Bytes | PUT |
+  |---|---|---|
+  | Auto | `11 01 FE` | `steering.autopilot.state` = `"auto"` |
+  | Standby | `11 02 FD` | `"standby"` |
+  | Track | `11 03 FC` | `"route"` |
+  | Wind (Standby + Auto) | `11 23 DC` | `"wind"` |
+  | −1 / +1 | `11 05 FA` / `11 07 F8` | `steering.autopilot.actions.adjustHeading` = `-1` / `1` |
+  | −10 / +10 | `11 06 F9` / `11 08 F7` | `-10` / `10` |
+  | Port / starboard tack (−1 −10 / +1 +10) | `11 21 DE` / `11 22 DD` | `steering.autopilot.actions.tack` = `"port"` / `"starboard"` |
+
+- The check byte is always computed (`st_codec_encode_ap_key()`), never copied: Knauf prints `60 DF` for one long press, which breaks the rule. Long presses, other combinations and hold-to-repeat codes are never sent.
+- **Received** `86` (a remote or a pilot head, `X` = 0, 1 or 2): logged and counted (`ap.rx_keys`, `ap.last_rx_key` in `/api/v1/seatalk`), never acted on or published. One with a wrong length or check byte is counted as `ap.rx_bad` and dropped. `86` has no codec table entry (no slot, no `m_86`).
 
 ### Waypoint name (`82`) and navigation (`85`)
 - Implemented from Knauf rev. 3.23 and Signal K's parser (not yet verified against a live bus capture).
@@ -131,6 +149,6 @@ Base angle is `(U & 3) * 90 + (VW & 0x3F) * 2 + corr` degrees. Per Knauf rev. 3.
 
 ### Planned / future
 - **`83` (course computer):** capture the failure bits `1` and `8`, and how often drive stopped repeats (see [above](#course-computer-status-83)).
-- **`86` (keystrokes):** Autopilot control (`Auto`, `Standby`, `-1`, `+1`, `-10`, `+10`) via Signal K PUT handlers at `HIGH` priority, with the same one-off expiry as the lamp level.
+- **`86` (keystrokes):** answer the PUT from the pilot's next status (200 or an error) instead of at queueing, once espOS gives a PUT handler its request id; `$STALK` input for the `signalk-autopilot` plugin.
 - **`30` (lamp level):** settle the high nibble of byte 1 on the bench (see [above](#lamp-level-30)).
 - **NMEA 0183 / `$STALK`:** Standalone TCP/UART `$STALK` raw stream and NMEA 0183 sentence output.
