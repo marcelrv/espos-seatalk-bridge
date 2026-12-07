@@ -804,8 +804,8 @@ static void expect_ap(const uint8_t *b, double hdg_deg, double tgt_deg, double r
     if (r != ST_DEC_OK || d.n != 4 || d.v[0].q != ST_Q_HEADING_MAGNETIC ||
         d.v[1].q != ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC || d.v[2].q != ST_Q_RUDDER_ANGLE ||
         d.v[3].q != ST_Q_AUTOPILOT_STATE || d.v[0].kind != ST_V_NUMBER || d.v[1].kind != ST_V_NUMBER ||
-        d.v[2].kind != ST_V_NUMBER || d.v[3].kind != ST_V_CODE || fabs(d.v[0].value - hdg_deg * DEG) > 1e-9 ||
-        fabs(d.v[1].value - tgt_deg * DEG) > 1e-9 || fabs(d.v[2].value - rud_deg * DEG) > 1e-9 ||
+        d.v[2].kind != ST_V_NUMBER || d.v[3].kind != ST_V_CODE || !(fabs(d.v[0].value - hdg_deg * DEG) <= 1e-9) ||
+        !(fabs(d.v[1].value - tgt_deg * DEG) <= 1e-9) || !(fabs(d.v[2].value - rud_deg * DEG) <= 1e-9) ||
         d.v[3].code != state || d.flags != flags) {
         printf("%s:%d: autopilot vector %02X %02X %02X %02X %02X %02X %02X failed (status %d, n %d)\n"
                "    expected hdg %g tgt %g rud %g state %d flags %X\n",
