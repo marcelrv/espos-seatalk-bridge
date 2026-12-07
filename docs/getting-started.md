@@ -128,7 +128,7 @@ curl -s -X PUT http://<server>:3000/signalk/v1/api/vessels/self/steering/autopil
 - **200 means the key was queued**, not that the pilot acted on it. Whether it did shows afterwards in `GET /api/v1/seatalk` → `ap` (`last_result`: `confirmed`, `not_taken`, `no_status`, `unchecked`, `dropped`, `expired`) and in the bridge's log, checked against the pilot's next status (`84`) within 3 s.
 - A value not in the table is answered 400; a PUT while the previous key is still on its way, a stopped bus or a full queue 502; with `ap_put` off 405.
 - A key that cannot go out within 1 s is dropped, never sent late. A key that collides with another device is **not** retried (the pilot might have taken it, and acting twice on `+10` turns 20°): press again if the status shows it did not arrive.
-- The paths are announced while `ap_put` is on, so the server can route the PUTs to the bridge. With more than one publisher of a path (another bridge, the plugin), name the source as for the lamp level.
+- The paths are announced while `ap_put` is on, so the server can route the PUTs to the bridge. **A server running the `signalk-autopilot` plugin answers a PUT on these paths itself** (for example 400 "Autopilot not in auto or wind mode") unless the request names the bridge as its source: `-d '{"value": -10, "source": "<bridge-source>"}'` (find the source as for the lamp level). Apps that don't send a source then drive the plugin's pilot, not the bridge. With another bridge publishing the same paths, name the source too.
 
 ### Hardware settings (`Config → SeaTalk hardware`)
 
