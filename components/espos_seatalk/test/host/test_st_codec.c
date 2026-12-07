@@ -1923,8 +1923,8 @@ static void check_9e(const uint8_t *b, uint8_t len, const char *id, double lat, 
     memset(&d, 0xFF, sizeof d);
     if (dec(b, len, &d) != ST_DEC_OK || d.n != 3 || d.flags != 0 || d.v[0].q != ST_Q_WAYPOINT_DEF_ID ||
         d.v[0].kind != ST_V_TEXT || strcmp(d.v[0].text, id) != 0 || d.v[1].q != ST_Q_WAYPOINT_DEF_LATITUDE ||
-        d.v[1].kind != ST_V_NUMBER || fabs(d.v[1].value - lat) > 1e-9 || d.v[2].q != ST_Q_WAYPOINT_DEF_LONGITUDE ||
-        d.v[2].kind != ST_V_NUMBER || fabs(d.v[2].value - lon) > 1e-9) {
+        d.v[1].kind != ST_V_NUMBER || !(fabs(d.v[1].value - lat) <= 1e-9) || d.v[2].q != ST_Q_WAYPOINT_DEF_LONGITUDE ||
+        d.v[2].kind != ST_V_NUMBER || !(fabs(d.v[2].value - lon) <= 1e-9)) {
         printf("%s:%d: 9E check failed, wanted id \"%s\" lat %.9f lon %.9f\n", __FILE__, line, id, lat, lon);
         g_failures++;
     }
