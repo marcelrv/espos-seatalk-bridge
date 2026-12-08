@@ -3267,6 +3267,89 @@ static void check_name4(const char *in, const char *want, int line)
     }
 }
 
+/* 86: autopilot keys, Z101 remote style 86 11 YY yy with yy = 0xFF - YY
+ * (issue #10, Knauf rev. 3.23). The bytes are written out, not computed. */
+static void test_ap_keys(void)
+{
+    static const struct {
+        int key;
+        uint8_t b[4];
+        const char *name;
+    } want[] = {
+        {ST_AP_KEY_AUTO, {0x86, 0x11, 0x01, 0xFE}, "auto"},
+        {ST_AP_KEY_STANDBY, {0x86, 0x11, 0x02, 0xFD}, "standby"},
+        {ST_AP_KEY_TRACK, {0x86, 0x11, 0x03, 0xFC}, "track"},
+        {ST_AP_KEY_WIND, {0x86, 0x11, 0x23, 0xDC}, "wind"},
+        {ST_AP_KEY_MINUS_1, {0x86, 0x11, 0x05, 0xFA}, "-1"},
+        {ST_AP_KEY_PLUS_1, {0x86, 0x11, 0x07, 0xF8}, "+1"},
+        {ST_AP_KEY_MINUS_10, {0x86, 0x11, 0x06, 0xF9}, "-10"},
+        {ST_AP_KEY_PLUS_10, {0x86, 0x11, 0x08, 0xF7}, "+10"},
+        {ST_AP_KEY_TACK_PORT, {0x86, 0x11, 0x21, 0xDE}, "tack_port"},
+        {ST_AP_KEY_TACK_STARBOARD, {0x86, 0x11, 0x22, 0xDD}, "tack_starboard"},
+    };
+    uint8_t b[ST_MAX_DATAGRAM];
+    int n_valid = 0;
+    for (size_t i = 0; i < sizeof want / sizeof want[0]; i++) {
+        memset(b, 0xAA, sizeof b);
+        CHECK(st_codec_ap_key_valid(want[i].key));
+        CHECK_EQ_INT(st_codec_encode_ap_key(want[i].key, b), 4);
+        CHECK_EQ_MEM(b, want[i].b, 4);
+        CHECK_EQ_INT(b[4], 0xAA); /* nothing past the datagram */
+        CHECK_EQ_INT(st_datagram_len(b[1]), 4);
+        CHECK_EQ_INT((uint8_t)(b[2] + b[3]), 0xFF);
+        CHECK(strcmp(st_codec_ap_key_name(want[i].key), want[i].name) == 0);
+        /* and read back */
+        uint8_t src = 9, key = 0;
+        CHECK(st_codec_parse_ap_key(b, 4, &src, &key));
+        CHECK_EQ_INT(src, 1);
+        CHECK_EQ_INT(key, want[i].key);
+    }
+    /* exactly these ten keys: every other code is refused, out untouched */
+    for (int k = -300; k <= 300; k++) {
+        if (st_codec_ap_key_valid(k)) {
+            n_valid++;
+            continue;
+        }
+        memset(b, 0xAA, sizeof b);
+        CHECK_EQ_INT(st_codec_encode_ap_key(k, b), 0);
+        CHECK_EQ_INT(b[0], 0xAA);
+        CHECK(st_codec_ap_key_name(k) == NULL);
+    }
+    CHECK_EQ_INT(n_valid, (int)(sizeof want / sizeof want[0]));
+    CHECK_EQ_INT(st_codec_encode_ap_key(ST_AP_KEY_AUTO, NULL), 0);
+
+    /* received: other sources and codes with a good check byte are taken */
+    static const uint8_t head[] = {0x86, 0x21, 0x01, 0xFE};  /* X = 2, a pilot head */
+    static const uint8_t longp[] = {0x86, 0x11, 0x63, 0x9C}; /* a code this bridge never sends */
+    uint8_t src = 0, key = 0;
+    CHECK(st_codec_parse_ap_key(head, 4, &src, &key));
+    CHECK_EQ_INT(src, 2);
+    CHECK_EQ_INT(key, 1);
+    CHECK(st_codec_parse_ap_key(longp, 4, NULL, &key));
+    CHECK_EQ_INT(key, 0x63);
+    /* refused, outputs untouched: bad check byte (Knauf's 60 DF), length, command */
+    static const uint8_t knauf_long[] = {0x86, 0x11, 0x60, 0xDF};
+    static const uint8_t bad_chk[] = {0x86, 0x11, 0x07, 0xF7};
+    static const uint8_t len5[] = {0x86, 0x12, 0x07, 0xF8, 0x00};
+    static const uint8_t other[] = {0x87, 0x11, 0x07, 0xF8};
+    const struct {
+        const uint8_t *b;
+        size_t len;
+    } refused[] = {{knauf_long, 4}, {bad_chk, 4}, {len5, 5}, {len5, 4} /* attribute says 5 */,
+                   {want[0].b, 3},  {other, 4},   {NULL, 4}};
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        src = 0xA5; /* neither a source nor a key of any fixture */
+        key = 0xA5;
+        CHECK(!st_codec_parse_ap_key(refused[i].b, refused[i].len, &src, &key));
+        CHECK_EQ_INT(src, 0xA5);
+        CHECK_EQ_INT(key, 0xA5);
+    }
+    /* 86 is not a table type: never decoded into values, never periodic */
+    CHECK(st_codec_info(0x86) == NULL);
+    st_decoded_t d;
+    CHECK_EQ_INT(dec(want[0].b, 4, &d), ST_DEC_UNKNOWN);
+}
+
 /* 30: lamp level, a one-off command (st_codec_encode_lamp), Knauf layout
  * 30 X0 0Y with X = 0. */
 static void test_send_lamp(void)
@@ -3431,5 +3514,6 @@ int main(void)
     RUN(test_send_waypoint_nav);
     RUN(test_send_waypoint_name);
     RUN(test_send_lamp);
+    RUN(test_ap_keys);
     return test_report();
 }

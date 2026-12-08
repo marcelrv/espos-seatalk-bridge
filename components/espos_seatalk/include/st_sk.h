@@ -32,6 +32,16 @@
  *   (st_core_send_once(), with its expiry), never periodically; m_30 governs
  *   only the receiving side.
  *
+ * Autopilot keys (86): with config "ap_put" on (off by default) a Signal K
+ *   PUT on steering.autopilot.state ("auto", "standby", "wind", "route"),
+ *   steering.autopilot.actions.adjustHeading (-10, -1, 1, 10) or
+ *   steering.autopilot.actions.tack ("port", "starboard") sends ONE key
+ *   (`86 11 YY yy`) at HIGH priority: never repeated, never retried after a
+ *   collision, dropped if it cannot go out within ST_SK_AP_MAX_AGE_MS, and
+ *   refused while the previous key is still on its way. 200 means queued; the
+ *   next autopilot status (84/95) then shows whether the pilot acted on it
+ *   (st_sk_get_ap_stats(), logged). Off: the paths have no handler (405).
+ *
  * Config: NVS namespace "seatalk" (config/seatalk.json, edited in the espOS
  *   web UI): per datagram type the mode and period, per quantity the source
  *   filter, plus idle wait, jitter, stale timeout. Applied at start and on
@@ -97,6 +107,34 @@ typedef struct {
 #define ST_SK_MAX_OUT_PATHS 45
 size_t st_sk_get_in_stats(st_sk_in_stats_t *out, size_t max);
 size_t st_sk_get_out_stats(st_sk_out_stats_t *out, size_t max);
+
+/* Autopilot keys (86): how long a key may wait for the bus before it is
+ * dropped, and the counters of st_sk_get_ap_stats(). */
+#define ST_SK_AP_MAX_AGE_MS 1000
+
+typedef struct {
+    uint32_t puts;        /* key PUTs accepted and queued */
+    uint32_t refused;     /* PUTs refused: off, busy (a key still on its way), bus stopped, queue full */
+    uint32_t sent;        /* keys on the bus */
+    uint32_t dropped;     /* keys that collided or found no quiet bus: not retried */
+    uint32_t expired;     /* keys that could not go out in time: never sent */
+    uint32_t confirmed;   /* the next status showed the pilot acted on it */
+    uint32_t not_taken;   /* statuses came, none showed it */
+    uint32_t no_status;   /* no status came at all */
+    uint32_t unchecked;   /* not visible in the status (tack; adjust outside auto) */
+    uint32_t superseded;  /* still waiting for a status when the next key went out: no verdict */
+    uint32_t rx_keys;     /* 86 received from another device (a remote, a pilot head) */
+    uint32_t rx_bad;      /* complete 86 received with a wrong length or check byte (a truncated
+                           * one never gets here: it shows in the link diagnostics) */
+    int16_t last_key;     /* last key accepted (queued), sent or not, -1 = none */
+    int16_t last_rx_key;  /* last key received, -1 = none */
+    const char *last_result; /* of last_key: "queued", "waiting", "confirmed", "not_taken",
+                              * "no_status", "unchecked", "dropped", "expired", "" (none yet) */
+} st_sk_ap_stats_t;
+
+/* Racy copy (32-bit counters, each written under one lock); all zero, keys
+ * -1, in builds without the adapter or before st_sk_start(). */
+void st_sk_get_ap_stats(st_sk_ap_stats_t *out);
 
 /* The $source label this device publishes under (for display and tests). */
 const char *st_sk_own_label(void);

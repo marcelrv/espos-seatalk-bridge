@@ -878,6 +878,130 @@ const char *st_sk_alarm_path(st_sk_alarm_t which);
  * buffer that is too small. */
 size_t st_sk_format_alarm(st_sk_alarm_t which, st_sk_note_t note, bool silenced, char *buf, size_t size);
 
+/* ------------------------------------------------ autopilot keys (86)
+ * Signal K PUTs that send one autopilot key (config "ap_put", off by
+ * default). The paths are three of the signalk-autopilot plugin's (v1): the
+ * state, a relative heading change of -10, -1, 1 or 10 degrees, and a tack.
+ * Its other PUTs (an absolute target heading, advance waypoint) are not
+ * handled. */
+#define ST_SK_PATH_AP_STATE "steering.autopilot.state"
+#define ST_SK_PATH_AP_ADJUST "steering.autopilot.actions.adjustHeading"
+#define ST_SK_PATH_AP_TACK "steering.autopilot.actions.tack"
+
+/* PUT values -> the key (st_ap_key_t). Each takes only its exact values,
+ * with optional white space around them; anything else (another string,
+ * null, a number for a string, upper case, an escape, trailing garbage) is
+ * refused: false, *key untouched.
+ *  state:  "auto", "standby", "wind", "route" (the Track key)
+ *  adjust: the numbers -10, -1, 1, 10 (degrees; "1.0" counts, 2 or 1.5 do not)
+ *  tack:   "port", "starboard" */
+bool st_sk_parse_ap_state_key(const char *value_json, int *key);
+bool st_sk_parse_ap_adjust_key(const char *value_json, int *key);
+bool st_sk_parse_ap_tack_key(const char *value_json, int *key);
+
+/* Did the pilot act on a key? Checked from the autopilot status (84 or 95)
+ * that follows it on the bus. A status sent before the pilot handled the
+ * key still shows the old values, so a status that does not match yet is
+ * not a failure: only the timeout decides that.
+ *  state keys: the mode (Auto -> auto, Standby -> standby, Wind -> wind,
+ *    Track -> route);
+ *  -1/+1/-10/+10 in auto mode, with a known target heading: the target
+ *    moved by exactly that much (within ST_SK_AP_TARGET_TOL_DEG);
+ *  anything else (tack, adjust in other modes or without a target) cannot be
+ *    checked: UNCHECKED. */
+#define ST_SK_AP_CONFIRM_MS 3000
+/* The timeout is decided this much after the window, so a status that
+ * arrived in it but is still in the receive buffer (drained at least every
+ * 50 ms) is judged first. */
+#define ST_SK_AP_GRACE_MS 200
+#define ST_SK_AP_TARGET_TOL_DEG 0.25
+
+typedef enum {
+    ST_SK_AP_IDLE = 0,  /* nothing being checked */
+    ST_SK_AP_WAIT,      /* sent; no matching status yet */
+    ST_SK_AP_CONFIRMED, /* a status showed the expected result */
+    ST_SK_AP_NOT_TAKEN, /* statuses arrived, none matched within ST_SK_AP_CONFIRM_MS */
+    ST_SK_AP_NO_STATUS, /* no status at all within ST_SK_AP_CONFIRM_MS: no pilot? */
+    ST_SK_AP_UNCHECKED, /* this key's result cannot be seen in the status */
+} st_sk_ap_verdict_t;
+
+/* The last autopilot status seen (84/95): have_* false while unknown.
+ * rx_ms: when its first byte arrived (the PHY's timestamp, not when it was
+ * processed), in the clock of now_ms; 0 = none. */
+typedef struct {
+    int64_t rx_ms;
+    bool have_state;
+    int32_t state; /* st_autopilot_state_t */
+    bool have_target;
+    double target_rad;
+} st_sk_ap_status_t;
+
+typedef struct {
+    st_sk_ap_verdict_t v;
+    int key;
+    int64_t since_ms;    /* when the key went out */
+    int32_t want_state;  /* -1: not a state key */
+    double want_target_deg; /* NAN: no target check */
+    bool seen;           /* a status arrived since */
+    bool confirmed;      /* it ended CONFIRMED */
+    int64_t confirmed_ms; /* arrival of the status that confirmed it */
+} st_sk_ap_check_t;
+
+/* Start checking key, which went on the bus at now_ms; before: the last
+ * status (NULL = none; see st_sk_ap_baseline_ok()). Replaces any check still running. Returns WAIT, or
+ * UNCHECKED (nothing to wait for). */
+st_sk_ap_verdict_t st_sk_ap_check_start(st_sk_ap_check_t *c, int key, int64_t now_ms, const st_sk_ap_status_t *before);
+/* Another device's key went out at at_ms: a check that is waiting and
+ * started before it ends UNCHECKED (once; then IDLE), as the next status
+ * can show either key. Else the current verdict, unchanged. */
+st_sk_ap_verdict_t st_sk_ap_check_abandon(st_sk_ap_check_t *c, int64_t at_ms);
+/* May the status `last` be the starting point (`before`) of the next key's
+ * check? prev: the check of the key before (zeroed: none yet). Only when
+ * that key was confirmed and `last` is the confirming status or newer, or
+ * `last` arrived at least ST_SK_AP_CONFIRM_MS after that key went out: an older status may not show it yet, and a
+ * second +10 measured from the first one's old target would be "confirmed"
+ * by the first one's result. unsure_ms: when a key that may have reached
+ * the pilot all the same (a collision or a missing echo: not counted as
+ * sent) went out, ST_SK_NEVER = none; `last` must then also have arrived
+ * ST_SK_AP_CONFIRM_MS after it. A state key does not need it (its result
+ * is absolute); pass NULL as before for a ±1/±10 when this is false, which
+ * makes it UNCHECKED. */
+bool st_sk_ap_baseline_ok(const st_sk_ap_check_t *prev, const st_sk_ap_status_t *last, int64_t unsure_ms);
+/* The last statuses, oldest first: enough to cover the time a key is
+ * queued (ST_SK_AP_MAX_AGE_MS), so the outcome callback can tell the ones
+ * from before the send from the replies. */
+#define ST_SK_AP_HIST 8
+typedef struct {
+    st_sk_ap_status_t s[ST_SK_AP_HIST];
+    uint8_t n;
+} st_sk_ap_hist_t;
+/* Add the newest; the oldest goes when it is full. */
+void st_sk_ap_hist_push(st_sk_ap_hist_t *h, const st_sk_ap_status_t *st);
+/* The status a key that went out at sent_ms is measured from: the newest
+ * one that arrived by then, or NULL. A status with no state and no target
+ * counts as none. */
+const st_sk_ap_status_t *st_sk_ap_hist_base(const st_sk_ap_hist_t *h, int64_t sent_ms);
+/* Judge the statuses that arrived after *fed_ms (ST_SK_NEVER: all) and by
+ * upto_ms, oldest first, each at its own arrival time (so the check's
+ * timeout runs as if they had been judged when they came); *fed_ms moves
+ * to the last one judged. Returns the first final verdict (CONFIRMED,
+ * NOT_TAKEN, NO_STATUS), else the check's current one. */
+st_sk_ap_verdict_t st_sk_ap_check_replay(st_sk_ap_check_t *c, const st_sk_ap_hist_t *h, int64_t upto_ms,
+                                         int64_t *fed_ms);
+/* A status arrived. It is judged by when it arrived (st->rx_ms), not when
+ * it is processed: only one that started after the key went out and before
+ * ST_SK_AP_CONFIRM_MS after it is a reply (one that waited in the receive
+ * buffer during the send is not). Returns CONFIRMED once (then IDLE); else
+ * the timeout's NOT_TAKEN or NO_STATUS once (then IDLE) when now_ms is past
+ * the window and its grace; else the current verdict (WAIT while waiting,
+ * IDLE when nothing is being checked). */
+st_sk_ap_verdict_t st_sk_ap_check_status(st_sk_ap_check_t *c, int64_t now_ms, const st_sk_ap_status_t *st);
+/* Timeout check (housekeeping): NOT_TAKEN or NO_STATUS once, at
+ * ST_SK_AP_CONFIRM_MS + ST_SK_AP_GRACE_MS without a match (then IDLE), else
+ * the current verdict. */
+st_sk_ap_verdict_t st_sk_ap_check_tick(st_sk_ap_check_t *c, int64_t now_ms);
+const char *st_sk_ap_verdict_name(st_sk_ap_verdict_t v);
+
 #ifdef __cplusplus
 }
 #endif

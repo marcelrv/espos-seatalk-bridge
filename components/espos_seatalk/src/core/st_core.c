@@ -26,7 +26,10 @@ static const char *TAG = "st_core";
 typedef struct {
     uint8_t len;
     uint8_t b[ST_MAX_DATAGRAM];
+    uint8_t max_retries; /* collision retries (0 = none) */
     int64_t expires_us; /* esp_timer time; no attempt starts at or after it */
+    st_core_once_done_fn done; /* NULL = none */
+    void *done_arg;
 } once_item_t;
 
 /* SEND_STALE: a periodic 82/85 frame no longer matched what is held after
@@ -57,6 +60,7 @@ static volatile bool s_paused;
 static st_link_t s_link;
 static int64_t s_low_since_ms; /* 0 = line not low */
 static int64_t s_no_echo_until_ms; /* written by the task under s_lock; st_core_send_once_ex() reads it under s_lock */
+static int64_t s_tx_start_us;      /* esp_timer time of the last st_phy_send() start */
 
 /* self-test handshake */
 static SemaphoreHandle_t s_selftest_done;
@@ -235,10 +239,12 @@ static send_result_t send_polite(uint8_t *b, uint8_t len, uint8_t retries, bool 
     }
     /* The bus can go quiet only after the expiry, or the task can be
      * preempted after the checks: never send an expired one-off. */
-    if (expires_us > 0 && esp_timer_get_time() >= expires_us) {
+    const int64_t start_us = esp_timer_get_time(); /* one reading: checked and recorded */
+    if (expires_us > 0 && start_us >= expires_us) {
         return SEND_EXPIRED;
     }
 
+    s_tx_start_us = start_us;
     const st_tx_result_t r = st_phy_send(b, len, NULL);
     switch (r) {
     case ST_TX_OK:
@@ -262,7 +268,7 @@ static send_result_t send_polite(uint8_t *b, uint8_t len, uint8_t retries, bool 
     }
 }
 
-static void count_result(send_result_t r, uint8_t retries)
+static void count_result(send_result_t r, uint8_t retries, uint8_t max_retries)
 {
     LOCK();
     if (r == SEND_OK) {
@@ -270,42 +276,72 @@ static void count_result(send_result_t r, uint8_t retries)
         if (retries) {
             s_st.tx_retried_ok++;
         }
-    } else if (r != SEND_COLLISION || retries >= ST_SCHED_MAX_RETRIES) {
+    } else if (r != SEND_COLLISION || retries >= max_retries) {
         s_st.tx_dropped++;
     }
     UNLOCK();
 }
 
-/* One-off datagram with the full retry rules, but no attempt (first or
- * retry) once it has expired. */
+static st_once_result_t once_result(send_result_t r)
+{
+    switch (r) {
+    case SEND_OK: return ST_ONCE_OK;
+    case SEND_COLLISION: return ST_ONCE_COLLISION;
+    case SEND_EXPIRED: return ST_ONCE_EXPIRED;
+    default: return ST_ONCE_FAILED; /* no echo, bus busy (SEND_STALE is periodic only) */
+    }
+}
+
+/* One-off datagram: retried after a collision up to its max_retries, but no
+ * attempt (first or retry) once it has expired (st_sched_once_step). RX is
+ * drained before each decision: before an attempt (and its expiry check),
+ * and before the done callback, so a datagram that completed during the
+ * last quiet-bus wait (send_polite() does not drain after a successful wait)
+ * is delivered first. A reply that already arrived after the send may be
+ * delivered then too: the callback gets the send's start time, and the
+ * receivers judge datagrams by their receive timestamp. */
 static void send_once_item(const once_item_t *it)
 {
-    for (uint8_t retries = 0;; retries++) {
+    st_once_result_t last = ST_ONCE_NONE;
+    uint8_t retries = 0;
+    int64_t tx_us = 0;
+    for (;;) {
         process_rx();
-        send_result_t r = SEND_EXPIRED;
-        if (esp_timer_get_time() < it->expires_us) {
+        const st_once_step_t step =
+            st_sched_once_step(last, retries, it->max_retries, esp_timer_get_time(), it->expires_us);
+        if (step == ST_ONCE_ATTEMPT) {
+            if (last == ST_ONCE_COLLISION) {
+                retries++;
+            }
             uint8_t b[sizeof it->b];
             memcpy(b, it->b, sizeof b);
-            r = send_polite(b, it->len, retries, false, it->expires_us);
-        }
-        if (r == SEND_EXPIRED) {
-            LOCK();
-            s_st.once_expired++;
-            UNLOCK();
-            ESP_LOGW(TAG, "one-off %02X expired before it could be sent: dropped", it->b[0]);
-            return;
-        }
-        count_result(r, retries);
-        if (r == SEND_COLLISION && retries < ST_SCHED_MAX_RETRIES) {
+            const send_result_t r = send_polite(b, it->len, retries, false, it->expires_us);
+            if (r != SEND_EXPIRED) {
+                count_result(r, retries, it->max_retries);
+            }
+            if (r == SEND_OK || r == SEND_COLLISION || r == SEND_NO_ECHO) {
+                tx_us = s_tx_start_us; /* bytes went on the bus */
+            }
+            last = once_result(r);
             continue;
         }
         LOCK();
-        if (r == SEND_OK) {
+        if (step == ST_ONCE_SENT) {
             s_st.once_sent++;
+        } else if (step == ST_ONCE_GONE) {
+            s_st.once_expired++;
         } else {
             s_st.once_dropped++;
         }
         UNLOCK();
+        if (step == ST_ONCE_GONE) {
+            ESP_LOGW(TAG, "one-off %02X expired before it could be sent: dropped", it->b[0]);
+        } else if (step == ST_ONCE_DROPPED && last == ST_ONCE_COLLISION && it->max_retries == 0) {
+            ESP_LOGW(TAG, "one-off %02X collided: dropped, not retried", it->b[0]);
+        }
+        if (it->done) {
+            it->done(step, tx_us, it->done_arg); /* outside the lock */
+        }
         return;
     }
 }
@@ -328,7 +364,7 @@ static bool send_periodic(int64_t *next_due)
     if (r == SEND_STALE) {
         return true; /* the slot stays due: st_sched_next() decides again */
     }
-    count_result(r, retries);
+    count_result(r, retries, ST_SCHED_MAX_RETRIES);
     st_tx_result_t tr;
     switch (r) {
     case SEND_OK:
@@ -639,9 +675,9 @@ double st_core_planned_rate(void)
     return r;
 }
 
-esp_err_t st_core_send_once_ex(const uint8_t *b, uint8_t len, st_prio_t prio, uint32_t max_age_ms)
+esp_err_t st_core_send_once_opts(const uint8_t *b, uint8_t len, st_prio_t prio, const st_core_once_opts_t *opts)
 {
-    if (!b || len < 3 || len > ST_MAX_DATAGRAM || len != st_datagram_len(b[1]) || max_age_ms == 0) {
+    if (!b || !opts || len < 3 || len > ST_MAX_DATAGRAM || len != st_datagram_len(b[1]) || opts->max_age_ms == 0) {
         return ESP_ERR_INVALID_ARG;
     }
     if (!s_task) {
@@ -657,7 +693,11 @@ esp_err_t st_core_send_once_ex(const uint8_t *b, uint8_t len, st_prio_t prio, ui
     if (stopped) {
         return ESP_ERR_INVALID_STATE;
     }
-    once_item_t it = {.len = len, .expires_us = esp_timer_get_time() + (int64_t)max_age_ms * 1000};
+    once_item_t it = {.len = len,
+                      .max_retries = opts->max_retries,
+                      .expires_us = esp_timer_get_time() + (int64_t)opts->max_age_ms * 1000,
+                      .done = opts->done,
+                      .done_arg = opts->done_arg};
     memcpy(it.b, b, len);
     if (xQueueSend(prio == ST_PRIO_HIGH ? s_once_hi : s_once_lo, &it, 0) != pdTRUE) {
         LOCK();
@@ -667,6 +707,12 @@ esp_err_t st_core_send_once_ex(const uint8_t *b, uint8_t len, st_prio_t prio, ui
     }
     xTaskNotifyGive(s_task);
     return ESP_OK;
+}
+
+esp_err_t st_core_send_once_ex(const uint8_t *b, uint8_t len, st_prio_t prio, uint32_t max_age_ms)
+{
+    const st_core_once_opts_t opts = {.max_age_ms = max_age_ms, .max_retries = ST_SCHED_MAX_RETRIES};
+    return st_core_send_once_opts(b, len, prio, &opts);
 }
 
 esp_err_t st_core_send_once(const uint8_t *b, uint8_t len, st_prio_t prio)

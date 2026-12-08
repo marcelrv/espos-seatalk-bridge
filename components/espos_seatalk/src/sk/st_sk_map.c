@@ -387,6 +387,46 @@ static bool is_ws(char c)
     return c == ' ' || c == '\t' || c == '\r' || c == '\n';
 }
 
+/* End of a JSON number (RFC 8259: -?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)?)
+ * starting at s, or NULL when s does not start with one. */
+static const char *json_number_end(const char *s)
+{
+    if (*s == '-') {
+        s++;
+    }
+    if (*s == '0') {
+        s++;
+    } else if (*s >= '1' && *s <= '9') {
+        while (isdigit((unsigned char)*s)) {
+            s++;
+        }
+    } else {
+        return NULL;
+    }
+    if (*s == '.') {
+        s++;
+        if (!isdigit((unsigned char)*s)) {
+            return NULL;
+        }
+        while (isdigit((unsigned char)*s)) {
+            s++;
+        }
+    }
+    if (*s == 'e' || *s == 'E') {
+        s++;
+        if (*s == '+' || *s == '-') {
+            s++;
+        }
+        if (!isdigit((unsigned char)*s)) {
+            return NULL;
+        }
+        while (isdigit((unsigned char)*s)) {
+            s++;
+        }
+    }
+    return s;
+}
+
 st_sk_val_t st_sk_parse_value(const char *s, double *out)
 {
     if (!s) {
@@ -402,18 +442,15 @@ st_sk_val_t st_sk_parse_value(const char *s, double *out)
         }
         return *t == '\0' ? ST_SK_VAL_NULL : ST_SK_VAL_BAD;
     }
-    /* Only JSON number characters: strtod would also take hex, inf, nan. */
-    if (*s != '-' && !isdigit((unsigned char)*s)) {
+    /* Only a JSON number (not "1.", "01", "+1"): strtod would also take
+     * those, and hex, inf, nan. */
+    const char *num_end = json_number_end(s);
+    if (!num_end) {
         return ST_SK_VAL_BAD;
-    }
-    for (const char *c = s; *c; c++) {
-        if (!isdigit((unsigned char)*c) && !is_ws(*c) && !strchr("+-.eE", *c)) {
-            return ST_SK_VAL_BAD;
-        }
     }
     char *end = NULL;
     const double v = strtod(s, &end);
-    if (end == s) {
+    if (end != num_end) {
         return ST_SK_VAL_BAD;
     }
     while (is_ws(*end)) {
@@ -2492,4 +2529,256 @@ size_t st_sk_format_alarm(st_sk_alarm_t which, st_sk_note_t note, bool silenced,
     }
     buf[n] = '\0';
     return n;
+}
+
+/* ------------------------------------------------ autopilot keys (86) */
+
+#define AP_DEG_PER_RAD (180.0 / 3.14159265358979323846)
+
+/* value_json is exactly one of words[] as a JSON string (no escapes), with
+ * optional white space around it: the index, or -1. */
+static int parse_word(const char *value_json, const char *const *words, size_t n)
+{
+    if (!value_json) {
+        return -1;
+    }
+    const char *s = value_json;
+    while (is_ws(*s)) {
+        s++;
+    }
+    if (*s++ != '"') {
+        return -1;
+    }
+    const char *e = strchr(s, '"');
+    if (!e) {
+        return -1;
+    }
+    const char *t = e + 1;
+    while (is_ws(*t)) {
+        t++;
+    }
+    if (*t != '\0') {
+        return -1;
+    }
+    const size_t len = (size_t)(e - s);
+    for (size_t i = 0; i < n; i++) {
+        if (strlen(words[i]) == len && memcmp(words[i], s, len) == 0) {
+            return (int)i;
+        }
+    }
+    return -1; /* also a backslash: no word holds one */
+}
+
+bool st_sk_parse_ap_state_key(const char *value_json, int *key)
+{
+    static const char *const words[] = {"auto", "standby", "wind", "route"};
+    static const int keys[] = {ST_AP_KEY_AUTO, ST_AP_KEY_STANDBY, ST_AP_KEY_WIND, ST_AP_KEY_TRACK};
+    const int i = parse_word(value_json, words, sizeof words / sizeof words[0]);
+    if (i < 0 || !key) {
+        return false;
+    }
+    *key = keys[i];
+    return true;
+}
+
+bool st_sk_parse_ap_tack_key(const char *value_json, int *key)
+{
+    static const char *const words[] = {"port", "starboard"};
+    static const int keys[] = {ST_AP_KEY_TACK_PORT, ST_AP_KEY_TACK_STARBOARD};
+    const int i = parse_word(value_json, words, sizeof words / sizeof words[0]);
+    if (i < 0 || !key) {
+        return false;
+    }
+    *key = keys[i];
+    return true;
+}
+
+bool st_sk_parse_ap_adjust_key(const char *value_json, int *key)
+{
+    double v;
+    if (!key || st_sk_parse_value(value_json, &v) != ST_SK_VAL_NUMBER) {
+        return false;
+    }
+    if (v == -10.0) {
+        *key = ST_AP_KEY_MINUS_10;
+    } else if (v == -1.0) {
+        *key = ST_AP_KEY_MINUS_1;
+    } else if (v == 1.0) {
+        *key = ST_AP_KEY_PLUS_1;
+    } else if (v == 10.0) {
+        *key = ST_AP_KEY_PLUS_10;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+static int ap_key_delta_deg(int key)
+{
+    switch (key) {
+    case ST_AP_KEY_MINUS_10: return -10;
+    case ST_AP_KEY_MINUS_1: return -1;
+    case ST_AP_KEY_PLUS_1: return 1;
+    case ST_AP_KEY_PLUS_10: return 10;
+    default: return 0;
+    }
+}
+
+static int32_t ap_key_state(int key)
+{
+    switch (key) {
+    case ST_AP_KEY_AUTO: return ST_AP_AUTO;
+    case ST_AP_KEY_STANDBY: return ST_AP_STANDBY;
+    case ST_AP_KEY_WIND: return ST_AP_WIND;
+    case ST_AP_KEY_TRACK: return ST_AP_ROUTE;
+    default: return -1;
+    }
+}
+
+st_sk_ap_verdict_t st_sk_ap_check_start(st_sk_ap_check_t *c, int key, int64_t now_ms, const st_sk_ap_status_t *before)
+{
+    *c = (st_sk_ap_check_t){.v = ST_SK_AP_UNCHECKED, .key = key, .since_ms = now_ms, .want_state = -1,
+                            .want_target_deg = NAN};
+    const int32_t st = ap_key_state(key);
+    const int d = ap_key_delta_deg(key);
+    if (st >= 0) {
+        c->want_state = st;
+    } else if (d != 0 && before && before->have_state && before->state == ST_AP_AUTO && before->have_target &&
+               isfinite(before->target_rad)) {
+        double t = fmod(before->target_rad * AP_DEG_PER_RAD + (double)d, 360.0);
+        c->want_target_deg = t < 0.0 ? t + 360.0 : t;
+    } else {
+        c->v = ST_SK_AP_IDLE;
+        return ST_SK_AP_UNCHECKED;
+    }
+    c->v = ST_SK_AP_WAIT;
+    return ST_SK_AP_WAIT;
+}
+
+static bool ap_status_matches(const st_sk_ap_check_t *c, const st_sk_ap_status_t *st)
+{
+    if (c->want_state >= 0) {
+        return st->have_state && st->state == c->want_state;
+    }
+    if (!st->have_state || st->state != ST_AP_AUTO || !st->have_target || !isfinite(st->target_rad)) {
+        return false;
+    }
+    double diff = fabs(fmod(st->target_rad * AP_DEG_PER_RAD - c->want_target_deg, 360.0));
+    if (diff > 180.0) {
+        diff = 360.0 - diff;
+    }
+    return diff <= ST_SK_AP_TARGET_TOL_DEG;
+}
+
+st_sk_ap_verdict_t st_sk_ap_check_tick(st_sk_ap_check_t *c, int64_t now_ms)
+{
+    if (c->v != ST_SK_AP_WAIT) {
+        return c->v;
+    }
+    if (now_ms - c->since_ms < ST_SK_AP_CONFIRM_MS + ST_SK_AP_GRACE_MS) {
+        return ST_SK_AP_WAIT;
+    }
+    c->v = ST_SK_AP_IDLE;
+    return c->seen ? ST_SK_AP_NOT_TAKEN : ST_SK_AP_NO_STATUS;
+}
+
+st_sk_ap_verdict_t st_sk_ap_check_status(st_sk_ap_check_t *c, int64_t now_ms, const st_sk_ap_status_t *st)
+{
+    if (c->v != ST_SK_AP_WAIT) {
+        return c->v;
+    }
+    /* In the window by its arrival: after the key (not one that waited in
+     * the receive buffer during the send), before the deadline. */
+    if (st && st->rx_ms > c->since_ms && st->rx_ms < c->since_ms + ST_SK_AP_CONFIRM_MS) {
+        c->seen = true;
+        if (ap_status_matches(c, st)) {
+            c->v = ST_SK_AP_IDLE;
+            c->confirmed = true;
+            c->confirmed_ms = st->rx_ms;
+            return ST_SK_AP_CONFIRMED;
+        }
+    }
+    return st_sk_ap_check_tick(c, now_ms);
+}
+
+st_sk_ap_verdict_t st_sk_ap_check_abandon(st_sk_ap_check_t *c, int64_t at_ms)
+{
+    if (c->v != ST_SK_AP_WAIT || at_ms < c->since_ms) {
+        return c->v;
+    }
+    c->v = ST_SK_AP_IDLE;
+    return ST_SK_AP_UNCHECKED;
+}
+
+bool st_sk_ap_baseline_ok(const st_sk_ap_check_t *prev, const st_sk_ap_status_t *last, int64_t unsure_ms)
+{
+    if (unsure_ms != ST_SK_NEVER && (!last || last->rx_ms < unsure_ms + ST_SK_AP_CONFIRM_MS)) {
+        return false;
+    }
+    if (prev->key == 0) {
+        return true;
+    }
+    if (prev->confirmed && last && last->rx_ms >= prev->confirmed_ms) {
+        return true; /* it shows the previous key's result */
+    }
+    return last && last->rx_ms >= prev->since_ms + ST_SK_AP_CONFIRM_MS;
+}
+
+void st_sk_ap_hist_push(st_sk_ap_hist_t *h, const st_sk_ap_status_t *st)
+{
+    if (h->n == ST_SK_AP_HIST) {
+        memmove(&h->s[0], &h->s[1], sizeof h->s[0] * (ST_SK_AP_HIST - 1));
+        h->n--;
+    }
+    h->s[h->n++] = *st;
+}
+
+const st_sk_ap_status_t *st_sk_ap_hist_base(const st_sk_ap_hist_t *h, int64_t sent_ms)
+{
+    for (int i = (int)h->n - 1; i >= 0; i--) {
+        const st_sk_ap_status_t *st = &h->s[i];
+        if (st->rx_ms <= sent_ms && (st->have_state || st->have_target)) {
+            return st;
+        }
+    }
+    return NULL;
+}
+
+static bool ap_verdict_final(st_sk_ap_verdict_t v)
+{
+    return v == ST_SK_AP_CONFIRMED || v == ST_SK_AP_NOT_TAKEN || v == ST_SK_AP_NO_STATUS;
+}
+
+st_sk_ap_verdict_t st_sk_ap_check_replay(st_sk_ap_check_t *c, const st_sk_ap_hist_t *h, int64_t upto_ms,
+                                         int64_t *fed_ms)
+{
+    st_sk_ap_verdict_t out = ST_SK_AP_IDLE;
+    for (uint8_t i = 0; i < h->n; i++) {
+        const st_sk_ap_status_t *st = &h->s[i];
+        if (*fed_ms != ST_SK_NEVER && st->rx_ms <= *fed_ms) {
+            continue;
+        }
+        if (st->rx_ms > upto_ms) {
+            break;
+        }
+        const st_sk_ap_verdict_t v = st_sk_ap_check_status(c, st->rx_ms, st);
+        *fed_ms = st->rx_ms;
+        if (!ap_verdict_final(out) && ap_verdict_final(v)) {
+            out = v;
+        }
+    }
+    return ap_verdict_final(out) ? out : c->v;
+}
+
+const char *st_sk_ap_verdict_name(st_sk_ap_verdict_t v)
+{
+    switch (v) {
+    case ST_SK_AP_IDLE: return "idle";
+    case ST_SK_AP_WAIT: return "waiting";
+    case ST_SK_AP_CONFIRMED: return "confirmed";
+    case ST_SK_AP_NOT_TAKEN: return "not_taken";
+    case ST_SK_AP_NO_STATUS: return "no_status";
+    case ST_SK_AP_UNCHECKED: return "unchecked";
+    default: return "?";
+    }
 }

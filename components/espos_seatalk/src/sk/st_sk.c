@@ -62,6 +62,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <string.h>
 
 #include "esp_log.h"
@@ -516,6 +517,176 @@ static void lamp_announce(int64_t now_ms, bool online, bool fresh)
     }
 }
 
+/* ------------------------------------------------- autopilot keys (86)
+ * All guarded by s_note_mtx (see the threading note at the top), s_ap_put
+ * too (its unlocked reads in the housekeeping announcement only decide
+ * whether to announce), except s_ap_registered (apply_config() only) and
+ * the counters' racy readers. */
+static volatile bool s_ap_put; /* written under s_note_mtx; on_ap_put() reads it under it */
+static bool s_ap_registered;
+static st_sk_ap_status_t s_ap_status;      /* last 84/95 seen on the bus */
+static st_sk_ap_hist_t s_ap_hist;         /* the last few, for the outcome callback */
+static int64_t s_ap_fed_ms = ST_SK_NEVER;  /* arrival of the last status judged */
+static int64_t s_ap_unsure_ms = ST_SK_NEVER; /* last key that maybe moved the pilot: ours after a
+                                               * collision or no echo, or another device's */
+static st_sk_ap_check_t s_ap_check;
+static uint32_t s_ap_check_id;       /* s_ap_seq of the key s_ap_check is about */
+static uint32_t s_ap_seq;            /* id of the last key queued */
+static uint32_t s_ap_inflight;       /* id of the key on its way, 0 = none */
+static int64_t s_ap_inflight_until_ms; /* safety only: a lost callback must not block keys for good */
+#define AP_INFLIGHT_STUCK_MS 10000
+#define AP_ALL_PATHS ((1u << (sizeof k_ap_paths / sizeof k_ap_paths[0])) - 1u)
+static uint8_t s_ap_due = 0xFF;      /* bit per k_ap_paths entry still to be announced on this connection */
+static int64_t s_ap_try_ms = ST_SK_NEVER;
+static volatile st_sk_ap_stats_t s_ap = {.last_key = -1, .last_rx_key = -1, .last_result = ""};
+
+static const char *const k_ap_paths[] = {ST_SK_PATH_AP_STATE, ST_SK_PATH_AP_ADJUST, ST_SK_PATH_AP_TACK};
+static bool (*const k_ap_parse[])(const char *, int *) = {st_sk_parse_ap_state_key, st_sk_parse_ap_adjust_key,
+                                                         st_sk_parse_ap_tack_key};
+_Static_assert(sizeof k_ap_parse / sizeof k_ap_parse[0] == sizeof k_ap_paths / sizeof k_ap_paths[0],
+               "one parser per path");
+
+/* Raise the time of the last key that may have moved the pilot (never
+ * lower it: a later one must not be forgotten). s_note_mtx held. */
+static void ap_mark_unsure(int64_t at_ms)
+{
+    if (s_ap_unsure_ms == ST_SK_NEVER || at_ms > s_ap_unsure_ms) {
+        s_ap_unsure_ms = at_ms;
+    }
+}
+
+static void ap_count_verdict(st_sk_ap_verdict_t v);
+
+/* While a key is queued, statuses are kept (s_ap_hist) and judged only in
+ * its outcome callback, once its send time splits them into the previous
+ * key's and its own. s_note_mtx held. */
+static bool ap_deferring(int64_t now_ms)
+{
+    return s_ap_inflight != 0 && now_ms < s_ap_inflight_until_ms;
+}
+
+/* Judge the kept statuses up to upto_ms against the current check. */
+static void ap_replay(int64_t upto_ms)
+{
+    ap_count_verdict(st_sk_ap_check_replay(&s_ap_check, &s_ap_hist, upto_ms, &s_ap_fed_ms));
+}
+
+static void ap_count_verdict(st_sk_ap_verdict_t v)
+{
+    switch (v) {
+    case ST_SK_AP_CONFIRMED: s_ap.confirmed++; break;
+    case ST_SK_AP_NOT_TAKEN: s_ap.not_taken++; break;
+    case ST_SK_AP_NO_STATUS: s_ap.no_status++; break;
+    case ST_SK_AP_UNCHECKED: s_ap.unchecked++; break;
+    default: return; /* waiting, idle: nothing final */
+    }
+    const char *verdict = st_sk_ap_verdict_name(v);
+    if (s_ap_check_id == s_ap_seq) {
+        s_ap.last_result = verdict; /* only for the key last_key names, never an older one */
+    }
+    const char *name = st_codec_ap_key_name(s_ap_check.key);
+    if (v == ST_SK_AP_CONFIRMED || v == ST_SK_AP_UNCHECKED) {
+        ESP_LOGI(TAG, "autopilot key %s: %s", name ? name : "?", verdict);
+    } else {
+        ESP_LOGW(TAG, "autopilot key %s: %s (no status showed the pilot acted on it)", name ? name : "?", verdict);
+    }
+}
+
+/* A decoded 84 or 95 (any mode: the check also runs while m_84 does not
+ * forward). st_task. Its arrival time is the PHY's timestamp of its first
+ * byte (the low 32 bits of esp_timer, so the age is exact for 71 minutes),
+ * not now: a status that waited in the receive buffer while a key went out
+ * must not count as the reply to it. */
+static void ap_on_status(const st_datagram_t *dg, const st_decoded_t *dec, int64_t now_ms)
+{
+    const int64_t now_us = esp_timer_get_time();
+    const uint32_t age_us = (uint32_t)now_us - dg->t_us;
+    st_sk_ap_status_t st = {.rx_ms = (now_us - (int64_t)age_us) / 1000};
+    for (uint8_t i = 0; i < dec->n && i < ST_DEC_MAX_VALUES; i++) {
+        if (dec->v[i].q == ST_Q_AUTOPILOT_STATE && dec->v[i].kind == ST_V_CODE) {
+            st.have_state = true;
+            st.state = dec->v[i].code;
+        } else if (dec->v[i].q == ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC && dec->v[i].kind == ST_V_NUMBER) {
+            st.have_target = true;
+            st.target_rad = dec->v[i].value;
+        }
+    }
+    xSemaphoreTake(s_note_mtx, portMAX_DELAY);
+    s_ap_status = st;
+    st_sk_ap_hist_push(&s_ap_hist, &st);
+    if (!ap_deferring(now_ms)) {
+        ap_replay(INT64_MAX);
+    }
+    xSemaphoreGive(s_note_mtx);
+}
+
+/* A received 86 (another device: a remote or a pilot head): logged and
+ * counted only, never acted on. st_task. */
+static void ap_on_key_rx(const st_datagram_t *dg)
+{
+    uint8_t src = 0, key = 0;
+    if (!st_codec_parse_ap_key(dg->b, dg->len, &src, &key)) {
+        xSemaphoreTake(s_note_mtx, portMAX_DELAY);
+        s_ap.rx_bad++;
+        xSemaphoreGive(s_note_mtx);
+        ESP_LOGW(TAG, "86 with a bad length or check byte: dropped");
+        return;
+    }
+    /* Another device's key can move the pilot too: the next ±1/±10 of ours
+     * is checked only from a status that came 3 s after it. */
+    const int64_t now_us = esp_timer_get_time();
+    const int64_t rx_ms = (now_us - (int64_t)((uint32_t)now_us - dg->t_us)) / 1000;
+    xSemaphoreTake(s_note_mtx, portMAX_DELAY);
+    s_ap.rx_keys++;
+    s_ap.last_rx_key = key;
+    ap_mark_unsure(rx_ms);
+    /* and a status after it can no longer show what our key did (while
+     * one of ours is queued, its outcome callback does this) */
+    if (!ap_deferring(esp_timer_get_time() / 1000)) {
+        ap_count_verdict(st_sk_ap_check_abandon(&s_ap_check, rx_ms));
+    }
+    xSemaphoreGive(s_note_mtx);
+    const char *name = st_codec_ap_key_name(key);
+    ESP_LOGI(TAG, "autopilot key from the bus: %02X (%s), source %u", key, name ? name : "other", src);
+}
+
+/* Like lamp_announce(): while ap_put is on, the PUT paths are announced once
+ * per connection, live (state: the last mode seen, else null; the action
+ * paths: null), so signalk-server routes their PUTs here. Also the timeout
+ * of a running check. Call with s_note_mtx held (the housekeeping). */
+static void ap_housekeeping(int64_t now_ms, bool online, bool fresh)
+{
+    if (!ap_deferring(now_ms)) {
+        ap_count_verdict(st_sk_ap_check_tick(&s_ap_check, now_ms));
+    }
+    if (!s_ap_put || fresh) {
+        s_ap_due = AP_ALL_PATHS;
+    }
+    if (!s_ap_put || !s_ap_due || !online) {
+        return;
+    }
+    if (s_ap_try_ms != ST_SK_NEVER && now_ms - s_ap_try_ms < HOUSEKEEP_MS && !fresh) {
+        return;
+    }
+    s_ap_try_ms = now_ms;
+    static const espos_sk_pub_opts_t live_opts = {.flags = ESPOS_SK_PUB_LIVE};
+    const char *state = s_ap_status.have_state ? st_sk_code_name(ST_Q_AUTOPILOT_STATE, s_ap_status.state) : NULL;
+    char json[16] = "null";
+    if (state) {
+        snprintf(json, sizeof json, "\"%s\"", state);
+    }
+    for (size_t i = 0; i < sizeof k_ap_paths / sizeof k_ap_paths[0]; i++) {
+        if (!(s_ap_due & (1u << i))) {
+            continue; /* announced already: retried only the ones that failed */
+        }
+        const char *v = i == 0 ? json : "null";
+        if (espos_sk_publish_json_opts(NULL, k_ap_paths[i], v, &live_opts) == ESP_OK) {
+            count_published(k_ap_paths[i]);
+            s_ap_due &= (uint8_t)~(1u << i);
+        }
+    }
+}
+
 /* On every datagram, forwarded or not, and every HOUSEKEEP_MS from the st_sk
  * task (so a silent bus still clears), in two halves around the datagram's
  * own notification updates (on_rx()):
@@ -555,6 +726,7 @@ static bool housekeeping_begin(int64_t now_ms)
         publish_arrival(note);
     }
     lamp_announce(now_ms, online, fresh);
+    ap_housekeeping(now_ms, online, fresh);
     return fresh;
 }
 
@@ -635,6 +807,11 @@ static void on_rx(st_link_event_t ev, const st_datagram_t *dg, st_dec_status_t d
         return;
     }
     const int64_t now_ms = esp_timer_get_time() / 1000;
+    if (dg->b[0] == 0x86) {
+        ap_on_key_rx(dg);
+    } else if ((dg->b[0] == 0x84 || dg->b[0] == 0x95) && ds == ST_DEC_OK && dec) {
+        ap_on_status(dg, dec, now_ms);
+    }
     if (!forward || ds != ST_DEC_OK || !dec) {
         xSemaphoreTake(s_note_mtx, portMAX_DELAY);
         notification_housekeeping(now_ms);
@@ -1134,6 +1311,151 @@ static esp_err_t on_lamp_put(const char *path, const char *value_json, void *arg
     return ESP_OK;
 }
 
+/* ------------------------------------------------- autopilot key PUT */
+
+/* A queued key is done (st_task, outside st_core's lock). arg: the key's
+ * s_ap_seq << 8 | key code. A key on the bus starts the check against the
+ * next status. */
+static void ap_key_done(st_once_step_t outcome, int64_t tx_us, void *arg)
+{
+    const uint32_t id = (uint32_t)((uintptr_t)arg >> 8);
+    const int key = (int)((uintptr_t)arg & 0xFF);
+    xSemaphoreTake(s_note_mtx, portMAX_DELAY);
+    const int64_t now_ms = esp_timer_get_time() / 1000;
+    /* When it went on the bus (the start of the last attempt), not now:
+     * the pilot's reply may have arrived while the send finished. */
+    const int64_t sent_ms = tx_us ? tx_us / 1000 : now_ms;
+    if (id == s_ap_inflight) {
+        s_ap_inflight = 0;
+    }
+    /* First the statuses kept while this key was queued that belong to the
+     * previous key's check: the ones before this key went out (all of them
+     * if it never did), and before another device's key if one came. */
+    const int64_t upto = tx_us ? sent_ms : INT64_MAX;
+    if (s_ap_unsure_ms != ST_SK_NEVER && s_ap_unsure_ms < upto &&
+        (s_ap_fed_ms == ST_SK_NEVER || s_ap_unsure_ms > s_ap_fed_ms)) {
+        ap_replay(s_ap_unsure_ms);
+        ap_count_verdict(st_sk_ap_check_abandon(&s_ap_check, s_ap_unsure_ms));
+    }
+    ap_replay(upto);
+    if (outcome == ST_ONCE_SENT) {
+        s_ap.sent++;
+        if (s_ap_check.v == ST_SK_AP_WAIT) {
+            /* the previous key had no verdict yet: its check ends unanswered,
+             * and whether it moved the pilot is open, so the next ±1/±10
+             * needs a status 3 s after it (whatever this key's check says) */
+            s_ap.superseded++;
+            ap_mark_unsure(s_ap_check.since_ms);
+        }
+        if (id == s_ap_seq) {
+            s_ap.last_result = st_sk_ap_verdict_name(ST_SK_AP_WAIT);
+        }
+        /* Measured from the last status that arrived before the key went
+         * out; an unsettled previous key (or one that maybe went out) makes
+         * it a doubtful start for a ±1/±10 (st_sk_ap_baseline_ok()): then it
+         * is unchecked. */
+        const st_sk_ap_status_t *base = st_sk_ap_hist_base(&s_ap_hist, sent_ms);
+        const st_sk_ap_status_t *before = st_sk_ap_baseline_ok(&s_ap_check, base, s_ap_unsure_ms) ? base : NULL;
+        s_ap_check_id = id;
+        ap_count_verdict(st_sk_ap_check_start(&s_ap_check, key, sent_ms, before));
+        if (s_ap_unsure_ms != ST_SK_NEVER && s_ap_unsure_ms > sent_ms) {
+            /* another device's key came in after ours went out (drained
+             * before this callback): the replies before it still count,
+             * after it the next status can show either */
+            ap_replay(s_ap_unsure_ms);
+            ap_count_verdict(st_sk_ap_check_abandon(&s_ap_check, s_ap_unsure_ms));
+        }
+        /* Replies that came in before this callback: judged now, in the
+         * order they arrived. */
+        ap_replay(INT64_MAX);
+    } else {
+        const char *what = outcome == ST_ONCE_GONE ? "expired" : "dropped";
+        if (outcome == ST_ONCE_GONE) {
+            s_ap.expired++;
+        } else {
+            s_ap.dropped++;
+        }
+        if (tx_us) {
+            /* it was on the bus (a collision or no echo): the pilot may have
+             * taken it all the same, so the next ±1/±10 needs a newer status */
+            ap_mark_unsure(sent_ms);
+            /* and a check still waiting could be "confirmed" by this one */
+            ap_count_verdict(st_sk_ap_check_abandon(&s_ap_check, sent_ms));
+        }
+        ap_replay(INT64_MAX); /* moves past the rest: no check is waiting for them */
+        if (id == s_ap_seq) {
+            s_ap.last_result = what;
+        }
+        ESP_LOGW(TAG, "autopilot key %02X not sent (%s): not repeated", (unsigned)key, what);
+    }
+    ap_count_verdict(st_sk_ap_check_tick(&s_ap_check, now_ms)); /* held back while it was queued */
+    xSemaphoreGive(s_note_mtx);
+}
+
+/* PUT on one of k_ap_paths, registered only while config "ap_put" is on.
+ * Runs on the Signal K stream task and never blocks: parses, queues ONE key
+ * and returns (ESP_OK = 200 queued, ESP_ERR_INVALID_ARG = 400, anything else
+ * = 502 with the error's name). Never a retry after a collision (a pilot
+ * that took a collided +10 would turn twice), an expiry of
+ * ST_SK_AP_MAX_AGE_MS, and one key at a time: while the previous one can
+ * still go out, ESP_ERR_NOT_FINISHED. */
+static esp_err_t on_ap_put(const char *path, const char *value_json, void *arg)
+{
+    const uintptr_t which = (uintptr_t)arg; /* index in k_ap_paths */
+    if (which >= sizeof k_ap_parse / sizeof k_ap_parse[0]) {
+        return ESP_FAIL;
+    }
+    int key = -1;
+    uint8_t b[4];
+    if (!k_ap_parse[which](value_json, &key) || st_codec_encode_ap_key(key, b) != sizeof b) {
+        ESP_LOGW(TAG, "PUT %s: %.24s is not an accepted value", path, value_json ? value_json : "(none)");
+        return ESP_ERR_INVALID_ARG;
+    }
+    esp_err_t err = ESP_ERR_NOT_FINISHED;
+    xSemaphoreTake(s_note_mtx, portMAX_DELAY);
+    /* read under the lock: a wait for it must not make the key look older */
+    const int64_t now_ms = esp_timer_get_time() / 1000;
+    if (!s_ap_put) {
+        /* Turned off (or not fully on yet): checked under the lock that
+         * apply_config() changes it under, so no key is queued after. */
+        err = ESP_ERR_NOT_SUPPORTED;
+    } else if (s_ap_inflight == 0 || now_ms >= s_ap_inflight_until_ms) {
+        uint32_t id = (s_ap_seq + 1) & 0xFFFFFF; /* fits in the callback arg with the key */
+        if (id == 0) {
+            id = 1; /* 0 = none */
+        }
+        const st_core_once_opts_t opts = {.max_age_ms = ST_SK_AP_MAX_AGE_MS,
+                                          .max_retries = 0,
+                                          .done = ap_key_done,
+                                          .done_arg = (void *)(((uintptr_t)id << 8) | (uintptr_t)key)};
+        /* Under s_note_mtx, so ap_key_done() for this key (st_task) waits
+         * until it is marked in flight. Lock order as on_lamp_put(). */
+        err = st_core_send_once_opts(b, sizeof b, ST_PRIO_HIGH, &opts);
+        if (err == ESP_OK) {
+            s_ap_seq = id; /* only a queued key takes the number */
+            s_ap_inflight = id;
+            /* In flight until its outcome callback, which every queued
+             * one-off gets: not until its expiry, as a stalled st_task could
+             * still start it after that and the next key would follow it.
+             * The stuck limit is a safety net only. */
+            s_ap_inflight_until_ms = now_ms + AP_INFLIGHT_STUCK_MS;
+            s_ap.puts++;
+            s_ap.last_key = key;
+            s_ap.last_result = "queued";
+        }
+    }
+    if (err != ESP_OK) {
+        s_ap.refused++;
+    }
+    xSemaphoreGive(s_note_mtx);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "PUT %s = %.16s not sent: %s", path, value_json, esp_err_to_name(err));
+        return err == ESP_ERR_INVALID_ARG ? ESP_FAIL : err; /* a 502, never a 400 */
+    }
+    ESP_LOGI(TAG, "PUT %s = %.16s: 86 %02X %02X %02X queued", path, value_json, b[1], b[2], b[3]);
+    return ESP_OK;
+}
+
 /* --------------------------------------------------------------- config */
 
 static void apply_config(void)
@@ -1168,6 +1490,44 @@ static void apply_config(void)
             ESP_LOGW(TAG, "lamp level PUT handler not %s: %s", lamp_put ? "registered" : "removed",
                      esp_err_to_name(err));
         }
+    }
+
+    /* Autopilot key PUTs: like the lamp, handlers only while it is on. */
+    bool ap_put = false;
+    (void)espos_config_get_bool(CFG_NS, "ap_put", &ap_put);
+    if (!ap_put) {
+        /* Closed under s_note_mtx before the handlers go: a PUT already in
+         * on_ap_put() then queues nothing. */
+        xSemaphoreTake(s_note_mtx, portMAX_DELAY);
+        s_ap_put = false;
+        xSemaphoreGive(s_note_mtx);
+    }
+    if (ap_put != s_ap_registered) {
+        bool all = true;
+        for (size_t i = 0; i < sizeof k_ap_paths / sizeof k_ap_paths[0]; i++) {
+            const esp_err_t err = ap_put ? espos_sk_put_handler_register(k_ap_paths[i], on_ap_put, (void *)(uintptr_t)i)
+                                         : espos_sk_put_handler_unregister(k_ap_paths[i]);
+            if (err != ESP_OK && (ap_put || err != ESP_ERR_NOT_FOUND)) {
+                all = false;
+                ESP_LOGW(TAG, "autopilot PUT handler %s not %s: %s", k_ap_paths[i], ap_put ? "registered" : "removed",
+                         esp_err_to_name(err));
+            }
+        }
+        if (ap_put && !all) {
+            /* Never half on: take back the ones that did register. */
+            for (size_t i = 0; i < sizeof k_ap_paths / sizeof k_ap_paths[0]; i++) {
+                (void)espos_sk_put_handler_unregister(k_ap_paths[i]);
+            }
+        } else {
+            s_ap_registered = ap_put;
+            ESP_LOGI(TAG, "autopilot key PUTs %s", ap_put ? "enabled" : "disabled");
+        }
+    }
+    if (ap_put && s_ap_registered) {
+        /* Opened only once all three handlers are registered. */
+        xSemaphoreTake(s_note_mtx, portMAX_DELAY);
+        s_ap_put = true;
+        xSemaphoreGive(s_note_mtx);
     }
 
     static const struct {
@@ -1303,7 +1663,7 @@ static void check_descriptor(void)
         }
     }
     static const char *const extra[] = {"idle_us", "jitter_us", "stale_ms", "mag_fallback", "stw_from_sog",
-                                        "hdg_from_cog", "lamp_put", "track_confirm"};
+                                        "hdg_from_cog", "lamp_put", "track_confirm", "ap_put"};
     for (size_t i = 0; i < sizeof extra / sizeof extra[0]; i++) {
         if (!espos_config_find_key(ns, extra[i])) {
             ESP_LOGE(TAG, "descriptor lacks key %s", extra[i]);
@@ -1488,6 +1848,27 @@ static void sk_task(void *arg)
 
 /* ---------------------------------------------------------------- start */
 
+/* st_sk_start() failed after apply_config(): take back the PUT handlers
+ * it registered, so no PUT is answered 200 by a bridge whose st_sk task
+ * does not run. */
+static void put_handlers_off(void)
+{
+    xSemaphoreTake(s_note_mtx, portMAX_DELAY);
+    s_ap_put = false;
+    s_lamp_put = false;
+    xSemaphoreGive(s_note_mtx);
+    if (s_ap_registered) {
+        for (size_t i = 0; i < sizeof k_ap_paths / sizeof k_ap_paths[0]; i++) {
+            (void)espos_sk_put_handler_unregister(k_ap_paths[i]);
+        }
+        s_ap_registered = false;
+    }
+    if (s_lamp_registered) {
+        (void)espos_sk_put_handler_unregister(ST_SK_PATH_LAMP_LEVEL);
+        s_lamp_registered = false;
+    }
+}
+
 esp_err_t st_sk_start(void)
 {
     if (s_started) {
@@ -1518,6 +1899,7 @@ esp_err_t st_sk_start(void)
     esp_err_t err = st_core_add_rx(on_rx, NULL);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "st_core_add_rx failed: %s", esp_err_to_name(err));
+        put_handlers_off();
         return err;
     }
 
@@ -1537,6 +1919,7 @@ esp_err_t st_sk_start(void)
 
     if (xTaskCreate(sk_task, "st_sk", TASK_STACK, NULL, TASK_PRIO, &s_task) != pdPASS) {
         ESP_LOGE(TAG, "task create failed");
+        put_handlers_off();
         return ESP_ERR_NO_MEM;
     }
     err = espos_config_subscribe(on_config_change, NULL);
@@ -1605,6 +1988,22 @@ const char *st_sk_own_label(void)
     return s_host;
 }
 
+void st_sk_get_ap_stats(st_sk_ap_stats_t *out)
+{
+    if (!out) {
+        return;
+    }
+    /* Under the writers' lock, so last_key and last_result belong together
+     * (before st_sk_start() there is no lock and nothing writes). */
+    if (s_note_mtx) {
+        xSemaphoreTake(s_note_mtx, portMAX_DELAY);
+    }
+    memcpy(out, (const void *)&s_ap, sizeof *out);
+    if (s_note_mtx) {
+        xSemaphoreGive(s_note_mtx);
+    }
+}
+
 #else /* !ESPOS_SEATALK_HAVE_SK */
 
 #include <string.h>
@@ -1638,6 +2037,16 @@ size_t st_sk_get_out_stats(st_sk_out_stats_t *out, size_t max)
 const char *st_sk_own_label(void)
 {
     return "";
+}
+
+void st_sk_get_ap_stats(st_sk_ap_stats_t *out)
+{
+    if (out) {
+        memset(out, 0, sizeof *out);
+        out->last_key = -1;
+        out->last_rx_key = -1;
+        out->last_result = "";
+    }
 }
 
 #endif /* ESPOS_SEATALK_HAVE_SK */

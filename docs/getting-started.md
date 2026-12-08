@@ -84,6 +84,7 @@ Every supported datagram type has its own `mode`:
 - **Magnetic from true (`mag_fallback`):** Enabled by default. If magnetic heading or COG is missing, the bridge calculates it from true heading/COG minus `navigation.magneticVariation`.
 - **Substitutes (`stw_from_sog`, `hdg_from_cog`):** Optionally feed GPS SOG into boat speed (`20`) or COG into heading (`89`/`9C`), either as `fallback` (only when the primary sensor is stale) or `replace` (always). In `auto` mode, a native log or compass on the bus still wins.
 - **Lamp level from Signal K (`lamp_put`):** Off by default. Lets Signal K set the instruments' lamp (backlight) level; see [below](#lamp-level-from-signal-k). `m_30` only governs receiving the level from the bus.
+- **Autopilot keys from Signal K (`ap_put`):** Off by default. **Steers the boat:** lets Signal K send autopilot keys (Auto, Standby, Wind, Track, ±1, ±10, tack); see [below](#autopilot-keys-from-signal-k).
 - **Quiet bus before sending (`idle_us`) & random extra wait (`jitter_us`):** Default `30 ms` + `0–4 ms`. Do not lower `idle_us` below `24 ms` — Raymarine ST50 instruments wait ~26 ms before talking and can be starved or livelocked if the bridge talks sooner.
 
 #### Lamp level from Signal K
@@ -106,6 +107,28 @@ Over plain `http://` the password and the token cross the network unencrypted, s
 - A level other than a whole number 0 to 3 is answered 400; a bus that is stopped (held low, no echo) or a full send queue 502; with `lamp_put` off 405.
 - 200 means the datagram was queued: a command that cannot go out within 2 s is dropped, never sent late. The `once_sent`, `once_dropped` and `once_expired` counters in `/api/v1/seatalk` are totals over all one-off sends: they show how many went out, were dropped or expired, not which outcome a particular command had.
 - `m_30` only governs receiving; sending is `lamp_put` alone. Whether all instruments accept a `30` from another device is still to be checked on the bench (see the [`30` notes](datagrams.md#lamp-level-30)).
+
+#### Autopilot keys from Signal K
+
+With **`ap_put`** on (group *84 autopilot_status*, **off by default**) the bridge acts as an autopilot remote: each Signal K PUT sends **one** key press (`86`) to the pilot, never repeated. Not yet tested with a real autopilot: try it in harbour, or with the pilot in standby, before relying on it. The paths and values are those of the `signalk-autopilot` plugin, so apps that work with that plugin work with the bridge; **don't run both for the same pilot**.
+
+| PUT path | Values | Key |
+|---|---|---|
+| `steering.autopilot.state` | `"auto"`, `"standby"`, `"wind"`, `"route"` | Auto, Standby, Wind (Standby + Auto), Track |
+| `steering.autopilot.actions.adjustHeading` | `-10`, `-1`, `1`, `10` | −10, −1, +1, +10 |
+| `steering.autopilot.actions.tack` | `"port"`, `"starboard"` | tack to port / starboard |
+
+```sh
+curl -s -X PUT http://<server>:3000/signalk/v1/api/vessels/self/steering/autopilot/actions/adjustHeading \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"value": -10}'
+```
+
+(`$TOKEN` as for the [lamp level](#lamp-level-from-signal-k), from a user with write permission.)
+
+- **200 means the key was queued**, not that the pilot acted on it. Whether it did shows afterwards in `GET /api/v1/seatalk` → `ap` (`last_result`: `queued`, `waiting`, `confirmed`, `not_taken`, `no_status`, `unchecked`, `dropped`, `expired`) and in the bridge's log, checked against the pilot's next status (`84`) within 3 s.
+- A value not in the table is answered 400; a PUT while the previous key is still on its way, a stopped bus or a full queue 502; with `ap_put` off 405.
+- A key that cannot go out within 1 s is dropped, never sent late. A key that collides with another device is **not** retried (the pilot might have taken it, and acting twice on `+10` turns 20°). `not_taken` and `dropped` are no proof that the pilot did nothing: check the pilot's actual mode and heading before sending another key.
+- The paths are announced while `ap_put` is on, so the server can route the PUTs to the bridge. **A server running the `signalk-autopilot` plugin answers a PUT on these paths itself** (for example 400 "Autopilot not in auto or wind mode") unless the request names the bridge as its source: `-d '{"value": -10, "source": "<bridge-source>"}'` (the bridge's source is a key of `values` in `GET http://<server>:3000/signalk/v1/api/vessels/self/steering/autopilot/state`, which the bridge announces while `ap_put` is on, or its device name from its log line "own Signal K source", like `espos-5034.XX`). Apps that don't send a source then drive the plugin's pilot, not the bridge. With another bridge publishing the same paths, name the source too.
 
 ### Hardware settings (`Config → SeaTalk hardware`)
 

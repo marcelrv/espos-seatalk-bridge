@@ -38,8 +38,10 @@ static esp_err_t handle_get_seatalk(httpd_req_t *req)
     const st_api_ctx_t *ctx = (const st_api_ctx_t *)req->user_ctx;
     st_core_stats_t cs;
     st_sk_stats_t ss;
+    st_sk_ap_stats_t ap;
     memset(&cs, 0, sizeof cs);
     memset(&ss, 0, sizeof ss);
+    st_sk_get_ap_stats(&ap); /* zero, keys -1, while the adapter is not running */
 
     const bool sk_running = ctx->running && espos_seatalk_sk_running();
     if (ctx->running) {
@@ -52,7 +54,7 @@ static esp_err_t handle_get_seatalk(httpd_req_t *req)
     const uint32_t rx_errors = cs.phy.frame_err + cs.phy.hw_overflow + cs.phy.ring_overflow +
                                cs.link.incomplete + cs.link.flagged;
 
-    char buf[704];
+    char buf[1024];
     const int n = snprintf(
         buf, sizeof buf,
         "{\"running\":%s,\"sk_running\":%s,\"tx_pin\":%d,\"rx_pin\":%d,\"invert\":%s,"
@@ -61,11 +63,17 @@ static esp_err_t handle_get_seatalk(httpd_req_t *req)
         "\"tx_ok\":%" PRIu32 ",\"tx_collisions\":%" PRIu32 ",\"tx_dropped\":%" PRIu32 ","
         "\"once_sent\":%" PRIu32 ",\"once_dropped\":%" PRIu32 ",\"once_expired\":%" PRIu32 ","
         "\"sk_published\":%" PRIu32 ",\"sk_received\":%" PRIu32 ","
-        "\"sk_own_ignored\":%" PRIu32 ",\"sk_filtered\":%" PRIu32 ",\"sk_stale\":%" PRIu32 "}",
+        "\"sk_own_ignored\":%" PRIu32 ",\"sk_filtered\":%" PRIu32 ",\"sk_stale\":%" PRIu32 ","
+        "\"ap\":{\"puts\":%" PRIu32 ",\"refused\":%" PRIu32 ",\"sent\":%" PRIu32 ",\"dropped\":%" PRIu32
+        ",\"expired\":%" PRIu32 ",\"confirmed\":%" PRIu32 ",\"not_taken\":%" PRIu32 ",\"no_status\":%" PRIu32
+        ",\"unchecked\":%" PRIu32 ",\"superseded\":%" PRIu32 ",\"rx_keys\":%" PRIu32 ",\"rx_bad\":%" PRIu32
+        ",\"last_key\":%d,\"last_rx_key\":%d,\"last_result\":\"%s\"}}",
         ctx->running ? "true" : "false", sk_running ? "true" : "false", ctx->tx_pin, ctx->rx_pin, ctx->invert ? "true" : "false",
         cs.bus_held_low ? "true" : "false", cs.no_echo_pause ? "true" : "false",
         cs.paused ? "true" : "false", cs.link.datagrams, cs.phy.rx_bytes, rx_errors, cs.tx_ok,
-        cs.tx_collisions, cs.tx_dropped, cs.once_sent, cs.once_dropped, cs.once_expired, ss.published, ss.received, ss.own_ignored, ss.filtered, ss.stale);
+        cs.tx_collisions, cs.tx_dropped, cs.once_sent, cs.once_dropped, cs.once_expired, ss.published, ss.received, ss.own_ignored, ss.filtered, ss.stale,
+        ap.puts, ap.refused, ap.sent, ap.dropped, ap.expired, ap.confirmed, ap.not_taken, ap.no_status, ap.unchecked, ap.superseded,
+        ap.rx_keys, ap.rx_bad, (int)ap.last_key, (int)ap.last_rx_key, ap.last_result ? ap.last_result : "");
 
     if (n < 0 || (size_t)n >= sizeof buf) {
         return espos_httpd_send_error(req, "500 Internal Server Error", "format_error",
