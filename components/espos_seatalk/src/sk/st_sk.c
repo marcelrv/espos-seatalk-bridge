@@ -1324,6 +1324,11 @@ static void ap_key_done(st_once_step_t outcome, int64_t tx_us, void *arg)
         const st_sk_ap_status_t *before = st_sk_ap_baseline_ok(&s_ap_check, base, s_ap_unsure_ms) ? base : NULL;
         s_ap_check_id = id;
         ap_count_verdict(st_sk_ap_check_start(&s_ap_check, key, sent_ms, before));
+        if (s_ap_unsure_ms != ST_SK_NEVER && s_ap_unsure_ms > sent_ms) {
+            /* another device's key came in after ours went out (drained
+             * before this callback): the next status can show either */
+            ap_count_verdict(st_sk_ap_check_abandon(&s_ap_check, s_ap_unsure_ms));
+        }
         /* Replies that came in before this callback: judged now, in the
          * order they arrived (statuses from before the send are skipped by
          * their arrival time). */
@@ -1344,6 +1349,8 @@ static void ap_key_done(st_once_step_t outcome, int64_t tx_us, void *arg)
             /* it was on the bus (a collision or no echo): the pilot may have
              * taken it all the same, so the next ±1/±10 needs a newer status */
             ap_mark_unsure(sent_ms);
+            /* and a check still waiting could be "confirmed" by this one */
+            ap_count_verdict(st_sk_ap_check_abandon(&s_ap_check, sent_ms));
         }
         if (id == s_ap_seq) {
             s_ap.last_result = what;
