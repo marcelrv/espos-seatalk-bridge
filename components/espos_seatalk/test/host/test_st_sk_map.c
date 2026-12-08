@@ -1447,17 +1447,59 @@ static void test_ap_check(void)
     CHECK(st_sk_ap_baseline_ok(&c, &st, 1500));
     CHECK(st_sk_ap_baseline_ok(&none, &st, 1500));
 
-    /* The baseline is the status from before the key went out */
-    st_sk_ap_status_t older = auto90, newer = auto90, empty = {0};
-    older.rx_ms = 800;
-    newer.rx_ms = 1100;
-    CHECK(st_sk_ap_pick_baseline(&newer, &older, 1200) == &newer);
-    CHECK(st_sk_ap_pick_baseline(&newer, &older, 1100) == &newer);
-    CHECK(st_sk_ap_pick_baseline(&newer, &older, 1000) == &older); /* newer: maybe the reply */
-    CHECK(st_sk_ap_pick_baseline(&newer, &older, 700) == NULL);
-    CHECK(st_sk_ap_pick_baseline(&newer, &empty, 1000) == NULL);
-    CHECK(st_sk_ap_pick_baseline(&empty, &empty, 1000) == NULL);
-    CHECK(st_sk_ap_pick_baseline(NULL, NULL, 1000) == NULL);
+    /* The baseline is the newest status from before the key went out */
+    st_sk_ap_hist_t hist = {0};
+    st_sk_ap_status_t empty = {0};
+    CHECK(st_sk_ap_hist_base(&hist, 1000) == NULL);
+    for (int i = 0; i < ST_SK_AP_HIST + 2; i++) { /* the oldest go */
+        st_sk_ap_status_t h = auto90;
+        h.rx_ms = 100 * (i + 1);
+        st_sk_ap_hist_push(&hist, &h);
+    }
+    CHECK_EQ_INT(hist.n, ST_SK_AP_HIST);
+    CHECK_EQ_INT((int)hist.s[0].rx_ms, 300);
+    CHECK_EQ_INT((int)st_sk_ap_hist_base(&hist, 750)->rx_ms, 700);
+    CHECK_EQ_INT((int)st_sk_ap_hist_base(&hist, 700)->rx_ms, 700);
+    CHECK(st_sk_ap_hist_base(&hist, 250) == NULL);
+    empty.rx_ms = 1100;
+    st_sk_ap_hist_push(&hist, &empty);
+    CHECK_EQ_INT((int)st_sk_ap_hist_base(&hist, 2000)->rx_ms, 1000); /* an empty one is none */
+
+    /* Replay: two replies that came in before the outcome callback still
+     * have the pre-send status as baseline, and are judged in order */
+    hist = (st_sk_ap_hist_t){0};
+    st = auto90;
+    st.rx_ms = 900;
+    st_sk_ap_hist_push(&hist, &st); /* before the send */
+    st.target_rad = deg(100);
+    st.rx_ms = 1010;
+    st_sk_ap_hist_push(&hist, &st);
+    st.rx_ms = 1020;
+    st_sk_ap_hist_push(&hist, &st);
+    const st_sk_ap_status_t *base = st_sk_ap_hist_base(&hist, 1000);
+    CHECK(base && base->rx_ms == 900);
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_PLUS_10, 1000, base), ST_SK_AP_WAIT);
+    int64_t fed = 900;
+    CHECK_EQ_INT(st_sk_ap_check_replay(&c, &hist, INT64_MAX, &fed), ST_SK_AP_CONFIRMED);
+    CHECK_EQ_INT((int)fed, 1020);
+    CHECK_EQ_INT(st_sk_ap_check_replay(&c, &hist, INT64_MAX, &fed), ST_SK_AP_IDLE); /* nothing new */
+    /* a bound: the statuses after the next key's send are left for it */
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_PLUS_10, 500, &auto90), ST_SK_AP_WAIT);
+    fed = ST_SK_NEVER;
+    CHECK_EQ_INT(st_sk_ap_check_replay(&c, &hist, 1000, &fed), ST_SK_AP_WAIT); /* only the 90 one */
+    CHECK_EQ_INT((int)fed, 900);
+    /* judged at its arrival: a late replay of a non-matching then a matching
+     * one still confirms, not "not taken" because the callback is late */
+    hist = (st_sk_ap_hist_t){0};
+    st = auto90;
+    st.rx_ms = 1500;
+    st_sk_ap_hist_push(&hist, &st);
+    st.target_rad = deg(100);
+    st.rx_ms = 1600;
+    st_sk_ap_hist_push(&hist, &st);
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_PLUS_10, 1000, &auto90), ST_SK_AP_WAIT);
+    fed = ST_SK_NEVER;
+    CHECK_EQ_INT(st_sk_ap_check_replay(&c, &hist, INT64_MAX, &fed), ST_SK_AP_CONFIRMED);
 
     /* A status that started before the key went out (it waited in the
      * receive buffer) is no reply: ignored, also for "seen" */

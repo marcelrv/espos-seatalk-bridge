@@ -525,7 +525,8 @@ static void lamp_announce(int64_t now_ms, bool online, bool fresh)
 static volatile bool s_ap_put; /* written under s_note_mtx; on_ap_put() reads it under it */
 static bool s_ap_registered;
 static st_sk_ap_status_t s_ap_status;      /* last 84/95 seen on the bus */
-static st_sk_ap_status_t s_ap_status_prev; /* the one before it */
+static st_sk_ap_hist_t s_ap_hist;         /* the last few, for the outcome callback */
+static int64_t s_ap_fed_ms = ST_SK_NEVER;  /* arrival of the last status judged */
 static int64_t s_ap_unsure_ms = ST_SK_NEVER; /* last key that maybe moved the pilot: ours after a
                                                * collision or no echo, or another device's */
 static st_sk_ap_check_t s_ap_check;
@@ -552,6 +553,22 @@ static void ap_mark_unsure(int64_t at_ms)
     if (s_ap_unsure_ms == ST_SK_NEVER || at_ms > s_ap_unsure_ms) {
         s_ap_unsure_ms = at_ms;
     }
+}
+
+static void ap_count_verdict(st_sk_ap_verdict_t v);
+
+/* While a key is queued, statuses are kept (s_ap_hist) and judged only in
+ * its outcome callback, once its send time splits them into the previous
+ * key's and its own. s_note_mtx held. */
+static bool ap_deferring(int64_t now_ms)
+{
+    return s_ap_inflight != 0 && now_ms < s_ap_inflight_until_ms;
+}
+
+/* Judge the kept statuses up to upto_ms against the current check. */
+static void ap_replay(int64_t upto_ms)
+{
+    ap_count_verdict(st_sk_ap_check_replay(&s_ap_check, &s_ap_hist, upto_ms, &s_ap_fed_ms));
 }
 
 static void ap_count_verdict(st_sk_ap_verdict_t v)
@@ -595,9 +612,11 @@ static void ap_on_status(const st_datagram_t *dg, const st_decoded_t *dec, int64
         }
     }
     xSemaphoreTake(s_note_mtx, portMAX_DELAY);
-    s_ap_status_prev = s_ap_status;
     s_ap_status = st;
-    ap_count_verdict(st_sk_ap_check_status(&s_ap_check, now_ms, &st));
+    st_sk_ap_hist_push(&s_ap_hist, &st);
+    if (!ap_deferring(now_ms)) {
+        ap_replay(INT64_MAX);
+    }
     xSemaphoreGive(s_note_mtx);
 }
 
@@ -621,8 +640,11 @@ static void ap_on_key_rx(const st_datagram_t *dg)
     s_ap.rx_keys++;
     s_ap.last_rx_key = key;
     ap_mark_unsure(rx_ms);
-    /* and a status after it can no longer show what our key did */
-    ap_count_verdict(st_sk_ap_check_abandon(&s_ap_check, rx_ms));
+    /* and a status after it can no longer show what our key did (while
+     * one of ours is queued, its outcome callback does this) */
+    if (!ap_deferring(esp_timer_get_time() / 1000)) {
+        ap_count_verdict(st_sk_ap_check_abandon(&s_ap_check, rx_ms));
+    }
     xSemaphoreGive(s_note_mtx);
     const char *name = st_codec_ap_key_name(key);
     ESP_LOGI(TAG, "autopilot key from the bus: %02X (%s), source %u", key, name ? name : "other", src);
@@ -634,7 +656,9 @@ static void ap_on_key_rx(const st_datagram_t *dg)
  * of a running check. Call with s_note_mtx held (the housekeeping). */
 static void ap_housekeeping(int64_t now_ms, bool online, bool fresh)
 {
-    ap_count_verdict(st_sk_ap_check_tick(&s_ap_check, now_ms));
+    if (!ap_deferring(now_ms)) {
+        ap_count_verdict(st_sk_ap_check_tick(&s_ap_check, now_ms));
+    }
     if (!s_ap_put || fresh) {
         s_ap_due = AP_ALL_PATHS;
     }
@@ -1304,6 +1328,16 @@ static void ap_key_done(st_once_step_t outcome, int64_t tx_us, void *arg)
     if (id == s_ap_inflight) {
         s_ap_inflight = 0;
     }
+    /* First the statuses kept while this key was queued that belong to the
+     * previous key's check: the ones before this key went out (all of them
+     * if it never did), and before another device's key if one came. */
+    const int64_t upto = tx_us ? sent_ms : INT64_MAX;
+    if (s_ap_unsure_ms != ST_SK_NEVER && s_ap_unsure_ms < upto &&
+        (s_ap_fed_ms == ST_SK_NEVER || s_ap_unsure_ms > s_ap_fed_ms)) {
+        ap_replay(s_ap_unsure_ms);
+        ap_count_verdict(st_sk_ap_check_abandon(&s_ap_check, s_ap_unsure_ms));
+    }
+    ap_replay(upto);
     if (outcome == ST_ONCE_SENT) {
         s_ap.sent++;
         if (s_ap_check.v == ST_SK_AP_WAIT) {
@@ -1320,7 +1354,7 @@ static void ap_key_done(st_once_step_t outcome, int64_t tx_us, void *arg)
          * out; an unsettled previous key (or one that maybe went out) makes
          * it a doubtful start for a ±1/±10 (st_sk_ap_baseline_ok()): then it
          * is unchecked. */
-        const st_sk_ap_status_t *base = st_sk_ap_pick_baseline(&s_ap_status, &s_ap_status_prev, sent_ms);
+        const st_sk_ap_status_t *base = st_sk_ap_hist_base(&s_ap_hist, sent_ms);
         const st_sk_ap_status_t *before = st_sk_ap_baseline_ok(&s_ap_check, base, s_ap_unsure_ms) ? base : NULL;
         s_ap_check_id = id;
         ap_count_verdict(st_sk_ap_check_start(&s_ap_check, key, sent_ms, before));
@@ -1330,14 +1364,8 @@ static void ap_key_done(st_once_step_t outcome, int64_t tx_us, void *arg)
             ap_count_verdict(st_sk_ap_check_abandon(&s_ap_check, s_ap_unsure_ms));
         }
         /* Replies that came in before this callback: judged now, in the
-         * order they arrived (statuses from before the send are skipped by
-         * their arrival time). */
-        const st_sk_ap_status_t *const early[] = {&s_ap_status_prev, &s_ap_status};
-        for (size_t i = 0; i < sizeof early / sizeof early[0]; i++) {
-            if (early[i]->rx_ms > sent_ms && (early[i]->have_state || early[i]->have_target)) {
-                ap_count_verdict(st_sk_ap_check_status(&s_ap_check, now_ms, early[i]));
-            }
-        }
+         * order they arrived. */
+        ap_replay(INT64_MAX);
     } else {
         const char *what = outcome == ST_ONCE_GONE ? "expired" : "dropped";
         if (outcome == ST_ONCE_GONE) {
@@ -1352,11 +1380,13 @@ static void ap_key_done(st_once_step_t outcome, int64_t tx_us, void *arg)
             /* and a check still waiting could be "confirmed" by this one */
             ap_count_verdict(st_sk_ap_check_abandon(&s_ap_check, sent_ms));
         }
+        ap_replay(INT64_MAX); /* moves past the rest: no check is waiting for them */
         if (id == s_ap_seq) {
             s_ap.last_result = what;
         }
         ESP_LOGW(TAG, "autopilot key %02X not sent (%s): not repeated", (unsigned)key, what);
     }
+    ap_count_verdict(st_sk_ap_check_tick(&s_ap_check, now_ms)); /* held back while it was queued */
     xSemaphoreGive(s_note_mtx);
 }
 

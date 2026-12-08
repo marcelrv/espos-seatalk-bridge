@@ -967,12 +967,27 @@ st_sk_ap_verdict_t st_sk_ap_check_abandon(st_sk_ap_check_t *c, int64_t at_ms);
  * is absolute); pass NULL as before for a ±1/±10 when this is false, which
  * makes it UNCHECKED. */
 bool st_sk_ap_baseline_ok(const st_sk_ap_check_t *prev, const st_sk_ap_status_t *last, int64_t unsure_ms);
-/* The status a key that went out at sent_ms is measured from: the latest
- * one (last) if it arrived by then, else the one before it (prev; the
- * latest is then possibly already the reply), else NULL. A status with no
- * state and no target counts as none. */
-const st_sk_ap_status_t *st_sk_ap_pick_baseline(const st_sk_ap_status_t *last, const st_sk_ap_status_t *prev,
-                                                int64_t sent_ms);
+/* The last statuses, oldest first: enough to cover the time a key is
+ * queued (ST_SK_AP_MAX_AGE_MS), so the outcome callback can tell the ones
+ * from before the send from the replies. */
+#define ST_SK_AP_HIST 8
+typedef struct {
+    st_sk_ap_status_t s[ST_SK_AP_HIST];
+    uint8_t n;
+} st_sk_ap_hist_t;
+/* Add the newest; the oldest goes when it is full. */
+void st_sk_ap_hist_push(st_sk_ap_hist_t *h, const st_sk_ap_status_t *st);
+/* The status a key that went out at sent_ms is measured from: the newest
+ * one that arrived by then, or NULL. A status with no state and no target
+ * counts as none. */
+const st_sk_ap_status_t *st_sk_ap_hist_base(const st_sk_ap_hist_t *h, int64_t sent_ms);
+/* Judge the statuses that arrived after *fed_ms (ST_SK_NEVER: all) and by
+ * upto_ms, oldest first, each at its own arrival time (so the check's
+ * timeout runs as if they had been judged when they came); *fed_ms moves
+ * to the last one judged. Returns the first final verdict (CONFIRMED,
+ * NOT_TAKEN, NO_STATUS), else the check's current one. */
+st_sk_ap_verdict_t st_sk_ap_check_replay(st_sk_ap_check_t *c, const st_sk_ap_hist_t *h, int64_t upto_ms,
+                                         int64_t *fed_ms);
 /* A status arrived. It is judged by when it arrived (st->rx_ms), not when
  * it is processed: only one that started after the key went out and before
  * ST_SK_AP_CONFIRM_MS after it is a reply (one that waited in the receive

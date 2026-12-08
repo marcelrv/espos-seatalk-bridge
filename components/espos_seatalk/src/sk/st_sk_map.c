@@ -2724,18 +2724,50 @@ bool st_sk_ap_baseline_ok(const st_sk_ap_check_t *prev, const st_sk_ap_status_t 
     return last && last->rx_ms >= prev->since_ms + ST_SK_AP_CONFIRM_MS;
 }
 
-static bool ap_status_any(const st_sk_ap_status_t *st, int64_t by_ms)
+void st_sk_ap_hist_push(st_sk_ap_hist_t *h, const st_sk_ap_status_t *st)
 {
-    return st && (st->have_state || st->have_target) && st->rx_ms <= by_ms;
+    if (h->n == ST_SK_AP_HIST) {
+        memmove(&h->s[0], &h->s[1], sizeof h->s[0] * (ST_SK_AP_HIST - 1));
+        h->n--;
+    }
+    h->s[h->n++] = *st;
 }
 
-const st_sk_ap_status_t *st_sk_ap_pick_baseline(const st_sk_ap_status_t *last, const st_sk_ap_status_t *prev,
-                                                int64_t sent_ms)
+const st_sk_ap_status_t *st_sk_ap_hist_base(const st_sk_ap_hist_t *h, int64_t sent_ms)
 {
-    if (ap_status_any(last, sent_ms)) {
-        return last;
+    for (int i = (int)h->n - 1; i >= 0; i--) {
+        const st_sk_ap_status_t *st = &h->s[i];
+        if (st->rx_ms <= sent_ms && (st->have_state || st->have_target)) {
+            return st;
+        }
     }
-    return ap_status_any(prev, sent_ms) ? prev : NULL;
+    return NULL;
+}
+
+static bool ap_verdict_final(st_sk_ap_verdict_t v)
+{
+    return v == ST_SK_AP_CONFIRMED || v == ST_SK_AP_NOT_TAKEN || v == ST_SK_AP_NO_STATUS;
+}
+
+st_sk_ap_verdict_t st_sk_ap_check_replay(st_sk_ap_check_t *c, const st_sk_ap_hist_t *h, int64_t upto_ms,
+                                         int64_t *fed_ms)
+{
+    st_sk_ap_verdict_t out = ST_SK_AP_IDLE;
+    for (uint8_t i = 0; i < h->n; i++) {
+        const st_sk_ap_status_t *st = &h->s[i];
+        if (*fed_ms != ST_SK_NEVER && st->rx_ms <= *fed_ms) {
+            continue;
+        }
+        if (st->rx_ms > upto_ms) {
+            break;
+        }
+        const st_sk_ap_verdict_t v = st_sk_ap_check_status(c, st->rx_ms, st);
+        *fed_ms = st->rx_ms;
+        if (!ap_verdict_final(out) && ap_verdict_final(v)) {
+            out = v;
+        }
+    }
+    return ap_verdict_final(out) ? out : c->v;
 }
 
 const char *st_sk_ap_verdict_name(st_sk_ap_verdict_t v)
