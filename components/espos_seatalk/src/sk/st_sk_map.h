@@ -951,6 +951,10 @@ typedef struct {
  * status (NULL = none; see st_sk_ap_baseline_ok()). Replaces any check still running. Returns WAIT, or
  * UNCHECKED (nothing to wait for). */
 st_sk_ap_verdict_t st_sk_ap_check_start(st_sk_ap_check_t *c, int key, int64_t now_ms, const st_sk_ap_status_t *before);
+/* Another device's key went out at at_ms: a check that is waiting and
+ * started before it ends UNCHECKED (once; then IDLE), as the next status
+ * can show either key. Else the current verdict, unchanged. */
+st_sk_ap_verdict_t st_sk_ap_check_abandon(st_sk_ap_check_t *c, int64_t at_ms);
 /* May the status `last` be the starting point (`before`) of the next key's
  * check? prev: the check of the key before (zeroed: none yet). Only when
  * that key was confirmed and `last` is the confirming status or newer, or

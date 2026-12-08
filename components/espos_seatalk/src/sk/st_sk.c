@@ -532,7 +532,8 @@ static st_sk_ap_check_t s_ap_check;
 static uint32_t s_ap_check_id;       /* s_ap_seq of the key s_ap_check is about */
 static uint32_t s_ap_seq;            /* id of the last key queued */
 static uint32_t s_ap_inflight;       /* id of the key on its way, 0 = none */
-static int64_t s_ap_inflight_until_ms; /* past this it can no longer go out */
+static int64_t s_ap_inflight_until_ms; /* safety only: a lost callback must not block keys for good */
+#define AP_INFLIGHT_STUCK_MS 10000
 #define AP_ALL_PATHS ((1u << (sizeof k_ap_paths / sizeof k_ap_paths[0])) - 1u)
 static uint8_t s_ap_due = 0xFF;      /* bit per k_ap_paths entry still to be announced on this connection */
 static int64_t s_ap_try_ms = ST_SK_NEVER;
@@ -620,6 +621,8 @@ static void ap_on_key_rx(const st_datagram_t *dg)
     s_ap.rx_keys++;
     s_ap.last_rx_key = key;
     ap_mark_unsure(rx_ms);
+    /* and a status after it can no longer show what our key did */
+    ap_count_verdict(st_sk_ap_check_abandon(&s_ap_check, rx_ms));
     xSemaphoreGive(s_note_mtx);
     const char *name = st_codec_ap_key_name(key);
     ESP_LOGI(TAG, "autopilot key from the bus: %02X (%s), source %u", key, name ? name : "other", src);
@@ -1392,9 +1395,11 @@ static esp_err_t on_ap_put(const char *path, const char *value_json, void *arg)
         if (err == ESP_OK) {
             s_ap_seq = id; /* only a queued key takes the number */
             s_ap_inflight = id;
-            /* + a margin: an attempt that started just before the expiry
-             * still has to finish (4 bytes are about 4 ms on the bus). */
-            s_ap_inflight_until_ms = now_ms + ST_SK_AP_MAX_AGE_MS + 200;
+            /* In flight until its outcome callback, which every queued
+             * one-off gets: not until its expiry, as a stalled st_task could
+             * still start it after that and the next key would follow it.
+             * The stuck limit is a safety net only. */
+            s_ap_inflight_until_ms = now_ms + AP_INFLIGHT_STUCK_MS;
             s_ap.puts++;
             s_ap.last_key = key;
             s_ap.last_result = "queued";

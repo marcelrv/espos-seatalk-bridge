@@ -2701,6 +2701,15 @@ st_sk_ap_verdict_t st_sk_ap_check_status(st_sk_ap_check_t *c, int64_t now_ms, co
     return st_sk_ap_check_tick(c, now_ms);
 }
 
+st_sk_ap_verdict_t st_sk_ap_check_abandon(st_sk_ap_check_t *c, int64_t at_ms)
+{
+    if (c->v != ST_SK_AP_WAIT || at_ms < c->since_ms) {
+        return c->v;
+    }
+    c->v = ST_SK_AP_IDLE;
+    return ST_SK_AP_UNCHECKED;
+}
+
 bool st_sk_ap_baseline_ok(const st_sk_ap_check_t *prev, const st_sk_ap_status_t *last, int64_t unsure_ms)
 {
     if (unsure_ms != ST_SK_NEVER && (!last || last->rx_ms < unsure_ms + ST_SK_AP_CONFIRM_MS)) {

@@ -1472,6 +1472,17 @@ static void test_ap_check(void)
     st.rx_ms = 5001;
     CHECK_EQ_INT(st_sk_ap_check_status(&c, 5010, &st), ST_SK_AP_CONFIRMED);
 
+    /* another device's key during a check: unchecked, the status can show either */
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_PLUS_10, 6000, &auto90), ST_SK_AP_WAIT);
+    CHECK_EQ_INT(st_sk_ap_check_abandon(&c, 5990), ST_SK_AP_WAIT); /* before it: no matter */
+    CHECK_EQ_INT(st_sk_ap_check_abandon(&c, 6100), ST_SK_AP_UNCHECKED);
+    CHECK_EQ_INT(st_sk_ap_check_abandon(&c, 6200), ST_SK_AP_IDLE);
+    st = auto90;
+    st.target_rad = deg(100);
+    st.rx_ms = 6300;
+    CHECK_EQ_INT(st_sk_ap_check_status(&c, 6300, &st), ST_SK_AP_IDLE); /* no late "confirmed" */
+    CHECK(!c.confirmed);
+
     CHECK(strcmp(st_sk_ap_verdict_name(ST_SK_AP_CONFIRMED), "confirmed") == 0);
     CHECK(strcmp(st_sk_ap_verdict_name(ST_SK_AP_NOT_TAKEN), "not_taken") == 0);
     CHECK(strcmp(st_sk_ap_verdict_name((st_sk_ap_verdict_t)99), "?") == 0);
