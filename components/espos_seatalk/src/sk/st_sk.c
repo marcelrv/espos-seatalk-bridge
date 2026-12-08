@@ -1360,7 +1360,9 @@ static void ap_key_done(st_once_step_t outcome, int64_t tx_us, void *arg)
         ap_count_verdict(st_sk_ap_check_start(&s_ap_check, key, sent_ms, before));
         if (s_ap_unsure_ms != ST_SK_NEVER && s_ap_unsure_ms > sent_ms) {
             /* another device's key came in after ours went out (drained
-             * before this callback): the next status can show either */
+             * before this callback): the replies before it still count,
+             * after it the next status can show either */
+            ap_replay(s_ap_unsure_ms);
             ap_count_verdict(st_sk_ap_check_abandon(&s_ap_check, s_ap_unsure_ms));
         }
         /* Replies that came in before this callback: judged now, in the
