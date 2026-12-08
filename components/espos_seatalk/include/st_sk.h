@@ -122,6 +122,7 @@ typedef struct {
     uint32_t not_taken;   /* statuses came, none showed it */
     uint32_t no_status;   /* no status came at all */
     uint32_t unchecked;   /* not visible in the status (tack; adjust outside auto) */
+    uint32_t superseded;  /* still waiting for a status when the next key went out: no verdict */
     uint32_t rx_keys;     /* 86 received from another device (a remote, a pilot head) */
     uint32_t rx_bad;      /* 86 received with a wrong length or check byte */
     int16_t last_key;     /* last key sent, -1 = none */

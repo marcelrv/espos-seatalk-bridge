@@ -1270,6 +1270,10 @@ static void ap_key_done(st_once_step_t outcome, void *arg)
     }
     if (outcome == ST_ONCE_SENT) {
         s_ap.sent++;
+        if (s_ap_check.v == ST_SK_AP_WAIT) {
+            /* the previous key had no verdict yet: its check ends unanswered */
+            s_ap.superseded++;
+        }
         s_ap.last_result = st_sk_ap_verdict_name(ST_SK_AP_WAIT);
         ap_count_verdict(st_sk_ap_check_start(&s_ap_check, key, now_ms, &s_ap_status));
     } else {

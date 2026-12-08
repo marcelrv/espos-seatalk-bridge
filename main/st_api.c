@@ -66,13 +66,13 @@ static esp_err_t handle_get_seatalk(httpd_req_t *req)
         "\"sk_own_ignored\":%" PRIu32 ",\"sk_filtered\":%" PRIu32 ",\"sk_stale\":%" PRIu32 ","
         "\"ap\":{\"puts\":%" PRIu32 ",\"refused\":%" PRIu32 ",\"sent\":%" PRIu32 ",\"dropped\":%" PRIu32
         ",\"expired\":%" PRIu32 ",\"confirmed\":%" PRIu32 ",\"not_taken\":%" PRIu32 ",\"no_status\":%" PRIu32
-        ",\"unchecked\":%" PRIu32 ",\"rx_keys\":%" PRIu32 ",\"rx_bad\":%" PRIu32
+        ",\"unchecked\":%" PRIu32 ",\"superseded\":%" PRIu32 ",\"rx_keys\":%" PRIu32 ",\"rx_bad\":%" PRIu32
         ",\"last_key\":%d,\"last_rx_key\":%d,\"last_result\":\"%s\"}}",
         ctx->running ? "true" : "false", sk_running ? "true" : "false", ctx->tx_pin, ctx->rx_pin, ctx->invert ? "true" : "false",
         cs.bus_held_low ? "true" : "false", cs.no_echo_pause ? "true" : "false",
         cs.paused ? "true" : "false", cs.link.datagrams, cs.phy.rx_bytes, rx_errors, cs.tx_ok,
         cs.tx_collisions, cs.tx_dropped, cs.once_sent, cs.once_dropped, cs.once_expired, ss.published, ss.received, ss.own_ignored, ss.filtered, ss.stale,
-        ap.puts, ap.refused, ap.sent, ap.dropped, ap.expired, ap.confirmed, ap.not_taken, ap.no_status, ap.unchecked,
+        ap.puts, ap.refused, ap.sent, ap.dropped, ap.expired, ap.confirmed, ap.not_taken, ap.no_status, ap.unchecked, ap.superseded,
         ap.rx_keys, ap.rx_bad, (int)ap.last_key, (int)ap.last_rx_key, ap.last_result ? ap.last_result : "");
 
     if (n < 0 || (size_t)n >= sizeof buf) {
