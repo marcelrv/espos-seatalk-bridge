@@ -34,8 +34,10 @@ typedef struct {
 
 /* SEND_STALE: a periodic 82/85 frame no longer matched what is held after
  * the quiet-bus wait (st_sched_recheck): not sent, nothing counted.
- * SEND_EXPIRED: a one-off reached its expiry while waiting: not sent. */
-typedef enum { SEND_OK, SEND_COLLISION, SEND_NO_ECHO, SEND_BUSY, SEND_STALE, SEND_EXPIRED } send_result_t;
+ * SEND_EXPIRED: a one-off reached its expiry while waiting: not sent.
+ * SEND_BLOCKED: sending was stopped during the wait (receive only, deaf,
+ * bus held low): not sent, not counted as a fault. */
+typedef enum { SEND_OK, SEND_COLLISION, SEND_NO_ECHO, SEND_BUSY, SEND_STALE, SEND_EXPIRED, SEND_BLOCKED } send_result_t;
 
 static st_core_config_t s_cfg;
 static SemaphoreHandle_t s_lock; /* guards everything below except the task-only state */
@@ -55,6 +57,13 @@ static volatile uint8_t s_n_rx;
 static uint32_t s_idle_n[256], s_idle_min[256], s_idle_max[256];
 static uint32_t s_idle_us, s_jitter_us;
 static volatile bool s_paused;
+static volatile bool s_rx_only;
+/* TX safety (#45), guarded by s_lock */
+static uint32_t s_no_echo_streak;   /* NO-ECHO results in a row */
+static uint32_t s_no_echo_pause_ms; /* length of the latest NO-ECHO pause */
+static bool s_deaf;
+static bool s_rx_any;               /* a byte was received since start */
+static int64_t s_rx_last_ms;        /* last byte received, or the start time */
 
 /* task-only */
 static st_link_t s_link;
@@ -93,7 +102,20 @@ static void process_rx(void)
         } else {
             s_st.foreign_bytes++;
         }
+        s_rx_any = true;
+        s_rx_last_ms = now_ms();
+        /* A valid datagram from another device proves the RX path: leave the
+         * deaf state; the next send is the echo test. */
+        const bool undeaf = ev == ST_LINK_DATAGRAM && s_deaf;
+        if (undeaf) {
+            s_deaf = false;
+            s_no_echo_streak = 0;
+            s_st.no_echo_pause = false;
+        }
         UNLOCK();
+        if (undeaf) {
+            ESP_LOGW(TAG, "bus heard again (datagram %02X): sending allowed, the next send tests the echo", dg.b[0]);
+        }
         if (ev == ST_LINK_NONE) {
             continue;
         }
@@ -165,14 +187,31 @@ static void check_bus_low(void)
 static bool may_send(void)
 {
     LOCK();
+    const int64_t t = now_ms();
     const bool held = s_st.bus_held_low;
     bool no_echo = s_st.no_echo_pause;
-    if (no_echo && now_ms() >= s_no_echo_until_ms) {
+    bool went_deaf = false;
+    if (!s_deaf && st_sched_deaf(s_no_echo_streak, t - s_rx_last_ms)) {
+        s_deaf = went_deaf = true;
+        s_st.deaf_count++;
+    }
+    const bool deaf = s_deaf;
+    const uint32_t streak = s_no_echo_streak;
+    bool resumed = false;
+    if (!deaf && no_echo && t >= s_no_echo_until_ms) {
         s_st.no_echo_pause = no_echo = false;
-        ESP_LOGI(TAG, "no-echo pause over: trying again");
+        resumed = true;
     }
     UNLOCK();
-    return !held && !no_echo;
+    if (went_deaf) {
+        ESP_LOGE(TAG, "%u sends without echo and nothing received for %d s: RX path dead? "
+                      "Sending stopped until the bus is heard",
+                 (unsigned)streak, ST_SCHED_DEAF_RX_IDLE_MS / 1000);
+    }
+    if (resumed) {
+        ESP_LOGI(TAG, "no-echo pause over: trying again");
+    }
+    return !held && !no_echo && !deaf && !s_rx_only;
 }
 
 /* ------------------------------------------------------------------ TX */
@@ -222,12 +261,14 @@ static send_result_t send_polite(uint8_t *b, uint8_t len, uint8_t retries, bool 
     if (waited > s_st.idle_wait_max_us) {
         s_st.idle_wait_max_us = waited;
     }
-    if (!quiet_ok) {
+    /* Sending stopped during the wait: blocked, not a busy bus. */
+    const bool stopped = s_rx_only || s_deaf || s_st.bus_held_low;
+    if (!quiet_ok && !stopped) {
         s_st.tx_bus_busy++;
     }
     UNLOCK();
     if (!quiet_ok) {
-        return SEND_BUSY;
+        return stopped ? SEND_BLOCKED : SEND_BUSY;
     }
     if (recheck) {
         LOCK();
@@ -243,6 +284,14 @@ static send_result_t send_polite(uint8_t *b, uint8_t len, uint8_t retries, bool 
     if (expires_us > 0 && start_us >= expires_us) {
         return SEND_EXPIRED;
     }
+    /* The wait can be long: receive only may have been switched on, or the
+     * board gone deaf, after may_send() admitted this send. */
+    LOCK();
+    const bool blocked = s_rx_only || s_deaf || s_st.bus_held_low;
+    UNLOCK();
+    if (blocked) {
+        return SEND_BLOCKED;
+    }
 
     s_tx_start_us = start_us;
     const st_tx_result_t r = st_phy_send(b, len, NULL);
@@ -252,19 +301,40 @@ static send_result_t send_polite(uint8_t *b, uint8_t len, uint8_t retries, bool 
     case ST_TX_COLLISION:
         LOCK();
         s_st.tx_collisions++;
+        s_no_echo_streak = 0; /* garbled, but the echo came back */
         UNLOCK();
         return SEND_COLLISION;
-    default:
+    default: {
         LOCK();
         s_st.tx_no_echo++;
-        if (!s_st.no_echo_pause) {
+        const bool start = !s_st.no_echo_pause;
+        uint32_t pause_ms = 0, streak = 0;
+        if (start) {
+            if (s_no_echo_streak < UINT32_MAX) {
+                s_no_echo_streak++;
+            }
+            streak = s_no_echo_streak;
+            pause_ms = s_no_echo_pause_ms = st_sched_no_echo_pause_ms(streak);
             s_st.no_echo_pause = true;
-            s_no_echo_until_ms = now_ms() + ST_CORE_NO_ECHO_PAUSE_MS;
-            ESP_LOGW(TAG, "no echo from the bus (%s): pausing TX for %d s", st_tx_result_name(r),
-                     ST_CORE_NO_ECHO_PAUSE_MS / 1000);
+            s_no_echo_until_ms = now_ms() + pause_ms;
         }
         UNLOCK();
+        if (start) {
+            ESP_LOGW(TAG, "no echo from the bus (%s, %u in a row): pausing TX for %u s", st_tx_result_name(r),
+                     (unsigned)streak, (unsigned)(pause_ms / 1000));
+        }
         return SEND_NO_ECHO;
+    }
+    }
+}
+
+/* An echoed send ends the NO-ECHO streak (a collision does in send_polite()). */
+static void note_echo(send_result_t r)
+{
+    if (r == SEND_OK) {
+        LOCK();
+        s_no_echo_streak = 0;
+        UNLOCK();
     }
 }
 
@@ -288,7 +358,7 @@ static st_once_result_t once_result(send_result_t r)
     case SEND_OK: return ST_ONCE_OK;
     case SEND_COLLISION: return ST_ONCE_COLLISION;
     case SEND_EXPIRED: return ST_ONCE_EXPIRED;
-    default: return ST_ONCE_FAILED; /* no echo, bus busy (SEND_STALE is periodic only) */
+    default: return ST_ONCE_FAILED; /* no echo, bus busy, blocked (SEND_STALE is periodic only) */
     }
 }
 
@@ -316,7 +386,8 @@ static void send_once_item(const once_item_t *it)
             uint8_t b[sizeof it->b];
             memcpy(b, it->b, sizeof b);
             const send_result_t r = send_polite(b, it->len, retries, false, it->expires_us);
-            if (r != SEND_EXPIRED) {
+            note_echo(r);
+            if (r != SEND_EXPIRED && r != SEND_BLOCKED) {
                 count_result(r, retries, it->max_retries);
             }
             if (r == SEND_OK || r == SEND_COLLISION || r == SEND_NO_ECHO) {
@@ -346,6 +417,25 @@ static void send_once_item(const once_item_t *it)
     }
 }
 
+/* Sending is stopped (receive only and deaf can last indefinitely): a
+ * one-off at the head of a queue that has expired is taken out and finished
+ * as GONE, so its callback still comes at its expiry. send_once_item() sees
+ * the expiry first and never sends it. Items that are still valid stay
+ * queued. Returns true when one was finished. */
+static bool expire_queued(void)
+{
+    QueueHandle_t qs[] = {s_once_hi, s_once_lo};
+    for (size_t i = 0; i < sizeof qs / sizeof qs[0]; i++) {
+        once_item_t it;
+        if (xQueuePeek(qs[i], &it, 0) == pdTRUE && esp_timer_get_time() >= it.expires_us &&
+            xQueueReceive(qs[i], &it, 0) == pdTRUE) {
+            send_once_item(&it);
+            return true;
+        }
+    }
+    return false;
+}
+
 /* One periodic datagram, if one is due. Returns true when something was
  * attempted; *next_due gets the earliest upcoming due time. */
 static bool send_periodic(int64_t *next_due)
@@ -361,7 +451,8 @@ static bool send_periodic(int64_t *next_due)
     }
 
     const send_result_t r = send_polite(buf, len, retries, true, 0);
-    if (r == SEND_STALE) {
+    note_echo(r);
+    if (r == SEND_STALE || r == SEND_BLOCKED) {
         return true; /* the slot stays due: st_sched_next() decides again */
     }
     count_result(r, retries, ST_SCHED_MAX_RETRIES);
@@ -396,12 +487,15 @@ static void run_selftest(st_selftest_result_t *res)
     process_rx();
     st_phy_get_stats(&before);
     for (int idx = 0; idx < SELFTEST_DATAGRAMS; idx++) {
-        buf[0] = 0xF0; /* not an instrument datagram: displays ignore it */
+        /* Not instrument datagrams: displays ignore them. 0xF0 has even and
+         * 0xF1 odd 8-bit parity: both parity branches of a command byte. */
+        buf[0] = (idx & 1) ? 0xF1 : 0xF0;
         buf[1] = 0x0F;
         for (int i = 0; i < 16; i++) {
             buf[2 + i] = (uint8_t)(idx * 16 + i);
         }
         const send_result_t r = may_send() ? send_polite(buf, SELFTEST_LEN, 0, false, 0) : SEND_BUSY;
+        note_echo(r);
         switch (r) {
         case SEND_OK:
             res->ok++;
@@ -472,6 +566,8 @@ static void st_task(void *arg)
             if (!s_paused && send_periodic(&next_due)) {
                 continue;
             }
+        } else if (expire_queued()) {
+            continue;
         }
 
         /* Nothing to send now: sleep until the next due slot, a received
@@ -498,6 +594,7 @@ esp_err_t st_core_start(const st_core_config_t *cfg)
     s_cfg = *cfg;
     s_idle_us = cfg->idle_us;
     s_jitter_us = cfg->jitter_us;
+    s_rx_only = cfg->rx_only; /* before the task enables TX */
     s_lock = xSemaphoreCreateMutex();
     s_started = xSemaphoreCreateBinary();
     s_selftest_done = xSemaphoreCreateBinary();
@@ -510,6 +607,7 @@ esp_err_t st_core_start(const st_core_config_t *cfg)
     st_sched_init(&s_sched, now_ms());
     memset(&s_st, 0, sizeof(s_st));
     s_st.since_us = esp_timer_get_time();
+    s_rx_last_ms = now_ms(); /* deaf counts silence from the start */
 
     const BaseType_t core = cfg->task_core < 0 ? tskNO_AFFINITY : cfg->task_core;
     if (xTaskCreatePinnedToCore(st_task, "st_task", cfg->task_stack, NULL, cfg->task_prio, &s_task,
@@ -687,8 +785,8 @@ esp_err_t st_core_send_once_opts(const uint8_t *b, uint8_t len, st_prio_t prio, 
      * would only expire. The task ends a no-echo pause lazily (may_send()),
      * so an elapsed one does not count. */
     LOCK();
-    const bool stopped =
-        s_st.bus_held_low || (s_st.no_echo_pause && now_ms() < s_no_echo_until_ms);
+    const bool stopped = s_rx_only || s_deaf || s_st.bus_held_low ||
+                         (s_st.no_echo_pause && now_ms() < s_no_echo_until_ms);
     UNLOCK();
     if (stopped) {
         return ESP_ERR_INVALID_STATE;
@@ -733,6 +831,23 @@ bool st_core_paused(void)
     return s_paused;
 }
 
+void st_core_set_rx_only(bool rx_only)
+{
+    if (rx_only != s_rx_only) {
+        ESP_LOGW(TAG, "receive only %s: %s", rx_only ? "on" : "off",
+                 rx_only ? "nothing is sent on the bus" : "sending allowed");
+    }
+    s_rx_only = rx_only;
+    if (s_task) {
+        xTaskNotifyGive(s_task);
+    }
+}
+
+bool st_core_rx_only(void)
+{
+    return s_rx_only;
+}
+
 void st_core_set_idle(uint32_t idle_us, uint32_t jitter_us)
 {
     LOCK();
@@ -746,6 +861,20 @@ void st_core_get_stats(st_core_stats_t *out)
     LOCK();
     *out = s_st;
     out->paused = s_paused;
+    out->rx_only = s_rx_only;
+    out->deaf = s_deaf;
+    const int64_t t = now_ms();
+    /* The task ends an elapsed pause lazily (may_send()): report what holds now. */
+    out->no_echo_pause = s_st.no_echo_pause && !s_deaf && t < s_no_echo_until_ms;
+    out->no_echo_streak = s_no_echo_streak;
+    out->no_echo_pause_ms = s_no_echo_pause_ms;
+    if (s_rx_any) {
+        const int64_t idle_s = (t - s_rx_last_ms) / 1000;
+        out->rx_idle_s = idle_s > INT32_MAX ? INT32_MAX : (int32_t)idle_s;
+    } else {
+        out->rx_idle_s = -1;
+    }
+    out->tx_state = st_sched_tx_state(s_rx_only, s_st.bus_held_low, s_deaf, out->no_echo_pause, s_paused);
     out->stale_skips = 0;
     out->native_pauses = 0;
     for (uint8_t i = 0; i < s_sched.n_slots; i++) {

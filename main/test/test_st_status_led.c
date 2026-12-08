@@ -37,6 +37,18 @@ static void test_priority(void)
     CHECK(p.r == 0 && p.g == 255 && p.b == 0 && !p.blink); /* green */
 }
 
+static void test_starting(void)
+{
+    const st_led_pattern_t p = st_led_starting();
+    CHECK(p.r == 255 && p.g == 255 && p.b == 255 && !p.blink); /* white, steady */
+    /* differs from every state st_led_pattern() can show */
+    for (int i = 0; i < 32; i++) {
+        st_led_inputs_t a = in(i & 1, i & 2, i & 4, i & 8, i & 16);
+        const st_led_pattern_t q = st_led_pattern(&a);
+        CHECK(!(q.r == p.r && q.g == p.g && q.b == p.b && q.blink == p.blink));
+    }
+}
+
 static void test_level(void)
 {
     CHECK_EQ_INT(st_led_level(0), 0);
@@ -61,6 +73,7 @@ static void test_scale(void)
 int main(void)
 {
     RUN(test_priority);
+    RUN(test_starting);
     RUN(test_level);
     RUN(test_scale);
     return test_report();

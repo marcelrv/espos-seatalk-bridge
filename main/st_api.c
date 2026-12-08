@@ -54,11 +54,13 @@ static esp_err_t handle_get_seatalk(httpd_req_t *req)
     const uint32_t rx_errors = cs.phy.frame_err + cs.phy.hw_overflow + cs.phy.ring_overflow +
                                cs.link.incomplete + cs.link.flagged;
 
-    char buf[1024];
+    char buf[1280];
     const int n = snprintf(
         buf, sizeof buf,
         "{\"running\":%s,\"sk_running\":%s,\"tx_pin\":%d,\"rx_pin\":%d,\"invert\":%s,"
         "\"bus_held_low\":%s,\"no_echo_pause\":%s,\"paused\":%s,"
+        "\"tx_state\":\"%s\",\"rx_only\":%s,\"deaf\":%s,\"tx_no_echo\":%" PRIu32 ",\"no_echo_streak\":%" PRIu32
+        ",\"no_echo_pause_s\":%" PRIu32 ",\"rx_idle_s\":%" PRId32 ",\"deaf_count\":%" PRIu32 ","
         "\"rx_datagrams\":%" PRIu32 ",\"rx_bytes\":%" PRIu32 ",\"rx_errors\":%" PRIu32 ","
         "\"tx_ok\":%" PRIu32 ",\"tx_collisions\":%" PRIu32 ",\"tx_dropped\":%" PRIu32 ","
         "\"once_sent\":%" PRIu32 ",\"once_dropped\":%" PRIu32 ",\"once_expired\":%" PRIu32 ","
@@ -70,7 +72,9 @@ static esp_err_t handle_get_seatalk(httpd_req_t *req)
         ",\"last_key\":%d,\"last_rx_key\":%d,\"last_result\":\"%s\"}}",
         ctx->running ? "true" : "false", sk_running ? "true" : "false", ctx->tx_pin, ctx->rx_pin, ctx->invert ? "true" : "false",
         cs.bus_held_low ? "true" : "false", cs.no_echo_pause ? "true" : "false",
-        cs.paused ? "true" : "false", cs.link.datagrams, cs.phy.rx_bytes, rx_errors, cs.tx_ok,
+        cs.paused ? "true" : "false", ctx->running ? st_tx_state_name(cs.tx_state) : "stopped",
+        cs.rx_only ? "true" : "false", cs.deaf ? "true" : "false", cs.tx_no_echo, cs.no_echo_streak,
+        cs.no_echo_pause_ms / 1000, ctx->running ? cs.rx_idle_s : -1, cs.deaf_count, cs.link.datagrams, cs.phy.rx_bytes, rx_errors, cs.tx_ok,
         cs.tx_collisions, cs.tx_dropped, cs.once_sent, cs.once_dropped, cs.once_expired, ss.published, ss.received, ss.own_ignored, ss.filtered, ss.stale,
         ap.puts, ap.refused, ap.sent, ap.dropped, ap.expired, ap.confirmed, ap.not_taken, ap.no_status, ap.unchecked, ap.superseded,
         ap.rx_keys, ap.rx_bad, (int)ap.last_key, (int)ap.last_rx_key, ap.last_result ? ap.last_result : "");

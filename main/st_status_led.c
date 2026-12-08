@@ -5,6 +5,12 @@
  * A periodic esp_timer reads the state through public espOS getters and the
  * bridge's own counters; nothing here runs inside the Wi-Fi or Signal K tasks.
  * The config change callback only sets a flag; the timer re-reads the setting.
+ *
+ * A WS2812 keeps its last colour through any CPU reset (#63): init clears it
+ * and shows "starting" (dim white) until the first real state, and a shutdown
+ * handler turns it off on every orderly restart (OTA, config, health
+ * watchdog, /api/v1/power). Panic and watchdog resets skip the handler; the
+ * next boot's init covers them.
  */
 #include "st_status_led.h"
 
@@ -13,11 +19,14 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "espos_config.h"
 #include "espos_net.h"
 #include "espos_sk.h"
 #include "espos_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "led_strip.h"
 #include "st_core.h"
 #include "st_status_led_logic.h"
@@ -42,6 +51,10 @@ static uint32_t s_last_foreign_bytes;
 static int64_t s_last_data_ms;
 static bool s_sent_valid;
 static uint8_t s_sent[3];
+/* Held for each LED update; the shutdown handler takes it and never gives it
+ * back, so no tick can light the LED again after it was turned off. */
+static SemaphoreHandle_t s_led_mtx;
+#define SHUTDOWN_WAIT_MS 100
 
 static void send_rgb(uint8_t r, uint8_t g, uint8_t b)
 {
@@ -65,6 +78,19 @@ static void send_rgb(uint8_t r, uint8_t g, uint8_t b)
     s_sent[1] = g;
     s_sent[2] = b;
     s_sent_valid = true;
+}
+
+/* esp_restart(): LED off before the reset. Short and bounded: a tick that
+ * holds the lock finishes within a refresh (about 30 us per LED). */
+static void led_shutdown(void)
+{
+    if (!s_strip || !s_led_mtx || xSemaphoreTake(s_led_mtx, pdMS_TO_TICKS(SHUTDOWN_WAIT_MS)) != pdTRUE) {
+        return;
+    }
+    if (s_timer) {
+        (void)esp_timer_stop(s_timer);
+    }
+    (void)led_strip_clear(s_strip);
 }
 
 void st_status_led_init(int pin)
@@ -96,7 +122,30 @@ void st_status_led_init(int pin)
         return;
     }
     s_sent_valid = false;
-    send_rgb(0, 0, 0); /* off; on failure the first tick retries */
+    s_led_mtx = xSemaphoreCreateMutex();
+    if (!s_led_mtx) {
+        /* Without the lock no tick runs: leave the LED off, not "starting". */
+        send_rgb(0, 0, 0);
+        (void)led_strip_del(s_strip);
+        s_strip = NULL;
+        ESP_LOGE(TAG, "RGB LED on GPIO%d: no memory for its lock, LED off", pin);
+        return;
+    }
+    /* "Starting" until the first tick shows the real state. Cleared first:
+     * a failed set below must not leave the previous boot's colour. */
+    send_rgb(0, 0, 0);
+    int32_t pct = DEFAULT_BRIGHTNESS;
+    if (espos_config_get_i32(CFG_NS, "rgb_led_bright", &pct) != ESP_OK) {
+        pct = DEFAULT_BRIGHTNESS;
+    }
+    const uint8_t lv = st_led_level((int)pct);
+    const st_led_pattern_t p = st_led_starting();
+    send_rgb(st_led_scale(p.r, lv), st_led_scale(p.g, lv), st_led_scale(p.b, lv)); /* on failure the first tick retries */
+    const esp_err_t he = esp_register_shutdown_handler(led_shutdown);
+    if (he != ESP_OK) {
+        ESP_LOGW(TAG, "shutdown handler not registered: %s (LED keeps its colour while restarting)",
+                 esp_err_to_name(he));
+    }
     ESP_LOGI(TAG, "RGB LED on GPIO%d, %s order", pin, grb ? "GRB" : "RGB");
 }
 
@@ -135,15 +184,14 @@ static void gather(st_led_inputs_t *in, int64_t now_ms)
             s_last_data_ms = now_ms;
         }
         in->bus_data = s_last_data_ms != 0 && (now_ms - s_last_data_ms) < BUS_DATA_WINDOW_MS;
-        if (cs.bus_held_low) {
+        if (cs.bus_held_low || cs.deaf) {
             in->bus_fault = true;
         }
     }
 }
 
-static void tick_cb(void *arg)
+static void tick_update(void)
 {
-    (void)arg;
     if (s_cfg_dirty) {
         s_cfg_dirty = false;
         read_config();
@@ -171,9 +219,21 @@ static void tick_cb(void *arg)
     send_rgb(st_led_scale(p.r, lv), st_led_scale(p.g, lv), st_led_scale(p.b, lv));
 }
 
+static void tick_cb(void *arg)
+{
+    (void)arg;
+    /* Not taken: a restart is turning the LED off (and never gives it back),
+     * or, rarely, the previous tick still runs. Skip this tick. */
+    if (xSemaphoreTake(s_led_mtx, 0) != pdTRUE) {
+        return;
+    }
+    tick_update();
+    xSemaphoreGive(s_led_mtx);
+}
+
 void st_status_led_start(bool bus_running, bool bus_fault_at_start)
 {
-    if (!s_strip || s_timer) {
+    if (!s_strip || !s_led_mtx || s_timer) {
         return;
     }
     s_bus_running = bus_running;

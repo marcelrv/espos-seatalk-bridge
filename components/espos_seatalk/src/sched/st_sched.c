@@ -477,6 +477,46 @@ st_once_step_t st_sched_once_step(st_once_result_t last, uint8_t retries, uint8_
     return now_us < expires_us ? ST_ONCE_ATTEMPT : ST_ONCE_GONE;
 }
 
+uint32_t st_sched_no_echo_pause_ms(uint32_t streak)
+{
+    if (streak <= ST_SCHED_NO_ECHO_STEADY) {
+        return ST_SCHED_NO_ECHO_PAUSE_MS;
+    }
+    uint32_t ms = ST_SCHED_NO_ECHO_PAUSE_MS;
+    for (uint32_t i = ST_SCHED_NO_ECHO_STEADY; i < streak && ms < ST_SCHED_NO_ECHO_MAX_MS; i++) {
+        ms *= 2;
+    }
+    return ms < ST_SCHED_NO_ECHO_MAX_MS ? ms : ST_SCHED_NO_ECHO_MAX_MS;
+}
+
+bool st_sched_deaf(uint32_t streak, int64_t rx_idle_ms)
+{
+    return streak >= ST_SCHED_DEAF_STREAK && rx_idle_ms >= ST_SCHED_DEAF_RX_IDLE_MS;
+}
+
+st_tx_state_t st_sched_tx_state(bool rx_only, bool bus_held_low, bool deaf, bool no_echo_pause, bool paused)
+{
+    if (rx_only) return ST_TX_STATE_RX_ONLY;
+    if (bus_held_low) return ST_TX_STATE_BUS_HELD_LOW;
+    if (deaf) return ST_TX_STATE_DEAF;
+    if (no_echo_pause) return ST_TX_STATE_NO_ECHO;
+    if (paused) return ST_TX_STATE_PAUSED;
+    return ST_TX_STATE_OK;
+}
+
+const char *st_tx_state_name(st_tx_state_t s)
+{
+    switch (s) {
+    case ST_TX_STATE_OK: return "ok";
+    case ST_TX_STATE_RX_ONLY: return "rx_only";
+    case ST_TX_STATE_BUS_HELD_LOW: return "bus_held_low";
+    case ST_TX_STATE_DEAF: return "deaf";
+    case ST_TX_STATE_NO_ECHO: return "no_echo";
+    case ST_TX_STATE_PAUSED: return "paused";
+    default: return "?";
+    }
+}
+
 const char *st_mode_name(st_mode_t m)
 {
     if (!mode_valid(m)) return "?";

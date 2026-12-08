@@ -68,6 +68,9 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "espos_config.h"
+#ifdef ESPOS_SEATALK_HAVE_HEALTH
+#include "espos_health.h"
+#endif
 #include "espos_net.h"
 #include "espos_sk.h"
 #include "freertos/FreeRTOS.h"
@@ -80,6 +83,7 @@ static const char *TAG = "st_sk";
 
 #define CFG_NS "seatalk"
 #define DIAG_PERIOD_MS 10000
+#define ST_SK_HEALTH_DEAF "seatalkDeaf"
 #define HOUSEKEEP_MS 1000 /* notification timeouts, also while the bus is silent */
 #define HWM_LOG_MS 30000
 #define CFG_DEBOUNCE_MS 150
@@ -1467,6 +1471,9 @@ static void apply_config(void)
     (void)espos_config_get_i32(CFG_NS, "stale_ms", &stale_ms);
     (void)espos_config_get_bool(CFG_NS, "mag_fallback", &mag_fb);
     st_core_set_idle((uint32_t)idle_us, (uint32_t)jitter_us);
+    bool rx_only = false;
+    (void)espos_config_get_bool(CFG_NS, "rx_only", &rx_only);
+    st_core_set_rx_only(rx_only);
     s_stale_ms = (uint32_t)stale_ms;
     s_mag_fallback = mag_fb;
 
@@ -1662,7 +1669,7 @@ static void check_descriptor(void)
             }
         }
     }
-    static const char *const extra[] = {"idle_us", "jitter_us", "stale_ms", "mag_fallback", "stw_from_sog",
+    static const char *const extra[] = {"rx_only", "idle_us", "jitter_us", "stale_ms", "mag_fallback", "stw_from_sog",
                                         "hdg_from_cog", "lamp_put", "track_confirm", "ap_put"};
     for (size_t i = 0; i < sizeof extra / sizeof extra[0]; i++) {
         if (!espos_config_find_key(ns, extra[i])) {
@@ -1782,6 +1789,25 @@ static void publish_diag(bool send)
     pub(D_SK_OWN, s_st.own_ignored);
 }
 
+/* espOS health condition while the bus driver is deaf (#45). Level-triggered
+ * and idempotent: re-reported every HOUSEKEEP_MS, sinks see only changes. No
+ * reboot flag: a restart does not fix an RX line. */
+static void report_health(void)
+{
+#ifdef ESPOS_SEATALK_HAVE_HEALTH
+    st_core_stats_t cs;
+    st_core_get_stats(&cs);
+    const esp_err_t err = espos_health_report(
+        ST_SK_HEALTH_DEAF, cs.deaf ? ESPOS_HEALTH_WARN : ESPOS_HEALTH_NORMAL,
+        cs.deaf ? "SeaTalk RX hears nothing (no echo, no traffic): sending stopped" : NULL);
+    static bool warned;
+    if (err != ESP_OK && !warned) {
+        warned = true;
+        ESP_LOGW(TAG, "health condition %s not reported: %s", ST_SK_HEALTH_DEAF, esp_err_to_name(err));
+    }
+#endif
+}
+
 static int32_t ticks_until(TickType_t now, TickType_t t)
 {
     return (int32_t)(t - now);
@@ -1818,6 +1844,7 @@ static void sk_task(void *arg)
         }
         now = xTaskGetTickCount();
         if (ticks_until(now, next_house) <= 0) {
+            report_health();
             xSemaphoreTake(s_note_mtx, portMAX_DELAY);
             notification_housekeeping(esp_timer_get_time() / 1000);
             xSemaphoreGive(s_note_mtx);

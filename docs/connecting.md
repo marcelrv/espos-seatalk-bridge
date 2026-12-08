@@ -62,9 +62,9 @@ The firmware starts with these defaults in **Config → SeaTalk hardware** (`sea
 When connecting a newly built or newly wired bridge to a real boat's SeaTalk bus for the first time:
 
 1. **Verify on the bench first** if you built the hardware yourself (see the [bench test plan](hardware.md#6-bench-test-plan)).
-2. **Verify no bus jam (receive-only first):** Connect the bridge to the SeaTalk bus *before* approving it in Signal K (or while no Signal K values are flowing) so it will not transmit yet. Confirm all existing Raymarine instruments stay alive and continue updating normally. If instruments go blank or the RGB LED blinks red (`bus_held_low`), disconnect immediately and check your wiring and `invert` setting.
+2. **Verify no bus jam (receive-only first):** Turn on **Receive only (TX off)** (`rx_only`) in **Config → SeaTalk bridge → General** before you connect: the bridge then sends nothing at all, whatever Signal K provides. Connect the bridge to the SeaTalk bus. Confirm all existing Raymarine instruments stay alive and continue updating normally. If instruments go blank or the RGB LED blinks red (`bus_held_low`), disconnect immediately and check your wiring and `invert` setting.
 3. **Verify receive:** Open the **SeaTalk** tab in the web UI and confirm your existing instruments show up under **From the bus** (`other device sending`, received counter climbing).
-4. **Enable and verify transmit:** Approve the device in Signal K (if not already approved) and confirm Signal K data flows cleanly to your displays without collisions or errors on the **SeaTalk** tab.
+4. **Enable and verify transmit:** Turn **Receive only** off again, approve the device in Signal K (if not already approved) and confirm Signal K data flows cleanly to your displays without collisions or errors on the **SeaTalk** tab.
 
 ---
 

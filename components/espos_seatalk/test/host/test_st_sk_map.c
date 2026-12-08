@@ -4530,12 +4530,17 @@ static void test_descriptor_matches_codec(void)
     CHECK(k && line_has(k, "\"type\": \"bool\"") && line_has(k, "\"default\": false") &&
           line_has(k, "\"group\": \"84 autopilot_status\""));
 
-    /* Key count: 4 general + 2 substitutes + 3 switches (lamp, turn confirmations, autopilot keys) + 35 modes + 21 periods + 15 sources. */
+    /* Receive only (#45): off by default, first in General. */
+    k = find_key_line("rx_only");
+    CHECK(k && line_has(k, "\"type\": \"bool\"") && line_has(k, "\"default\": false") &&
+          line_has(k, "\"group\": \"General\""));
+
+    /* Key count: 5 general (with rx_only) + 2 substitutes + 3 switches (lamp, turn confirmations, autopilot keys) + 35 modes + 21 periods + 15 sources. */
     int keys = 0;
     for (const char *p = s_json; (p = strstr(p, "{\"name\": \"")) != NULL; p++) {
         keys++;
     }
-    CHECK_EQ_INT(keys, 4 + 2 + 3 + 35 + 21 + 15);
+    CHECK_EQ_INT(keys, 5 + 2 + 3 + 35 + 21 + 15);
     free(s_json);
 }
 

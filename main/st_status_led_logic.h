@@ -19,7 +19,7 @@ typedef struct {
     bool wifi;       /* the network has a default route */
     bool sk;         /* Signal K stream connected */
     bool bus_data;   /* SeaTalk bus data seen in the last few seconds */
-    bool bus_fault;  /* TX held / bus held low / PHY did not start */
+    bool bus_fault;  /* bus held low / RX deaf / PHY did not start */
 } st_led_inputs_t;
 
 typedef struct {
@@ -32,6 +32,10 @@ typedef struct {
  * good (green). A bus fault ranks below the connection states so that it
  * replaces yellow/green instead of hiding behind them. */
 st_led_pattern_t st_led_pattern(const st_led_inputs_t *in);
+
+/* Shown from start-up until the first real state (dim white at the usual
+ * brightness): a board stuck before that does not look healthy (#63). */
+st_led_pattern_t st_led_starting(void);
 
 /* Brightness percent (0..100, clamped) -> level 0..255. 0 stays 0; any
  * other value gives at least 1. */
