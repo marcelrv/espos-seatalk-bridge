@@ -385,7 +385,7 @@ function TypeTable({ rows, cols, cfg, nsSchema, liveError, haveLive, onSaved }:
       </p>
       <MassUpdate nsSchema={nsSchema} cfg={cfg}
         groups={new Set(selectable.filter((r) => sel.has(r.group)).map((r) => r.group))}
-        onDone={() => { setSel(new Set()); onSaved(); }} />
+        onDone={() => { setSel(new Set()); onSaved(); }} onFailed={onSaved} />
       <table>
         <thead>
           <tr>
@@ -452,8 +452,8 @@ function TypeTable({ rows, cols, cfg, nsSchema, liveError, haveLive, onSaved }:
  * mode (a decode-only type has no to_bus/both) gets the closest one it can,
  * and the result says so. Single types are then changed on the Config page.
  */
-function MassUpdate({ nsSchema, cfg, groups, onDone }:
-  { nsSchema: JsonSchemaNs; cfg: ConfigDoc; groups: ReadonlySet<string>; onDone: () => void }) {
+function MassUpdate({ nsSchema, cfg, groups, onDone, onFailed }:
+  { nsSchema: JsonSchemaNs; cfg: ConfigDoc; groups: ReadonlySet<string>; onDone: () => void; onFailed: () => void }) {
   const [mode, setMode] = useState<string>("auto");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ text: string; kind: "ok" | "bad" }>();
@@ -469,7 +469,10 @@ function MassUpdate({ nsSchema, cfg, groups, onDone }:
       setMsg({ text: done, kind: "ok" });
       onDone();
     } catch (e) {
-      setMsg({ text: errText(e), kind: "bad" });
+      // The device may have taken the save even so (an answer lost on the
+      // way back): show what it has now, keep the selection for a retry.
+      setMsg({ text: `${errText(e)}. The save may or may not have been taken: the table shows what the device has now.`, kind: "bad" });
+      onFailed();
     } finally {
       setBusy(false);
     }

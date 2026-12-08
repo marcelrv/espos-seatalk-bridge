@@ -101,6 +101,11 @@ void describe("summarizeBus", () => {
     const s = summarizeBus({ ...bus, tx_state: "rx_only" }, quiet, true, true);
     assert.equal(s.state, "Receive only: sending is switched off (setting rx_only); receiving");
   });
+  void it("rates receive only by RX alone", () => {
+    const s = summarizeBus({ ...bus, tx_state: "rx_only" }, quiet, false, true);
+    assert.equal(s.level, "warn");
+    assert.equal(s.state, "Receive only: sending is switched off (setting rx_only); nothing received in the last 10 s");
+  });
   void it("still reports a held bus in receive only", () => {
     const s = summarizeBus({ ...bus, tx_state: "rx_only", bus_held_low: true }, quiet, false, false);
     assert.equal(s.level, "bad");
