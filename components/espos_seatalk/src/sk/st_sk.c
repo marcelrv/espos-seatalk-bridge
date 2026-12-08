@@ -558,10 +558,14 @@ static void ap_count_verdict(st_sk_ap_verdict_t v)
 }
 
 /* A decoded 84 or 95 (any mode: the check also runs while m_84 does not
- * forward). st_task. */
-static void ap_on_status(const st_decoded_t *dec, int64_t now_ms)
+ * forward). st_task. Its arrival time is the PHY's timestamp of its first
+ * byte (the low 32 bits of esp_timer, so the age is exact for 71 minutes),
+ * not now: a status that waited in the receive buffer while a key went out
+ * must not count as the reply to it. */
+static void ap_on_status(const st_datagram_t *dg, const st_decoded_t *dec, int64_t now_ms)
 {
-    st_sk_ap_status_t st = {0};
+    const uint32_t age_us = (uint32_t)esp_timer_get_time() - dg->t_us;
+    st_sk_ap_status_t st = {.rx_ms = now_ms - (int64_t)(age_us / 1000)};
     for (uint8_t i = 0; i < dec->n && i < ST_DEC_MAX_VALUES; i++) {
         if (dec->v[i].q == ST_Q_AUTOPILOT_STATE && dec->v[i].kind == ST_V_CODE) {
             st.have_state = true;
@@ -753,7 +757,7 @@ static void on_rx(st_link_event_t ev, const st_datagram_t *dg, st_dec_status_t d
     if (dg->b[0] == 0x86) {
         ap_on_key_rx(dg);
     } else if ((dg->b[0] == 0x84 || dg->b[0] == 0x95) && ds == ST_DEC_OK && dec) {
-        ap_on_status(dec, now_ms);
+        ap_on_status(dg, dec, now_ms);
     }
     if (!forward || ds != ST_DEC_OK || !dec) {
         xSemaphoreTake(s_note_mtx, portMAX_DELAY);
@@ -1277,7 +1281,7 @@ static void ap_key_done(st_once_step_t outcome, void *arg)
         s_ap.last_result = st_sk_ap_verdict_name(ST_SK_AP_WAIT);
         /* An unsettled previous key makes the last status a doubtful start
          * for a ±1/±10 (st_sk_ap_baseline_ok()): then it is unchecked. */
-        const st_sk_ap_status_t *before = st_sk_ap_baseline_ok(&s_ap_check, now_ms) ? &s_ap_status : NULL;
+        const st_sk_ap_status_t *before = st_sk_ap_baseline_ok(&s_ap_check, &s_ap_status) ? &s_ap_status : NULL;
         ap_count_verdict(st_sk_ap_check_start(&s_ap_check, key, now_ms, before));
     } else {
         if (outcome == ST_ONCE_GONE) {

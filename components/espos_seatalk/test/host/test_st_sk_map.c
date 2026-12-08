@@ -1293,6 +1293,13 @@ static double deg(double d)
     return d * 3.14159265358979323846 / 180.0;
 }
 
+/* A status received at t (rx_ms = t) and processed at once. */
+static st_sk_ap_verdict_t ap_status(st_sk_ap_check_t *c, int64_t t, st_sk_ap_status_t st)
+{
+    st.rx_ms = t;
+    return st_sk_ap_check_status(c, t, &st);
+}
+
 static void test_ap_check(void)
 {
     st_sk_ap_check_t c;
@@ -1304,10 +1311,10 @@ static void test_ap_check(void)
 
     /* Auto: an old status first (still standby) is not a failure; the next one confirms, once */
     CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_AUTO, 1000, &standby), ST_SK_AP_WAIT);
-    CHECK_EQ_INT(st_sk_ap_check_status(&c, 1200, &standby), ST_SK_AP_WAIT);
+    CHECK_EQ_INT(ap_status(&c, 1200, standby), ST_SK_AP_WAIT);
     CHECK_EQ_INT(st_sk_ap_check_tick(&c, 2000), ST_SK_AP_WAIT);
-    CHECK_EQ_INT(st_sk_ap_check_status(&c, 2100, &auto90), ST_SK_AP_CONFIRMED);
-    CHECK_EQ_INT(st_sk_ap_check_status(&c, 2200, &auto90), ST_SK_AP_IDLE);
+    CHECK_EQ_INT(ap_status(&c, 2100, auto90), ST_SK_AP_CONFIRMED);
+    CHECK_EQ_INT(ap_status(&c, 2200, auto90), ST_SK_AP_IDLE);
     CHECK_EQ_INT(st_sk_ap_check_tick(&c, 99999), ST_SK_AP_IDLE);
 
     /* Standby, Wind, Track -> their modes; no status before is fine */
@@ -1318,50 +1325,50 @@ static void test_ap_check(void)
     for (size_t i = 0; i < sizeof modes / sizeof modes[0]; i++) {
         CHECK_EQ_INT(st_sk_ap_check_start(&c, modes[i].key, 0, NULL), ST_SK_AP_WAIT);
         st = (st_sk_ap_status_t){.have_state = true, .state = modes[i].state};
-        CHECK_EQ_INT(st_sk_ap_check_status(&c, 500, &st), ST_SK_AP_CONFIRMED);
+        CHECK_EQ_INT(ap_status(&c, 500, st), ST_SK_AP_CONFIRMED);
     }
 
     /* statuses that never match: NOT_TAKEN at the timeout, once */
     CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_AUTO, 1000, &standby), ST_SK_AP_WAIT);
-    CHECK_EQ_INT(st_sk_ap_check_status(&c, 1500, &standby), ST_SK_AP_WAIT);
+    CHECK_EQ_INT(ap_status(&c, 1500, standby), ST_SK_AP_WAIT);
     CHECK_EQ_INT(st_sk_ap_check_tick(&c, 1000 + ST_SK_AP_CONFIRM_MS - 1), ST_SK_AP_WAIT);
     CHECK_EQ_INT(st_sk_ap_check_tick(&c, 1000 + ST_SK_AP_CONFIRM_MS), ST_SK_AP_NOT_TAKEN);
     CHECK_EQ_INT(st_sk_ap_check_tick(&c, 1000 + ST_SK_AP_CONFIRM_MS + 1), ST_SK_AP_IDLE);
     /* a matching status after the timeout does not confirm */
     CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_AUTO, 1000, &standby), ST_SK_AP_WAIT);
-    CHECK_EQ_INT(st_sk_ap_check_status(&c, 1000 + ST_SK_AP_CONFIRM_MS, &auto90), ST_SK_AP_NO_STATUS);
+    CHECK_EQ_INT(ap_status(&c, 1000 + ST_SK_AP_CONFIRM_MS, auto90), ST_SK_AP_NO_STATUS);
     /* no status at all: NO_STATUS (no pilot on the bus?) */
     CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_STANDBY, 0, NULL), ST_SK_AP_WAIT);
     CHECK_EQ_INT(st_sk_ap_check_tick(&c, ST_SK_AP_CONFIRM_MS), ST_SK_AP_NO_STATUS);
     /* a status without a mode does not match a mode key */
     CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_AUTO, 0, NULL), ST_SK_AP_WAIT);
     st = (st_sk_ap_status_t){.have_target = true, .target_rad = deg(10)};
-    CHECK_EQ_INT(st_sk_ap_check_status(&c, 100, &st), ST_SK_AP_WAIT);
+    CHECK_EQ_INT(ap_status(&c, 100, st), ST_SK_AP_WAIT);
 
     /* +10 in auto at 90: target 100 confirms; 90 (not yet) waits; 110 (twice!) does not match */
     CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_PLUS_10, 0, &auto90), ST_SK_AP_WAIT);
-    CHECK_EQ_INT(st_sk_ap_check_status(&c, 100, &auto90), ST_SK_AP_WAIT);
+    CHECK_EQ_INT(ap_status(&c, 100, auto90), ST_SK_AP_WAIT);
     st = auto90;
     st.target_rad = deg(110);
-    CHECK_EQ_INT(st_sk_ap_check_status(&c, 200, &st), ST_SK_AP_WAIT);
+    CHECK_EQ_INT(ap_status(&c, 200, st), ST_SK_AP_WAIT);
     st.target_rad = deg(100);
-    CHECK_EQ_INT(st_sk_ap_check_status(&c, 300, &st), ST_SK_AP_CONFIRMED);
+    CHECK_EQ_INT(ap_status(&c, 300, st), ST_SK_AP_CONFIRMED);
     /* -1 across north: 0.5 -> 359.5; the 84's half-degree steps are within the tolerance */
     st = auto90;
     st.target_rad = deg(0.5);
     CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_MINUS_1, 0, &st), ST_SK_AP_WAIT);
     st.target_rad = deg(359.5);
-    CHECK_EQ_INT(st_sk_ap_check_status(&c, 100, &st), ST_SK_AP_CONFIRMED);
+    CHECK_EQ_INT(ap_status(&c, 100, st), ST_SK_AP_CONFIRMED);
     /* +1 across north: 359.5 -> 0.5 */
     st.target_rad = deg(359.5);
     CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_PLUS_1, 0, &st), ST_SK_AP_WAIT);
     st.target_rad = deg(0.5);
-    CHECK_EQ_INT(st_sk_ap_check_status(&c, 100, &st), ST_SK_AP_CONFIRMED);
+    CHECK_EQ_INT(ap_status(&c, 100, st), ST_SK_AP_CONFIRMED);
     /* the target moved, but the pilot dropped to standby: no match */
     CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_PLUS_1, 0, &auto90), ST_SK_AP_WAIT);
     st = standby;
     st.target_rad = deg(91);
-    CHECK_EQ_INT(st_sk_ap_check_status(&c, 100, &st), ST_SK_AP_WAIT);
+    CHECK_EQ_INT(ap_status(&c, 100, st), ST_SK_AP_WAIT);
 
     /* cannot be checked: tack; adjust outside auto, without a target or without a status */
     CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_TACK_PORT, 0, &auto90), ST_SK_AP_UNCHECKED);
@@ -1373,40 +1380,59 @@ static void test_ap_check(void)
     st = (st_sk_ap_status_t){.have_state = true, .state = ST_AP_AUTO};
     CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_MINUS_10, 0, &st), ST_SK_AP_UNCHECKED);
     CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_MINUS_10, 0, NULL), ST_SK_AP_UNCHECKED);
-    CHECK_EQ_INT(st_sk_ap_check_status(&c, 100, &auto90), ST_SK_AP_IDLE);
+    CHECK_EQ_INT(ap_status(&c, 100, auto90), ST_SK_AP_IDLE);
 
     /* a new key replaces a running check */
     CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_AUTO, 0, &standby), ST_SK_AP_WAIT);
     CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_STANDBY, 100, &standby), ST_SK_AP_WAIT);
-    CHECK_EQ_INT(st_sk_ap_check_status(&c, 200, &auto90), ST_SK_AP_WAIT);
-    CHECK_EQ_INT(st_sk_ap_check_status(&c, 300, &standby), ST_SK_AP_CONFIRMED);
+    CHECK_EQ_INT(ap_status(&c, 200, auto90), ST_SK_AP_WAIT);
+    CHECK_EQ_INT(ap_status(&c, 300, standby), ST_SK_AP_CONFIRMED);
 
     /* The start of the next key's check (st_sk_ap_baseline_ok) */
     st_sk_ap_check_t none = {0};
-    CHECK(st_sk_ap_baseline_ok(&none, 0)); /* no key before */
+    CHECK(st_sk_ap_baseline_ok(&none, NULL)); /* no key before */
+    CHECK(st_sk_ap_baseline_ok(&none, &auto90));
     /* +10 from 90, then a second +10 before the status shows the first: the
      * baseline is doubtful, so the second is unchecked, never "confirmed" by
      * the first one's 100 */
-    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_PLUS_10, 1000, &auto90), ST_SK_AP_WAIT);
-    CHECK(!st_sk_ap_baseline_ok(&c, 1500));
-    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_PLUS_10, 1500, NULL), ST_SK_AP_UNCHECKED);
+    st = auto90;
+    st.rx_ms = 900;
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_PLUS_10, 1000, &st), ST_SK_AP_WAIT);
+    CHECK(!st_sk_ap_baseline_ok(&c, &st));
+    CHECK(!st_sk_ap_baseline_ok(&c, NULL));
+    /* time alone is not enough: still no newer status after 3 s */
+    CHECK(!st_sk_ap_baseline_ok(&c, &st));
+    CHECK_EQ_INT(st_sk_ap_check_tick(&c, 1000 + ST_SK_AP_CONFIRM_MS), ST_SK_AP_NO_STATUS);
+    CHECK(!st_sk_ap_baseline_ok(&c, &st));
+    /* a status received 3 s or more after that key: a good start */
+    st.rx_ms = 1000 + ST_SK_AP_CONFIRM_MS - 1;
+    CHECK(!st_sk_ap_baseline_ok(&c, &st));
+    st.rx_ms = 1000 + ST_SK_AP_CONFIRM_MS;
+    CHECK(st_sk_ap_baseline_ok(&c, &st));
     /* confirmed first: the status that showed it is a good start */
     CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_PLUS_10, 1000, &auto90), ST_SK_AP_WAIT);
     st = auto90;
     st.target_rad = deg(100);
-    CHECK_EQ_INT(st_sk_ap_check_status(&c, 1300, &st), ST_SK_AP_CONFIRMED);
-    CHECK(st_sk_ap_baseline_ok(&c, 1400));
+    CHECK_EQ_INT(ap_status(&c, 1300, st), ST_SK_AP_CONFIRMED);
+    st.rx_ms = 1300;
+    CHECK(st_sk_ap_baseline_ok(&c, &st));
     CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_PLUS_10, 1400, &st), ST_SK_AP_WAIT);
     CHECK(!c.confirmed); /* a new check starts unconfirmed */
     st.target_rad = deg(110);
-    CHECK_EQ_INT(st_sk_ap_check_status(&c, 1600, &st), ST_SK_AP_CONFIRMED);
-    /* unchecked or timed out: only after ST_SK_AP_CONFIRM_MS */
-    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_TACK_PORT, 5000, &auto90), ST_SK_AP_UNCHECKED);
-    CHECK(!st_sk_ap_baseline_ok(&c, 5000 + ST_SK_AP_CONFIRM_MS - 1));
-    CHECK(st_sk_ap_baseline_ok(&c, 5000 + ST_SK_AP_CONFIRM_MS));
-    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_STANDBY, 9000, NULL), ST_SK_AP_WAIT);
-    CHECK_EQ_INT(st_sk_ap_check_tick(&c, 9000 + ST_SK_AP_CONFIRM_MS), ST_SK_AP_NO_STATUS);
-    CHECK(st_sk_ap_baseline_ok(&c, 9000 + ST_SK_AP_CONFIRM_MS));
+    CHECK_EQ_INT(ap_status(&c, 1600, st), ST_SK_AP_CONFIRMED);
+
+    /* A status that started before the key went out (it waited in the
+     * receive buffer) is no reply: ignored, also for "seen" */
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_AUTO, 5000, &standby), ST_SK_AP_WAIT);
+    st = auto90;
+    st.rx_ms = 4990;
+    CHECK_EQ_INT(st_sk_ap_check_status(&c, 5010, &st), ST_SK_AP_WAIT);
+    st.rx_ms = 5000; /* the same moment: not after it either */
+    CHECK_EQ_INT(st_sk_ap_check_status(&c, 5010, &st), ST_SK_AP_WAIT);
+    CHECK_EQ_INT(st_sk_ap_check_tick(&c, 5000 + ST_SK_AP_CONFIRM_MS), ST_SK_AP_NO_STATUS); /* none counted */
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_AUTO, 5000, &standby), ST_SK_AP_WAIT);
+    st.rx_ms = 5001;
+    CHECK_EQ_INT(st_sk_ap_check_status(&c, 5010, &st), ST_SK_AP_CONFIRMED);
 
     CHECK(strcmp(st_sk_ap_verdict_name(ST_SK_AP_CONFIRMED), "confirmed") == 0);
     CHECK(strcmp(st_sk_ap_verdict_name(ST_SK_AP_NOT_TAKEN), "not_taken") == 0);

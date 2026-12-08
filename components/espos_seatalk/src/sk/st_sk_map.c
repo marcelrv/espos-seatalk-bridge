@@ -2648,8 +2648,8 @@ st_sk_ap_verdict_t st_sk_ap_check_tick(st_sk_ap_check_t *c, int64_t now_ms)
 st_sk_ap_verdict_t st_sk_ap_check_status(st_sk_ap_check_t *c, int64_t now_ms, const st_sk_ap_status_t *st)
 {
     const st_sk_ap_verdict_t v = st_sk_ap_check_tick(c, now_ms); /* a late status does not confirm */
-    if (v != ST_SK_AP_WAIT || !st) {
-        return v;
+    if (v != ST_SK_AP_WAIT || !st || st->rx_ms <= c->since_ms) {
+        return v; /* also a status sent before the key: no reply to it */
     }
     c->seen = true;
     if (ap_status_matches(c, st)) {
@@ -2660,9 +2660,12 @@ st_sk_ap_verdict_t st_sk_ap_check_status(st_sk_ap_check_t *c, int64_t now_ms, co
     return ST_SK_AP_WAIT;
 }
 
-bool st_sk_ap_baseline_ok(const st_sk_ap_check_t *prev, int64_t now_ms)
+bool st_sk_ap_baseline_ok(const st_sk_ap_check_t *prev, const st_sk_ap_status_t *last)
 {
-    return prev->key == 0 || prev->confirmed || now_ms - prev->since_ms >= ST_SK_AP_CONFIRM_MS;
+    if (prev->key == 0 || prev->confirmed) {
+        return true;
+    }
+    return last && last->rx_ms >= prev->since_ms + ST_SK_AP_CONFIRM_MS;
 }
 
 const char *st_sk_ap_verdict_name(st_sk_ap_verdict_t v)

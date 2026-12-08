@@ -919,8 +919,11 @@ typedef enum {
     ST_SK_AP_UNCHECKED, /* this key's result cannot be seen in the status */
 } st_sk_ap_verdict_t;
 
-/* The last autopilot status seen (84/95): have_* false while unknown. */
+/* The last autopilot status seen (84/95): have_* false while unknown.
+ * rx_ms: when its first byte arrived (the PHY's timestamp, not when it was
+ * processed), in the clock of now_ms; 0 = none. */
 typedef struct {
+    int64_t rx_ms;
     bool have_state;
     int32_t state; /* st_autopilot_state_t */
     bool have_target;
@@ -930,7 +933,7 @@ typedef struct {
 typedef struct {
     st_sk_ap_verdict_t v;
     int key;
-    int64_t since_ms;
+    int64_t since_ms;    /* when the key went out */
     int32_t want_state;  /* -1: not a state key */
     double want_target_deg; /* NAN: no target check */
     bool seen;           /* a status arrived since */
@@ -938,18 +941,21 @@ typedef struct {
 } st_sk_ap_check_t;
 
 /* Start checking key, which went on the bus at now_ms; before: the last
- * status (NULL = none). Replaces any check still running. Returns WAIT, or
+ * status (NULL = none; see st_sk_ap_baseline_ok()). Replaces any check still running. Returns WAIT, or
  * UNCHECKED (nothing to wait for). */
 st_sk_ap_verdict_t st_sk_ap_check_start(st_sk_ap_check_t *c, int key, int64_t now_ms, const st_sk_ap_status_t *before);
-/* May the last status be the starting point (`before`) of the next key's
- * check? prev: the check of the key before (zeroed: none yet). Only when
- * that key was confirmed or went out at least ST_SK_AP_CONFIRM_MS ago: until
- * then the status may not show it yet, and a second +10 measured from the
- * first one's old target would be "confirmed" by the first one's result. A
- * state key does not need it (its result is absolute); pass NULL as before
- * for a ±1/±10 when this is false, which makes it UNCHECKED. */
-bool st_sk_ap_baseline_ok(const st_sk_ap_check_t *prev, int64_t now_ms);
-/* A status arrived. Returns CONFIRMED once (then IDLE), else the current
+/* May the last status `last` be the starting point (`before`) of the next
+ * key's check? prev: the check of the key before (zeroed: none yet). Only
+ * when that key was confirmed, or `last` arrived at least
+ * ST_SK_AP_CONFIRM_MS after that key went out: an older status may not show
+ * it yet, and a second +10 measured from the first one's old target would be
+ * "confirmed" by the first one's result. A state key does not need it (its
+ * result is absolute); pass NULL as before for a ±1/±10 when this is false,
+ * which makes it UNCHECKED. */
+bool st_sk_ap_baseline_ok(const st_sk_ap_check_t *prev, const st_sk_ap_status_t *last);
+/* A status arrived. One that started before the key went out (st->rx_ms <=
+ * since_ms: it waited in the receive buffer) is no reply and is ignored.
+ * Returns CONFIRMED once (then IDLE), else the current
  * verdict (WAIT while waiting; IDLE when nothing is being checked). */
 st_sk_ap_verdict_t st_sk_ap_check_status(st_sk_ap_check_t *c, int64_t now_ms, const st_sk_ap_status_t *st);
 /* Timeout check (housekeeping): NOT_TAKEN or NO_STATUS once, after
