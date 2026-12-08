@@ -48,6 +48,7 @@ typedef struct {
     int task_core;      /* core for st_task (and so the UART ISR); -1 = no affinity */
     int task_prio;
     uint32_t task_stack;
+    bool rx_only;       /* start in receive only (seatalk.rx_only), before TX is enabled */
 } st_core_config_t;
 
 #define ST_CORE_CONFIG_DEFAULT()                                                         \

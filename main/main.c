@@ -336,6 +336,11 @@ void app_main(void)
         cfg.phy.rx_gpio = hw.rx_pin;
         cfg.phy.tx_gpio = hw.tx_pin;
         cfg.phy.invert = hw.invert;
+        /* Receive only holds from the first send, not only once the Signal K
+         * adapter applies the config. */
+        bool rx_only = false;
+        (void)espos_config_get_bool("seatalk", "rx_only", &rx_only);
+        cfg.rx_only = rx_only;
 
         esp_err_t err = espos_seatalk_start(&cfg);
         if (err != ESP_OK) {

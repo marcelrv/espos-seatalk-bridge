@@ -571,6 +571,7 @@ esp_err_t st_core_start(const st_core_config_t *cfg)
     s_cfg = *cfg;
     s_idle_us = cfg->idle_us;
     s_jitter_us = cfg->jitter_us;
+    s_rx_only = cfg->rx_only; /* before the task enables TX */
     s_lock = xSemaphoreCreateMutex();
     s_started = xSemaphoreCreateBinary();
     s_selftest_done = xSemaphoreCreateBinary();
