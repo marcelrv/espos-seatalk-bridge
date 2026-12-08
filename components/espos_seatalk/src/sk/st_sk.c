@@ -526,7 +526,8 @@ static volatile bool s_ap_put; /* written under s_note_mtx; on_ap_put() reads it
 static bool s_ap_registered;
 static st_sk_ap_status_t s_ap_status;      /* last 84/95 seen on the bus */
 static st_sk_ap_status_t s_ap_status_prev; /* the one before it */
-static int64_t s_ap_unsure_ms = ST_SK_NEVER; /* last key that maybe went out (collision, no echo) */
+static int64_t s_ap_unsure_ms = ST_SK_NEVER; /* last key that maybe moved the pilot: ours after a
+                                               * collision or no echo, or another device's */
 static st_sk_ap_check_t s_ap_check;
 static uint32_t s_ap_check_id;       /* s_ap_seq of the key s_ap_check is about */
 static uint32_t s_ap_seq;            /* id of the last key queued */
@@ -602,6 +603,13 @@ static void ap_on_key_rx(const st_datagram_t *dg)
     }
     s_ap.rx_keys++;
     s_ap.last_rx_key = key;
+    /* Another device's key can move the pilot too: the next ±1/±10 of ours
+     * is checked only from a status that came 3 s after it. */
+    const int64_t now_us = esp_timer_get_time();
+    const int64_t rx_ms = (now_us - (int64_t)((uint32_t)now_us - dg->t_us)) / 1000;
+    xSemaphoreTake(s_note_mtx, portMAX_DELAY);
+    s_ap_unsure_ms = rx_ms;
+    xSemaphoreGive(s_note_mtx);
     const char *name = st_codec_ap_key_name(key);
     ESP_LOGI(TAG, "autopilot key from the bus: %02X (%s), source %u", key, name ? name : "other", src);
 }
