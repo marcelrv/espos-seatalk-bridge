@@ -41,7 +41,8 @@ export class RateWindow {
       this.samples = [];
     }
     this.samples.push({ t: nowMs, c });
-    while (this.samples.length > 2 && nowMs - this.samples[1]!.t >= RATE_WINDOW_MS) this.samples.shift();
+    // Never older than the window: with the reset above, two samples are at most a window apart.
+    while (this.samples.length > 2 && nowMs - this.samples[0]!.t > RATE_WINDOW_MS) this.samples.shift();
   }
 
   clear(): void { this.samples = []; }

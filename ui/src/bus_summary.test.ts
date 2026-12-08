@@ -34,6 +34,15 @@ void describe("RateWindow", () => {
     assert.ok(w.rates()!.span_ms <= RATE_WINDOW_MS);
     assert.ok(w.rates()!.rx_s > 0);
   });
+  void it("never spans more than the window with irregular samples", () => {
+    const w = new RateWindow();
+    w.add(bus, 0);
+    w.add(bus, 30000);
+    w.add({ ...bus, rx_datagrams: 59 }, 89000);
+    assert.equal(w.rates()!.span_ms, 59000);
+    assert.equal(w.rates()!.rx_s, 1);
+  });
+
   void it("starts afresh when a counter goes down", () => {
     const w = new RateWindow();
     w.add({ ...bus, rx_datagrams: 500 }, 0);
