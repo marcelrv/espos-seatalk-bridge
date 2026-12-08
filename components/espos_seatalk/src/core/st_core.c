@@ -239,11 +239,12 @@ static send_result_t send_polite(uint8_t *b, uint8_t len, uint8_t retries, bool 
     }
     /* The bus can go quiet only after the expiry, or the task can be
      * preempted after the checks: never send an expired one-off. */
-    if (expires_us > 0 && esp_timer_get_time() >= expires_us) {
+    const int64_t start_us = esp_timer_get_time(); /* one reading: checked and recorded */
+    if (expires_us > 0 && start_us >= expires_us) {
         return SEND_EXPIRED;
     }
 
-    s_tx_start_us = esp_timer_get_time();
+    s_tx_start_us = start_us;
     const st_tx_result_t r = st_phy_send(b, len, NULL);
     switch (r) {
     case ST_TX_OK:
