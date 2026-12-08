@@ -150,7 +150,7 @@ Returns live bus health and aggregate counters:
 
 `once_*` count the one-off datagrams (a lamp level PUT): sent, given up after collisions or a no-echo, and dropped at their expiry without being sent. The bench console's `t` command shows them too, with `queue-full`.
 
-Diagnostics are also published to Signal K under `espos.<hostname>.seatalk.*` every 10 s (excluding `sk_filtered` and `sk_stale`).
+Some counters are also published to Signal K under `espos.<hostname>.seatalk.*` every 10 s: `tx_ok`, `tx_collisions`, `tx_dropped`, `tx_bus_busy`, the received, flagged and incomplete datagrams, bus load and the Signal K counts. The states (`tx_state`, `bus_held_low`, `deaf` and the rest) are only in this API; a deaf bus also raises the `seatalkDeaf` notification.
 
 ### `GET /api/v1/seatalk/datagrams`
 

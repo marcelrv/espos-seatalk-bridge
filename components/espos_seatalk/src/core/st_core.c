@@ -261,12 +261,14 @@ static send_result_t send_polite(uint8_t *b, uint8_t len, uint8_t retries, bool 
     if (waited > s_st.idle_wait_max_us) {
         s_st.idle_wait_max_us = waited;
     }
-    if (!quiet_ok) {
+    /* Sending stopped during the wait: blocked, not a busy bus. */
+    const bool stopped = s_rx_only || s_deaf || s_st.bus_held_low;
+    if (!quiet_ok && !stopped) {
         s_st.tx_bus_busy++;
     }
     UNLOCK();
     if (!quiet_ok) {
-        return SEND_BUSY;
+        return stopped ? SEND_BLOCKED : SEND_BUSY;
     }
     if (recheck) {
         LOCK();

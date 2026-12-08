@@ -79,7 +79,7 @@ Every supported datagram type has its own `mode`:
 #### Other useful settings
 
 - **Send period (`p_XX`):** How often (in ms) to transmit a datagram onto the bus. Set `0` to disable sending. GPS position (`50`/`51`), time/date (`54`/`56`), magnetic variation (`99`), and waypoint navigation (`85`/`82`) default to `0` (opt-in) so the bridge does not add unexpected traffic to your bus. **Before relying on Track mode**, enable `p_85` with the autopilot in **STANDBY** and check on a SeaTalk display (or the autopilot's own display) that the cross-track side is right on both sides of the track: the cross-track error sign is not yet verified against a real autopilot. See the [`85` safety note](datagrams.md#waypoint-name-82-and-navigation-85).
-- **Receive only (TX off) (`rx_only`):** Off by default. When on, the bridge sends nothing on the bus: no Signal K values, no autopilot keys or lamp level, no self-test; it keeps receiving and publishing to Signal K. Applies at once. Use it to check a new or rewired board before it may send ([safe first connection](connecting.md#safe-first-connection-checklist)). Independently of it, the bridge stops sending by itself when it can't hear the bus (`tx_state: "deaf"`, see [troubleshooting](#common-issues)).
+- **Receive only (TX off) (`rx_only`):** Off by default. When on, the bridge sends nothing on the bus: no Signal K values, no autopilot keys or lamp level, no self-test; it keeps receiving and publishing to Signal K. Applies within a fraction of a second (a datagram already going out finishes). Use it to check a new or rewired board before it may send ([safe first connection](connecting.md#safe-first-connection-checklist)). Independently of it, the bridge stops sending by itself when it can't hear the bus (`tx_state: "deaf"`, see [troubleshooting](#common-issues)).
 - **Source filter (`src_*`):** Optional Signal K `$source` filter (for example, to pick a specific NMEA 2000 wind sensor when multiple sensors publish to the same path). Leave empty to accept any source except the bridge itself. There is one per instrument value, plus `src_position` (`50`/`51`), `src_datetime` (`54`/`56`), `src_variation` (`99` and the magnetic fallback) and `src_course` (all course paths of `85`/`82`; it also picks the course family). See [source filters](architecture.md#source-filters-src_).
 - **Value timeout (`stale_ms`):** Default `5000 ms`. If a Signal K value stops updating, the bridge stops sending it so your SeaTalk display blanks instead of showing a frozen number.
 - **Magnetic from true (`mag_fallback`):** Enabled by default. If magnetic heading or COG is missing, the bridge calculates it from true heading/COG minus `navigation.magneticVariation`.
@@ -154,7 +154,7 @@ On boards with an addressable RGB status LED (such as the ESP32-S3 SuperMini on 
 | 5 | **Yellow, solid** | Signal K connected, no SeaTalk bus traffic in the last 5 s |
 | 6 | **Green, solid** | Signal K connected and SeaTalk bus data flowing |
 | – | **Dim white, solid** | Starting up, before the first state above is known (normally a few seconds at most). If it stays, start-up is hanging |
-| – | **Off** | Restarting (OTA, settings, health watchdog, restart from the web UI), or no power. The LED is turned off when the bridge restarts and cleared first thing at start-up, so it never shows an old state while rebooting |
+| – | **Off** | Restarting (OTA, settings, health watchdog, restart from the web UI), or no power. An orderly restart turns the LED off (best effort: skipped if an LED update is stuck for 100 ms). After a crash, a watchdog or brownout reset the LED keeps its colour until start-up clears it, early in the boot |
 
 On boards with separate bus activity LEDs (such as the SeaTalk S3 Remote), the **green RX LED** blinks on all bus traffic (including the bridge's own transmissions, since SeaTalk echoes TX on the shared wire) and the **red TX LED** blinks when the bridge transmits.
 
@@ -176,7 +176,7 @@ Open the **OTA** tab in the web UI to click **Install** when a newer release is 
 
 ### Quick health check
 
-Open `http://<device>.local/api/v1/seatalk` in a browser (or check `espos.<hostname>.seatalk.*` in Signal K Data Browser, updated every 10 s). Look for:
+Open `http://<device>.local/api/v1/seatalk` in a browser. Look for (only this API has the bus state; Signal K gets the counters under `espos.<hostname>.seatalk.*`, see [development.md](development.md)):
 - `"running": true`
 - `"bus_held_low": false`
 - `"tx_state": "ok"` (or `"rx_only"` when you turned on **Receive only**)
