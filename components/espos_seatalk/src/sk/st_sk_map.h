@@ -950,15 +950,24 @@ typedef struct {
  * status (NULL = none; see st_sk_ap_baseline_ok()). Replaces any check still running. Returns WAIT, or
  * UNCHECKED (nothing to wait for). */
 st_sk_ap_verdict_t st_sk_ap_check_start(st_sk_ap_check_t *c, int key, int64_t now_ms, const st_sk_ap_status_t *before);
-/* May the last status `last` be the starting point (`before`) of the next
- * key's check? prev: the check of the key before (zeroed: none yet). Only
- * when that key was confirmed, or `last` arrived at least
- * ST_SK_AP_CONFIRM_MS after that key went out: an older status may not show
- * it yet, and a second +10 measured from the first one's old target would be
- * "confirmed" by the first one's result. A state key does not need it (its
- * result is absolute); pass NULL as before for a ±1/±10 when this is false,
- * which makes it UNCHECKED. */
-bool st_sk_ap_baseline_ok(const st_sk_ap_check_t *prev, const st_sk_ap_status_t *last);
+/* May the status `last` be the starting point (`before`) of the next key's
+ * check? prev: the check of the key before (zeroed: none yet). Only when
+ * that key was confirmed, or `last` arrived at least ST_SK_AP_CONFIRM_MS
+ * after that key went out: an older status may not show it yet, and a
+ * second +10 measured from the first one's old target would be "confirmed"
+ * by the first one's result. unsure_ms: when a key that may have reached
+ * the pilot all the same (a collision or a missing echo: not counted as
+ * sent) went out, ST_SK_NEVER = none; `last` must then also have arrived
+ * ST_SK_AP_CONFIRM_MS after it. A state key does not need it (its result
+ * is absolute); pass NULL as before for a ±1/±10 when this is false, which
+ * makes it UNCHECKED. */
+bool st_sk_ap_baseline_ok(const st_sk_ap_check_t *prev, const st_sk_ap_status_t *last, int64_t unsure_ms);
+/* The status a key that went out at sent_ms is measured from: the latest
+ * one (last) if it arrived by then, else the one before it (prev; the
+ * latest is then possibly already the reply), else NULL. A status with no
+ * state and no target counts as none. */
+const st_sk_ap_status_t *st_sk_ap_pick_baseline(const st_sk_ap_status_t *last, const st_sk_ap_status_t *prev,
+                                                int64_t sent_ms);
 /* A status arrived. It is judged by when it arrived (st->rx_ms), not when
  * it is processed: only one that started after the key went out and before
  * ST_SK_AP_CONFIRM_MS after it is a reply (one that waited in the receive

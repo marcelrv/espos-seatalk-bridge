@@ -119,11 +119,15 @@ esp_err_t st_core_send_once_ex(const uint8_t *b, uint8_t len, st_prio_t prio, ui
 
 /* Called on st_task once a one-off queued by st_core_send_once_opts() is
  * done: ST_ONCE_SENT, ST_ONCE_DROPPED (failed, not retried further) or
- * ST_ONCE_GONE (expired, never sent). Keep it short and non-blocking; it runs
+ * ST_ONCE_GONE (expired, never sent). tx_us: esp_timer time when its last
+ * attempt started sending (0 = no byte went on the bus, also for DROPPED
+ * without an attempt); a datagram received before it came before the send.
+ * Datagrams received up to the call are delivered to the RX callbacks
+ * before it, possibly also replies that started after tx_us. Keep it short and non-blocking; it runs
  * outside st_core's lock. An item still queued while sending is blocked (bus
  * held low, no-echo pause) reports only when sending resumes, so a caller
  * must not wait for this past the expiry. Never called when queueing failed. */
-typedef void (*st_core_once_done_fn)(st_once_step_t outcome, void *arg);
+typedef void (*st_core_once_done_fn)(st_once_step_t outcome, int64_t tx_us, void *arg);
 
 typedef struct {
     uint32_t max_age_ms;         /* > 0: expiry, as st_core_send_once_ex() */

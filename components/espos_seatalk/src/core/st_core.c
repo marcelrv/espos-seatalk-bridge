@@ -60,6 +60,7 @@ static volatile bool s_paused;
 static st_link_t s_link;
 static int64_t s_low_since_ms; /* 0 = line not low */
 static int64_t s_no_echo_until_ms; /* written by the task under s_lock; st_core_send_once_ex() reads it under s_lock */
+static int64_t s_tx_start_us;      /* esp_timer time of the last st_phy_send() start */
 
 /* self-test handshake */
 static SemaphoreHandle_t s_selftest_done;
@@ -242,6 +243,7 @@ static send_result_t send_polite(uint8_t *b, uint8_t len, uint8_t retries, bool 
         return SEND_EXPIRED;
     }
 
+    s_tx_start_us = esp_timer_get_time();
     const st_tx_result_t r = st_phy_send(b, len, NULL);
     switch (r) {
     case ST_TX_OK:
@@ -290,22 +292,23 @@ static st_once_result_t once_result(send_result_t r)
 }
 
 /* One-off datagram: retried after a collision up to its max_retries, but no
- * attempt (first or retry) once it has expired (st_sched_once_step). Before
- * its done callback, if any, RX is drained once: a datagram that completed
- * during the last quiet-bus wait (send_polite() does not drain after a
- * successful wait) is delivered first, so the callback sees everything that
- * came before the send. No reply to the datagram can be complete yet (a
- * device answers only after a quiet gap of its own; the receivers judge
- * replies by their receive timestamp anyway). */
+ * attempt (first or retry) once it has expired (st_sched_once_step). RX is
+ * drained before each decision: before an attempt (and its expiry check),
+ * and before the done callback, so a datagram that completed during the
+ * last quiet-bus wait (send_polite() does not drain after a successful wait)
+ * is delivered first. A reply that already arrived after the send may be
+ * delivered then too: the callback gets the send's start time, and the
+ * receivers judge datagrams by their receive timestamp. */
 static void send_once_item(const once_item_t *it)
 {
     st_once_result_t last = ST_ONCE_NONE;
     uint8_t retries = 0;
+    int64_t tx_us = 0;
     for (;;) {
+        process_rx();
         const st_once_step_t step =
             st_sched_once_step(last, retries, it->max_retries, esp_timer_get_time(), it->expires_us);
         if (step == ST_ONCE_ATTEMPT) {
-            process_rx(); /* before each attempt; send_polite() drains during its wait too */
             if (last == ST_ONCE_COLLISION) {
                 retries++;
             }
@@ -314,6 +317,9 @@ static void send_once_item(const once_item_t *it)
             const send_result_t r = send_polite(b, it->len, retries, false, it->expires_us);
             if (r != SEND_EXPIRED) {
                 count_result(r, retries, it->max_retries);
+            }
+            if (r == SEND_OK || r == SEND_COLLISION || r == SEND_NO_ECHO) {
+                tx_us = s_tx_start_us; /* bytes went on the bus */
             }
             last = once_result(r);
             continue;
@@ -333,8 +339,7 @@ static void send_once_item(const once_item_t *it)
             ESP_LOGW(TAG, "one-off %02X collided: dropped, not retried", it->b[0]);
         }
         if (it->done) {
-            process_rx();
-            it->done(step, it->done_arg); /* outside the lock */
+            it->done(step, tx_us, it->done_arg); /* outside the lock */
         }
         return;
     }

@@ -1401,36 +1401,58 @@ static void test_ap_check(void)
 
     /* The start of the next key's check (st_sk_ap_baseline_ok) */
     st_sk_ap_check_t none = {0};
-    CHECK(st_sk_ap_baseline_ok(&none, NULL)); /* no key before */
-    CHECK(st_sk_ap_baseline_ok(&none, &auto90));
+    CHECK(st_sk_ap_baseline_ok(&none, NULL, ST_SK_NEVER)); /* no key before */
+    CHECK(st_sk_ap_baseline_ok(&none, &auto90, ST_SK_NEVER));
     /* +10 from 90, then a second +10 before the status shows the first: the
      * baseline is doubtful, so the second is unchecked, never "confirmed" by
      * the first one's 100 */
     st = auto90;
     st.rx_ms = 900;
     CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_PLUS_10, 1000, &st), ST_SK_AP_WAIT);
-    CHECK(!st_sk_ap_baseline_ok(&c, &st));
-    CHECK(!st_sk_ap_baseline_ok(&c, NULL));
+    CHECK(!st_sk_ap_baseline_ok(&c, &st, ST_SK_NEVER));
+    CHECK(!st_sk_ap_baseline_ok(&c, NULL, ST_SK_NEVER));
     /* time alone is not enough: still no newer status after 3 s */
-    CHECK(!st_sk_ap_baseline_ok(&c, &st));
+    CHECK(!st_sk_ap_baseline_ok(&c, &st, ST_SK_NEVER));
     CHECK_EQ_INT(st_sk_ap_check_tick(&c, 1000 + ST_SK_AP_CONFIRM_MS + ST_SK_AP_GRACE_MS), ST_SK_AP_NO_STATUS);
-    CHECK(!st_sk_ap_baseline_ok(&c, &st));
+    CHECK(!st_sk_ap_baseline_ok(&c, &st, ST_SK_NEVER));
     /* a status received 3 s or more after that key: a good start */
     st.rx_ms = 1000 + ST_SK_AP_CONFIRM_MS - 1;
-    CHECK(!st_sk_ap_baseline_ok(&c, &st));
+    CHECK(!st_sk_ap_baseline_ok(&c, &st, ST_SK_NEVER));
     st.rx_ms = 1000 + ST_SK_AP_CONFIRM_MS;
-    CHECK(st_sk_ap_baseline_ok(&c, &st));
+    CHECK(st_sk_ap_baseline_ok(&c, &st, ST_SK_NEVER));
     /* confirmed first: the status that showed it is a good start */
     CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_PLUS_10, 1000, &auto90), ST_SK_AP_WAIT);
     st = auto90;
     st.target_rad = deg(100);
     CHECK_EQ_INT(ap_status(&c, 1300, st), ST_SK_AP_CONFIRMED);
     st.rx_ms = 1300;
-    CHECK(st_sk_ap_baseline_ok(&c, &st));
+    CHECK(st_sk_ap_baseline_ok(&c, &st, ST_SK_NEVER));
     CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_PLUS_10, 1400, &st), ST_SK_AP_WAIT);
     CHECK(!c.confirmed); /* a new check starts unconfirmed */
     st.target_rad = deg(110);
     CHECK_EQ_INT(ap_status(&c, 1600, st), ST_SK_AP_CONFIRMED);
+    /* a key that collided may have been taken: a start only 3 s after it */
+    st.rx_ms = 1600;
+    CHECK(st_sk_ap_baseline_ok(&c, &st, ST_SK_NEVER));
+    CHECK(!st_sk_ap_baseline_ok(&c, &st, 1500));
+    CHECK(!st_sk_ap_baseline_ok(&c, NULL, 1500));
+    st.rx_ms = 1500 + ST_SK_AP_CONFIRM_MS - 1;
+    CHECK(!st_sk_ap_baseline_ok(&c, &st, 1500));
+    st.rx_ms = 1500 + ST_SK_AP_CONFIRM_MS;
+    CHECK(st_sk_ap_baseline_ok(&c, &st, 1500));
+    CHECK(st_sk_ap_baseline_ok(&none, &st, 1500));
+
+    /* The baseline is the status from before the key went out */
+    st_sk_ap_status_t older = auto90, newer = auto90, empty = {0};
+    older.rx_ms = 800;
+    newer.rx_ms = 1100;
+    CHECK(st_sk_ap_pick_baseline(&newer, &older, 1200) == &newer);
+    CHECK(st_sk_ap_pick_baseline(&newer, &older, 1100) == &newer);
+    CHECK(st_sk_ap_pick_baseline(&newer, &older, 1000) == &older); /* newer: maybe the reply */
+    CHECK(st_sk_ap_pick_baseline(&newer, &older, 700) == NULL);
+    CHECK(st_sk_ap_pick_baseline(&newer, &empty, 1000) == NULL);
+    CHECK(st_sk_ap_pick_baseline(&empty, &empty, 1000) == NULL);
+    CHECK(st_sk_ap_pick_baseline(NULL, NULL, 1000) == NULL);
 
     /* A status that started before the key went out (it waited in the
      * receive buffer) is no reply: ignored, also for "seen" */

@@ -124,11 +124,12 @@ typedef struct {
     uint32_t unchecked;   /* not visible in the status (tack; adjust outside auto) */
     uint32_t superseded;  /* still waiting for a status when the next key went out: no verdict */
     uint32_t rx_keys;     /* 86 received from another device (a remote, a pilot head) */
-    uint32_t rx_bad;      /* 86 received with a wrong length or check byte */
-    int16_t last_key;     /* last key sent, -1 = none */
+    uint32_t rx_bad;      /* complete 86 received with a wrong length or check byte (a truncated
+                           * one never gets here: it shows in the link diagnostics) */
+    int16_t last_key;     /* last key accepted (queued), sent or not, -1 = none */
     int16_t last_rx_key;  /* last key received, -1 = none */
-    const char *last_result; /* "confirmed", "not_taken", "no_status", "unchecked", "waiting",
-                              * "dropped", "expired", "" (none yet) */
+    const char *last_result; /* of last_key: "queued", "waiting", "confirmed", "not_taken",
+                              * "no_status", "unchecked", "dropped", "expired", "" (none yet) */
 } st_sk_ap_stats_t;
 
 /* Racy copy (32-bit counters, each written under one lock); all zero, keys

@@ -90,7 +90,7 @@ Base angle is `(U & 3) * 90 + (VW & 0x3F) * 2 + corr` degrees. Per Knauf rev. 3.
   | Port / starboard tack (−1 −10 / +1 +10) | `11 21 DE` / `11 22 DD` | `steering.autopilot.actions.tack` = `"port"` / `"starboard"` |
 
 - The check byte is always computed (`st_codec_encode_ap_key()`), never copied: Knauf prints `60 DF` for one long press, which breaks the rule. Long presses, other combinations and hold-to-repeat codes are never sent.
-- **Received** `86` (a remote or a pilot head, `X` = 0, 1 or 2): logged and counted (`ap.rx_keys`, `ap.last_rx_key` in `/api/v1/seatalk`), never acted on or published. One with a wrong length or check byte is counted as `ap.rx_bad` and dropped. `86` has no codec table entry (no slot, no `m_86`).
+- **Received** `86` (a remote or a pilot head, `X` = 0, 1 or 2): logged and counted (`ap.rx_keys`, `ap.last_rx_key` in `/api/v1/seatalk`), never acted on or published. A complete one with a wrong length or check byte is counted as `ap.rx_bad` and dropped (a truncated one shows in the link diagnostics instead). `86` has no codec table entry (no slot, no `m_86`).
 
 ### Waypoint name (`82`) and navigation (`85`)
 - Implemented from Knauf rev. 3.23 and Signal K's parser (not yet verified against a live bus capture).

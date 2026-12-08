@@ -524,13 +524,16 @@ static void lamp_announce(int64_t now_ms, bool online, bool fresh)
  * the counters' racy readers. */
 static volatile bool s_ap_put; /* written under s_note_mtx; on_ap_put() reads it under it */
 static bool s_ap_registered;
-static st_sk_ap_status_t s_ap_status; /* last 84/95 seen on the bus */
+static st_sk_ap_status_t s_ap_status;      /* last 84/95 seen on the bus */
+static st_sk_ap_status_t s_ap_status_prev; /* the one before it */
+static int64_t s_ap_unsure_ms = ST_SK_NEVER; /* last key that maybe went out (collision, no echo) */
 static st_sk_ap_check_t s_ap_check;
 static uint32_t s_ap_check_id;       /* s_ap_seq of the key s_ap_check is about */
 static uint32_t s_ap_seq;            /* id of the last key queued */
 static uint32_t s_ap_inflight;       /* id of the key on its way, 0 = none */
 static int64_t s_ap_inflight_until_ms; /* past this it can no longer go out */
-static bool s_ap_due = true;         /* paths still to be announced on this connection */
+#define AP_ALL_PATHS ((1u << (sizeof k_ap_paths / sizeof k_ap_paths[0])) - 1u)
+static uint8_t s_ap_due = 0xFF;      /* bit per k_ap_paths entry still to be announced on this connection */
 static int64_t s_ap_try_ms = ST_SK_NEVER;
 static volatile st_sk_ap_stats_t s_ap = {.last_key = -1, .last_rx_key = -1, .last_result = ""};
 
@@ -580,6 +583,7 @@ static void ap_on_status(const st_datagram_t *dg, const st_decoded_t *dec, int64
         }
     }
     xSemaphoreTake(s_note_mtx, portMAX_DELAY);
+    s_ap_status_prev = s_ap_status;
     s_ap_status = st;
     ap_count_verdict(st_sk_ap_check_status(&s_ap_check, now_ms, &st));
     xSemaphoreGive(s_note_mtx);
@@ -609,7 +613,7 @@ static void ap_housekeeping(int64_t now_ms, bool online, bool fresh)
 {
     ap_count_verdict(st_sk_ap_check_tick(&s_ap_check, now_ms));
     if (!s_ap_put || fresh) {
-        s_ap_due = true;
+        s_ap_due = AP_ALL_PATHS;
     }
     if (!s_ap_put || !s_ap_due || !online) {
         return;
@@ -624,17 +628,15 @@ static void ap_housekeeping(int64_t now_ms, bool online, bool fresh)
     if (state) {
         snprintf(json, sizeof json, "\"%s\"", state);
     }
-    bool ok = true;
     for (size_t i = 0; i < sizeof k_ap_paths / sizeof k_ap_paths[0]; i++) {
+        if (!(s_ap_due & (1u << i))) {
+            continue; /* announced already: retried only the ones that failed */
+        }
         const char *v = i == 0 ? json : "null";
         if (espos_sk_publish_json_opts(NULL, k_ap_paths[i], v, &live_opts) == ESP_OK) {
             count_published(k_ap_paths[i]);
-        } else {
-            ok = false;
+            s_ap_due &= (uint8_t)~(1u << i);
         }
-    }
-    if (ok) {
-        s_ap_due = false;
     }
 }
 
@@ -1267,12 +1269,15 @@ static esp_err_t on_lamp_put(const char *path, const char *value_json, void *arg
 /* A queued key is done (st_task, outside st_core's lock). arg: the key's
  * s_ap_seq << 8 | key code. A key on the bus starts the check against the
  * next status. */
-static void ap_key_done(st_once_step_t outcome, void *arg)
+static void ap_key_done(st_once_step_t outcome, int64_t tx_us, void *arg)
 {
     const uint32_t id = (uint32_t)((uintptr_t)arg >> 8);
     const int key = (int)((uintptr_t)arg & 0xFF);
-    const int64_t now_ms = esp_timer_get_time() / 1000;
     xSemaphoreTake(s_note_mtx, portMAX_DELAY);
+    const int64_t now_ms = esp_timer_get_time() / 1000;
+    /* When it went on the bus (the start of the last attempt), not now:
+     * the pilot's reply may have arrived while the send finished. */
+    const int64_t sent_ms = tx_us ? tx_us / 1000 : now_ms;
     if (id == s_ap_inflight) {
         s_ap_inflight = 0;
     }
@@ -1285,17 +1290,29 @@ static void ap_key_done(st_once_step_t outcome, void *arg)
         if (id == s_ap_seq) {
             s_ap.last_result = st_sk_ap_verdict_name(ST_SK_AP_WAIT);
         }
-        /* An unsettled previous key makes the last status a doubtful start
-         * for a ±1/±10 (st_sk_ap_baseline_ok()): then it is unchecked. */
-        const st_sk_ap_status_t *before = st_sk_ap_baseline_ok(&s_ap_check, &s_ap_status) ? &s_ap_status : NULL;
+        /* Measured from the last status that arrived before the key went
+         * out; an unsettled previous key (or one that maybe went out) makes
+         * it a doubtful start for a ±1/±10 (st_sk_ap_baseline_ok()): then it
+         * is unchecked. */
+        const st_sk_ap_status_t *base = st_sk_ap_pick_baseline(&s_ap_status, &s_ap_status_prev, sent_ms);
+        const st_sk_ap_status_t *before = st_sk_ap_baseline_ok(&s_ap_check, base, s_ap_unsure_ms) ? base : NULL;
         s_ap_check_id = id;
-        ap_count_verdict(st_sk_ap_check_start(&s_ap_check, key, now_ms, before));
+        ap_count_verdict(st_sk_ap_check_start(&s_ap_check, key, sent_ms, before));
+        if (s_ap_status.rx_ms > sent_ms && (s_ap_status.have_state || s_ap_status.have_target)) {
+            /* the reply came in before this callback: judge it now */
+            ap_count_verdict(st_sk_ap_check_status(&s_ap_check, now_ms, &s_ap_status));
+        }
     } else {
         const char *what = outcome == ST_ONCE_GONE ? "expired" : "dropped";
         if (outcome == ST_ONCE_GONE) {
             s_ap.expired++;
         } else {
             s_ap.dropped++;
+        }
+        if (tx_us) {
+            /* it was on the bus (a collision or no echo): the pilot may have
+             * taken it all the same, so the next ±1/±10 needs a newer status */
+            s_ap_unsure_ms = sent_ms;
         }
         if (id == s_ap_seq) {
             s_ap.last_result = what;
@@ -1324,19 +1341,19 @@ static esp_err_t on_ap_put(const char *path, const char *value_json, void *arg)
         ESP_LOGW(TAG, "PUT %s: %.24s is not an accepted value", path, value_json ? value_json : "(none)");
         return ESP_ERR_INVALID_ARG;
     }
-    const int64_t now_ms = esp_timer_get_time() / 1000;
     esp_err_t err = ESP_ERR_NOT_FINISHED;
     xSemaphoreTake(s_note_mtx, portMAX_DELAY);
+    /* read under the lock: a wait for it must not make the key look older */
+    const int64_t now_ms = esp_timer_get_time() / 1000;
     if (!s_ap_put) {
         /* Turned off (or not fully on yet): checked under the lock that
          * apply_config() changes it under, so no key is queued after. */
         err = ESP_ERR_NOT_SUPPORTED;
     } else if (s_ap_inflight == 0 || now_ms >= s_ap_inflight_until_ms) {
-        s_ap_seq = (s_ap_seq + 1) & 0xFFFFFF; /* fits in the callback arg with the key */
-        if (s_ap_seq == 0) {
-            s_ap_seq = 1; /* 0 = none */
+        uint32_t id = (s_ap_seq + 1) & 0xFFFFFF; /* fits in the callback arg with the key */
+        if (id == 0) {
+            id = 1; /* 0 = none */
         }
-        const uint32_t id = s_ap_seq;
         const st_core_once_opts_t opts = {.max_age_ms = ST_SK_AP_MAX_AGE_MS,
                                           .max_retries = 0,
                                           .done = ap_key_done,
@@ -1345,6 +1362,7 @@ static esp_err_t on_ap_put(const char *path, const char *value_json, void *arg)
          * until it is marked in flight. Lock order as on_lamp_put(). */
         err = st_core_send_once_opts(b, sizeof b, ST_PRIO_HIGH, &opts);
         if (err == ESP_OK) {
+            s_ap_seq = id; /* only a queued key takes the number */
             s_ap_inflight = id;
             /* + a margin: an attempt that started just before the expiry
              * still has to finish (4 bytes are about 4 ms on the bus). */
@@ -1758,6 +1776,27 @@ static void sk_task(void *arg)
 
 /* ---------------------------------------------------------------- start */
 
+/* st_sk_start() failed after apply_config(): take back the PUT handlers
+ * it registered, so no PUT is answered 200 by a bridge whose st_sk task
+ * does not run. */
+static void put_handlers_off(void)
+{
+    xSemaphoreTake(s_note_mtx, portMAX_DELAY);
+    s_ap_put = false;
+    s_lamp_put = false;
+    xSemaphoreGive(s_note_mtx);
+    if (s_ap_registered) {
+        for (size_t i = 0; i < sizeof k_ap_paths / sizeof k_ap_paths[0]; i++) {
+            (void)espos_sk_put_handler_unregister(k_ap_paths[i]);
+        }
+        s_ap_registered = false;
+    }
+    if (s_lamp_registered) {
+        (void)espos_sk_put_handler_unregister(ST_SK_PATH_LAMP_LEVEL);
+        s_lamp_registered = false;
+    }
+}
+
 esp_err_t st_sk_start(void)
 {
     if (s_started) {
@@ -1788,6 +1827,7 @@ esp_err_t st_sk_start(void)
     esp_err_t err = st_core_add_rx(on_rx, NULL);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "st_core_add_rx failed: %s", esp_err_to_name(err));
+        put_handlers_off();
         return err;
     }
 
@@ -1807,6 +1847,7 @@ esp_err_t st_sk_start(void)
 
     if (xTaskCreate(sk_task, "st_sk", TASK_STACK, NULL, TASK_PRIO, &s_task) != pdPASS) {
         ESP_LOGE(TAG, "task create failed");
+        put_handlers_off();
         return ESP_ERR_NO_MEM;
     }
     err = espos_config_subscribe(on_config_change, NULL);
