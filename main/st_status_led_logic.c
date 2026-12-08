@@ -24,6 +24,11 @@ st_led_pattern_t st_led_pattern(const st_led_inputs_t *in)
     return (st_led_pattern_t){0, 255, 0, false};
 }
 
+st_led_pattern_t st_led_starting(void)
+{
+    return (st_led_pattern_t){255, 255, 255, false};
+}
+
 uint8_t st_led_level(int percent)
 {
     if (percent <= 0) {

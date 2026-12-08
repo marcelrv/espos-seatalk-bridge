@@ -36,9 +36,11 @@ To use the bridge you need an **ESP32** (rev 3+, e.g. ESP32-WROOM-32E) or **ESP3
 | **Blue, blinking** | Setup portal active (`espOS-xxxx`) |
 | **Red, solid** | No Wi-Fi connection |
 | **Orange, solid** | Wi-Fi connected, waiting for Signal K |
-| **Red, blinking** | SeaTalk bus fault (held low or failed to start) |
+| **Red, blinking** | SeaTalk bus fault (held low, can't hear the bus, or failed to start) |
 | **Yellow, solid** | Signal K connected, no SeaTalk bus traffic (5 s) |
 | **Green, solid** | Signal K connected and SeaTalk bus data flowing |
+| **Dim white, solid** | Starting up (the app has not decided the state yet); stays on only if start-up hangs |
+| **Off** | Restarting, or no power. The LED is turned off on every restart and cleared at start-up |
 
 On boards with separate bus activity LEDs (such as the SeaTalk S3 Remote), the **green RX LED** blinks on all bus traffic (including the bridge's own transmissions, since SeaTalk echoes TX on the shared wire) and the **red TX LED** blinks when the bridge transmits.
 

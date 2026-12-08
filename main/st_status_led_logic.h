@@ -33,6 +33,10 @@ typedef struct {
  * replaces yellow/green instead of hiding behind them. */
 st_led_pattern_t st_led_pattern(const st_led_inputs_t *in);
 
+/* Shown from start-up until the first real state (dim white at the usual
+ * brightness): a board stuck before that does not look healthy (#63). */
+st_led_pattern_t st_led_starting(void);
+
 /* Brightness percent (0..100, clamped) -> level 0..255. 0 stays 0; any
  * other value gives at least 1. */
 uint8_t st_led_level(int percent);

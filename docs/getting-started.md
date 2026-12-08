@@ -153,6 +153,8 @@ On boards with an addressable RGB status LED (such as the ESP32-S3 SuperMini on 
 | 4 | **Red, blinking** | Signal K connected, but SeaTalk bus is held low, the bridge can't hear the bus (`tx_state: "deaf"`), or the bus failed to start |
 | 5 | **Yellow, solid** | Signal K connected, no SeaTalk bus traffic in the last 5 s |
 | 6 | **Green, solid** | Signal K connected and SeaTalk bus data flowing |
+| – | **Dim white, solid** | Starting up, before the first state above is known (normally a few seconds at most). If it stays, start-up is hanging |
+| – | **Off** | Restarting (OTA, settings, health watchdog, restart from the web UI), or no power. The LED is turned off when the bridge restarts and cleared first thing at start-up, so it never shows an old state while rebooting |
 
 On boards with separate bus activity LEDs (such as the SeaTalk S3 Remote), the **green RX LED** blinks on all bus traffic (including the bridge's own transmissions, since SeaTalk echoes TX on the shared wire) and the **red TX LED** blinks when the bridge transmits.
 
