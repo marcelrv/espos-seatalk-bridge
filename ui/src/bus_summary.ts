@@ -117,7 +117,8 @@ export function summarizeBus(
     case "rx_only":
       // A setting, not a fault: say it, without a warning.
       badge = rxActive ? "receive only" : "receive only, idle";
-      state = `Receive only: sending is switched off (setting rx_only); ${traffic}`;
+      // From RX only: TX seen just before the switch is still in the activity window.
+      state = `Receive only: sending is switched off (setting rx_only); ${rxActive ? "receiving" : "no traffic in the last 10 s"}`;
       break;
     case "bus_held_low":
       level = "bad"; badge = "bus held low";

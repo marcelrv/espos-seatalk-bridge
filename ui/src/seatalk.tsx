@@ -474,10 +474,22 @@ function MassUpdate({ nsSchema, cfg, groups, onDone }:
       setBusy(false);
     }
   }
-  function apply() {
+  async function apply() {
     let plan = planModes(keys, mode);
-    // Types that ship off for a reason: say why, and leave them off unless confirmed.
-    const offDef = offByDefault(keys, plan.body, cfg[NS]);
+    // Types that ship off for a reason: say why, and leave them off unless
+    // confirmed. Checked against the device's values as they are now, not
+    // this page's copy, which a save a moment ago may not have refreshed yet.
+    let now: ConfigDoc;
+    setBusy(true);
+    try {
+      now = await get<ConfigDoc>("/config");
+    } catch (e) {
+      setMsg({ text: errText(e), kind: "bad" });
+      return;
+    } finally {
+      setBusy(false);
+    }
+    const offDef = offByDefault(keys, plan.body, now[NS]);
     if (offDef.length && !confirm(`${offDef.length === 1 ? "This type is" : "These types are"} off by default:\n\n` +
       offDef.map((k) => `${k.group}: ${k.description ?? "(no reason given)"}`).join("\n\n") +
       `\n\nOK: set ${offDef.length === 1 ? "it" : "them"} to ${plan.body[offDef[0]!.key]} too. Cancel: leave ${offDef.length === 1 ? "it" : "them"} off.`)) {
@@ -510,7 +522,7 @@ function MassUpdate({ nsSchema, cfg, groups, onDone }:
             {MODES.map((m) => <option key={m} value={m}>{MODE_TEXT[m]}</option>)}
           </select>
         </label>
-        <button class="primary" disabled={!n || busy} onClick={apply}>Apply</button>
+        <button class="primary" disabled={!n || busy} onClick={() => void apply()}>Apply</button>
         <button disabled={!n || busy} onClick={reset} title="Mode and send period back to the firmware's defaults">Reset to defaults</button>
       </div>
       {msg && <Msg kind={msg.kind} text={msg.text} />}
