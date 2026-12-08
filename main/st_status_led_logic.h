@@ -19,7 +19,7 @@ typedef struct {
     bool wifi;       /* the network has a default route */
     bool sk;         /* Signal K stream connected */
     bool bus_data;   /* SeaTalk bus data seen in the last few seconds */
-    bool bus_fault;  /* TX held / bus held low / PHY did not start */
+    bool bus_fault;  /* bus held low / RX deaf / PHY did not start */
 } st_led_inputs_t;
 
 typedef struct {

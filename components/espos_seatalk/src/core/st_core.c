@@ -55,6 +55,13 @@ static volatile uint8_t s_n_rx;
 static uint32_t s_idle_n[256], s_idle_min[256], s_idle_max[256];
 static uint32_t s_idle_us, s_jitter_us;
 static volatile bool s_paused;
+static volatile bool s_rx_only;
+/* TX safety (#45), guarded by s_lock */
+static uint32_t s_no_echo_streak;   /* NO-ECHO results in a row */
+static uint32_t s_no_echo_pause_ms; /* length of the latest NO-ECHO pause */
+static bool s_deaf;
+static bool s_rx_any;               /* a byte was received since start */
+static int64_t s_rx_last_ms;        /* last byte received, or the start time */
 
 /* task-only */
 static st_link_t s_link;
@@ -93,7 +100,20 @@ static void process_rx(void)
         } else {
             s_st.foreign_bytes++;
         }
+        s_rx_any = true;
+        s_rx_last_ms = now_ms();
+        /* A valid datagram from another device proves the RX path: leave the
+         * deaf state; the next send is the echo test. */
+        const bool undeaf = ev == ST_LINK_DATAGRAM && s_deaf;
+        if (undeaf) {
+            s_deaf = false;
+            s_no_echo_streak = 0;
+            s_st.no_echo_pause = false;
+        }
         UNLOCK();
+        if (undeaf) {
+            ESP_LOGW(TAG, "bus heard again (datagram %02X): sending allowed, the next send tests the echo", dg.b[0]);
+        }
         if (ev == ST_LINK_NONE) {
             continue;
         }
@@ -165,14 +185,31 @@ static void check_bus_low(void)
 static bool may_send(void)
 {
     LOCK();
+    const int64_t t = now_ms();
     const bool held = s_st.bus_held_low;
     bool no_echo = s_st.no_echo_pause;
-    if (no_echo && now_ms() >= s_no_echo_until_ms) {
+    bool went_deaf = false;
+    if (!s_deaf && st_sched_deaf(s_no_echo_streak, t - s_rx_last_ms)) {
+        s_deaf = went_deaf = true;
+        s_st.deaf_count++;
+    }
+    const bool deaf = s_deaf;
+    const uint32_t streak = s_no_echo_streak;
+    bool resumed = false;
+    if (!deaf && no_echo && t >= s_no_echo_until_ms) {
         s_st.no_echo_pause = no_echo = false;
-        ESP_LOGI(TAG, "no-echo pause over: trying again");
+        resumed = true;
     }
     UNLOCK();
-    return !held && !no_echo;
+    if (went_deaf) {
+        ESP_LOGE(TAG, "%u sends without echo and nothing received for %d s: RX path dead? "
+                      "Sending stopped until the bus is heard",
+                 (unsigned)streak, ST_SCHED_DEAF_RX_IDLE_MS / 1000);
+    }
+    if (resumed) {
+        ESP_LOGI(TAG, "no-echo pause over: trying again");
+    }
+    return !held && !no_echo && !deaf && !s_rx_only;
 }
 
 /* ------------------------------------------------------------------ TX */
@@ -252,19 +289,40 @@ static send_result_t send_polite(uint8_t *b, uint8_t len, uint8_t retries, bool 
     case ST_TX_COLLISION:
         LOCK();
         s_st.tx_collisions++;
+        s_no_echo_streak = 0; /* garbled, but the echo came back */
         UNLOCK();
         return SEND_COLLISION;
-    default:
+    default: {
         LOCK();
         s_st.tx_no_echo++;
-        if (!s_st.no_echo_pause) {
+        const bool start = !s_st.no_echo_pause;
+        uint32_t pause_ms = 0, streak = 0;
+        if (start) {
+            if (s_no_echo_streak < UINT32_MAX) {
+                s_no_echo_streak++;
+            }
+            streak = s_no_echo_streak;
+            pause_ms = s_no_echo_pause_ms = st_sched_no_echo_pause_ms(streak);
             s_st.no_echo_pause = true;
-            s_no_echo_until_ms = now_ms() + ST_CORE_NO_ECHO_PAUSE_MS;
-            ESP_LOGW(TAG, "no echo from the bus (%s): pausing TX for %d s", st_tx_result_name(r),
-                     ST_CORE_NO_ECHO_PAUSE_MS / 1000);
+            s_no_echo_until_ms = now_ms() + pause_ms;
         }
         UNLOCK();
+        if (start) {
+            ESP_LOGW(TAG, "no echo from the bus (%s, %u in a row): pausing TX for %u s", st_tx_result_name(r),
+                     (unsigned)streak, (unsigned)(pause_ms / 1000));
+        }
         return SEND_NO_ECHO;
+    }
+    }
+}
+
+/* An echoed send ends the NO-ECHO streak (a collision does in send_polite()). */
+static void note_echo(send_result_t r)
+{
+    if (r == SEND_OK) {
+        LOCK();
+        s_no_echo_streak = 0;
+        UNLOCK();
     }
 }
 
@@ -316,6 +374,7 @@ static void send_once_item(const once_item_t *it)
             uint8_t b[sizeof it->b];
             memcpy(b, it->b, sizeof b);
             const send_result_t r = send_polite(b, it->len, retries, false, it->expires_us);
+            note_echo(r);
             if (r != SEND_EXPIRED) {
                 count_result(r, retries, it->max_retries);
             }
@@ -361,6 +420,7 @@ static bool send_periodic(int64_t *next_due)
     }
 
     const send_result_t r = send_polite(buf, len, retries, true, 0);
+    note_echo(r);
     if (r == SEND_STALE) {
         return true; /* the slot stays due: st_sched_next() decides again */
     }
@@ -402,6 +462,7 @@ static void run_selftest(st_selftest_result_t *res)
             buf[2 + i] = (uint8_t)(idx * 16 + i);
         }
         const send_result_t r = may_send() ? send_polite(buf, SELFTEST_LEN, 0, false, 0) : SEND_BUSY;
+        note_echo(r);
         switch (r) {
         case SEND_OK:
             res->ok++;
@@ -510,6 +571,7 @@ esp_err_t st_core_start(const st_core_config_t *cfg)
     st_sched_init(&s_sched, now_ms());
     memset(&s_st, 0, sizeof(s_st));
     s_st.since_us = esp_timer_get_time();
+    s_rx_last_ms = now_ms(); /* deaf counts silence from the start */
 
     const BaseType_t core = cfg->task_core < 0 ? tskNO_AFFINITY : cfg->task_core;
     if (xTaskCreatePinnedToCore(st_task, "st_task", cfg->task_stack, NULL, cfg->task_prio, &s_task,
@@ -687,8 +749,8 @@ esp_err_t st_core_send_once_opts(const uint8_t *b, uint8_t len, st_prio_t prio, 
      * would only expire. The task ends a no-echo pause lazily (may_send()),
      * so an elapsed one does not count. */
     LOCK();
-    const bool stopped =
-        s_st.bus_held_low || (s_st.no_echo_pause && now_ms() < s_no_echo_until_ms);
+    const bool stopped = s_rx_only || s_deaf || s_st.bus_held_low ||
+                         (s_st.no_echo_pause && now_ms() < s_no_echo_until_ms);
     UNLOCK();
     if (stopped) {
         return ESP_ERR_INVALID_STATE;
@@ -733,6 +795,23 @@ bool st_core_paused(void)
     return s_paused;
 }
 
+void st_core_set_rx_only(bool rx_only)
+{
+    if (rx_only != s_rx_only) {
+        ESP_LOGW(TAG, "receive only %s: %s", rx_only ? "on" : "off",
+                 rx_only ? "nothing is sent on the bus" : "sending allowed");
+    }
+    s_rx_only = rx_only;
+    if (s_task) {
+        xTaskNotifyGive(s_task);
+    }
+}
+
+bool st_core_rx_only(void)
+{
+    return s_rx_only;
+}
+
 void st_core_set_idle(uint32_t idle_us, uint32_t jitter_us)
 {
     LOCK();
@@ -746,6 +825,20 @@ void st_core_get_stats(st_core_stats_t *out)
     LOCK();
     *out = s_st;
     out->paused = s_paused;
+    out->rx_only = s_rx_only;
+    out->deaf = s_deaf;
+    const int64_t t = now_ms();
+    /* The task ends an elapsed pause lazily (may_send()): report what holds now. */
+    out->no_echo_pause = s_st.no_echo_pause && !s_deaf && t < s_no_echo_until_ms;
+    out->no_echo_streak = s_no_echo_streak;
+    out->no_echo_pause_ms = s_no_echo_pause_ms;
+    if (s_rx_any) {
+        const int64_t idle_s = (t - s_rx_last_ms) / 1000;
+        out->rx_idle_s = idle_s > INT32_MAX ? INT32_MAX : (int32_t)idle_s;
+    } else {
+        out->rx_idle_s = -1;
+    }
+    out->tx_state = st_sched_tx_state(s_rx_only, s_st.bus_held_low, s_deaf, out->no_echo_pause, s_paused);
     out->stale_skips = 0;
     out->native_pauses = 0;
     for (uint8_t i = 0; i < s_sched.n_slots; i++) {

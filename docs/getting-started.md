@@ -79,6 +79,7 @@ Every supported datagram type has its own `mode`:
 #### Other useful settings
 
 - **Send period (`p_XX`):** How often (in ms) to transmit a datagram onto the bus. Set `0` to disable sending. GPS position (`50`/`51`), time/date (`54`/`56`), magnetic variation (`99`), and waypoint navigation (`85`/`82`) default to `0` (opt-in) so the bridge does not add unexpected traffic to your bus. **Before relying on Track mode**, enable `p_85` with the autopilot in **STANDBY** and check on a SeaTalk display (or the autopilot's own display) that the cross-track side is right on both sides of the track: the cross-track error sign is not yet verified against a real autopilot. See the [`85` safety note](datagrams.md#waypoint-name-82-and-navigation-85).
+- **Receive only (TX off) (`rx_only`):** Off by default. When on, the bridge sends nothing on the bus: no Signal K values, no autopilot keys or lamp level, no self-test; it keeps receiving and publishing to Signal K. Applies at once. Use it to check a new or rewired board before it may send ([safe first connection](connecting.md#safe-first-connection-checklist)). Independently of it, the bridge stops sending by itself when it can't hear the bus (`tx_state: "deaf"`, see [troubleshooting](#common-issues)).
 - **Source filter (`src_*`):** Optional Signal K `$source` filter (for example, to pick a specific NMEA 2000 wind sensor when multiple sensors publish to the same path). Leave empty to accept any source except the bridge itself. There is one per instrument value, plus `src_position` (`50`/`51`), `src_datetime` (`54`/`56`), `src_variation` (`99` and the magnetic fallback) and `src_course` (all course paths of `85`/`82`; it also picks the course family). See [source filters](architecture.md#source-filters-src_).
 - **Value timeout (`stale_ms`):** Default `5000 ms`. If a Signal K value stops updating, the bridge stops sending it so your SeaTalk display blanks instead of showing a frozen number.
 - **Magnetic from true (`mag_fallback`):** Enabled by default. If magnetic heading or COG is missing, the bridge calculates it from true heading/COG minus `navigation.magneticVariation`.
@@ -149,7 +150,7 @@ On boards with an addressable RGB status LED (such as the ESP32-S3 SuperMini on 
 | 1 | **Blue, blinking** | Setup portal / Wi-Fi access point active (`espOS-xxxx`) |
 | 2 | **Red, solid** | No Wi-Fi connection (no network route) |
 | 3 | **Orange, solid** | Wi-Fi connected, waiting for Signal K connection / approval |
-| 4 | **Red, blinking** | Signal K connected, but SeaTalk bus is held low or failed to start |
+| 4 | **Red, blinking** | Signal K connected, but SeaTalk bus is held low, the bridge can't hear the bus (`tx_state: "deaf"`), or the bus failed to start |
 | 5 | **Yellow, solid** | Signal K connected, no SeaTalk bus traffic in the last 5 s |
 | 6 | **Green, solid** | Signal K connected and SeaTalk bus data flowing |
 
@@ -176,7 +177,7 @@ Open the **OTA** tab in the web UI to click **Install** when a newer release is 
 Open `http://<device>.local/api/v1/seatalk` in a browser (or check `espos.<hostname>.seatalk.*` in Signal K Data Browser, updated every 10 s). Look for:
 - `"running": true`
 - `"bus_held_low": false`
-- `"no_echo_pause": false`
+- `"tx_state": "ok"` (or `"rx_only"` when you turned on **Receive only**)
 - `"rx_datagrams"` or `"tx_ok"` incrementing with `"rx_errors": 0`
 
 ### Common issues
@@ -184,7 +185,8 @@ Open `http://<device>.local/api/v1/seatalk` in a browser (or check `espos.<hostn
 | Symptom | Likely cause & fix |
 |---|---|
 | RGB LED blinking **red** (`bus_held_low: true`) | No 12 V on the SeaTalk bus (e.g., powered by USB only), a short on DATA, or wrong RX/TX inversion setting. Check 12 V power and wiring ([connecting.md](connecting.md)). |
-| `no_echo_pause: true` | The bridge tried to transmit but did not hear its own echo back on RX. Usually means no 12 V bus supply or a wiring fault on the TX/RX interface. |
+| `tx_state: "no_echo"` (`no_echo_pause: true`) | The bridge tried to transmit but did not hear its own echo back on RX. Usually means no 12 V bus supply or a wiring fault on the TX/RX interface. The bridge pauses sending, 5 s at first and longer (up to 5 min) when it keeps happening. |
+| `tx_state: "deaf"`, RGB LED blinking **red**, Signal K notification `seatalkDeaf` | Sends get no echo and the bridge receives nothing at all: its RX path is dead (wiring, RX pin, `invert`, or the interface's RX side). It stops sending, so it cannot disturb the bus, and starts again by itself once it hears a valid datagram. Check `rx_bytes`: if it stays 0 while other devices talk, fix the RX side. |
 | RGB LED shows red instead of green | Different WS2812 color order on your board. Change `rgb_led_order` between `rgb` and `grb` in **Config → SeaTalk hardware** and restart. |
 | Bridge stopped starting the bus after a pin edit | An invalid or reserved GPIO was configured. The web UI remains reachable so you can fix the pin in **Config → SeaTalk hardware** and restart. |
 | Signal K value not appearing on SeaTalk display | Check the **SeaTalk** tab: verify `mode` allows sending, `Send period` is non-zero, `From the bus` does not show another device holding it in `auto` mode, and `To the bus` does not say `no fresh value from Signal K`. |

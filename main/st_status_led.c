@@ -135,7 +135,7 @@ static void gather(st_led_inputs_t *in, int64_t now_ms)
             s_last_data_ms = now_ms;
         }
         in->bus_data = s_last_data_ms != 0 && (now_ms - s_last_data_ms) < BUS_DATA_WINDOW_MS;
-        if (cs.bus_held_low) {
+        if (cs.bus_held_low || cs.deaf) {
             in->bus_fault = true;
         }
     }

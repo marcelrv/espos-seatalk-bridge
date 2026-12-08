@@ -250,6 +250,42 @@ typedef enum {
 st_once_step_t st_sched_once_step(st_once_result_t last, uint8_t retries, uint8_t max_retries, int64_t now_us,
                                   int64_t expires_us);
 
+/* ---- TX safety (issue #45): pure decisions for st_core ----
+ * NO-ECHO back-off: the first ST_SCHED_NO_ECHO_STEADY sends in a row without
+ * an echo each pause sending for ST_SCHED_NO_ECHO_PAUSE_MS; after that the
+ * pause doubles per NO-ECHO, up to ST_SCHED_NO_ECHO_MAX_MS. Any send whose
+ * echo came back (also a collision) ends the streak.
+ * Deaf: a streak of at least ST_SCHED_DEAF_STREAK and no byte received for
+ * ST_SCHED_DEAF_RX_IDLE_MS. A board that hears nothing cannot see its own
+ * collisions either, so it stops sending until it hears a valid datagram. */
+#define ST_SCHED_NO_ECHO_PAUSE_MS 5000
+#define ST_SCHED_NO_ECHO_STEADY 3
+#define ST_SCHED_NO_ECHO_MAX_MS 300000
+#define ST_SCHED_DEAF_STREAK 3
+#define ST_SCHED_DEAF_RX_IDLE_MS 30000
+
+/* Pause after the streak-th NO-ECHO in a row (streak >= 1; 0 is treated as 1). */
+uint32_t st_sched_no_echo_pause_ms(uint32_t streak);
+
+/* True when a board with this NO-ECHO streak, that received its last byte
+ * rx_idle_ms ago (time since start when it never received one), is deaf. */
+bool st_sched_deaf(uint32_t streak, int64_t rx_idle_ms);
+
+/* What blocks sending, the first that applies in this order. */
+typedef enum {
+    ST_TX_STATE_OK = 0,
+    ST_TX_STATE_RX_ONLY,      /* seatalk.rx_only: nothing is sent */
+    ST_TX_STATE_BUS_HELD_LOW, /* line low too long: nothing is sent */
+    ST_TX_STATE_DEAF,         /* RX hears nothing: nothing is sent */
+    ST_TX_STATE_NO_ECHO,      /* NO-ECHO pause (with back-off) */
+    ST_TX_STATE_PAUSED,       /* st_core_pause(): periodic sending only */
+} st_tx_state_t;
+
+st_tx_state_t st_sched_tx_state(bool rx_only, bool bus_held_low, bool deaf, bool no_echo_pause, bool paused);
+
+/* "ok", "rx_only", "bus_held_low", "deaf", "no_echo", "paused" ("?" if unknown). */
+const char *st_tx_state_name(st_tx_state_t s);
+
 /* Slot access for stats and config listings (NULL for an unknown cmd). */
 const st_slot_t *st_sched_slot(const st_sched_t *s, uint8_t cmd);
 

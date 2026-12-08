@@ -172,6 +172,9 @@ static void print_stats(void)
            U(s.stale_skips), U(s.native_pauses), (double)s.idle_wait_max_us / 1000.0);
     st_con_printf("     one-off: sent %u  dropped %u  expired %u  queue-full %u\n", U(s.once_sent), U(s.once_dropped),
            U(s.once_expired), U(s.once_queue_full));
+    st_con_printf("     tx: %s  no-echo streak %u, pause %u s  rx idle %d s  deaf %u times\n",
+           st_tx_state_name(s.tx_state), U(s.no_echo_streak), U(s.no_echo_pause_ms / 1000), (int)s.rx_idle_s,
+           U(s.deaf_count));
     st_con_printf("     state: paused %s  bus-held-low %s  no-echo-pause %s | sim %s | idle %.1f ms | up %u s\n",
            s.paused ? "yes" : "no", s.bus_held_low ? "yes" : "no", s.no_echo_pause ? "yes" : "no",
 #if CONFIG_ST_BRIDGE_SIM

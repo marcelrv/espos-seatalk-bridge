@@ -324,6 +324,36 @@ static void test_once_step(void)
     CHECK_EQ_INT(st_sched_once_step((st_once_result_t)99, 0, 5, 0, exp), ST_ONCE_DROPPED);
 }
 
+static void test_tx_safety(void)
+{
+    /* back-off: 5 s for the first three, then doubling up to 300 s */
+    CHECK_EQ_INT(st_sched_no_echo_pause_ms(0), 5000);
+    CHECK_EQ_INT(st_sched_no_echo_pause_ms(1), 5000);
+    CHECK_EQ_INT(st_sched_no_echo_pause_ms(3), 5000);
+    CHECK_EQ_INT(st_sched_no_echo_pause_ms(4), 10000);
+    CHECK_EQ_INT(st_sched_no_echo_pause_ms(5), 20000);
+    CHECK_EQ_INT(st_sched_no_echo_pause_ms(8), 160000);
+    CHECK_EQ_INT(st_sched_no_echo_pause_ms(9), 300000);
+    CHECK_EQ_INT(st_sched_no_echo_pause_ms(100), 300000);
+    CHECK_EQ_INT(st_sched_no_echo_pause_ms(UINT32_MAX), 300000);
+    /* deaf: needs both the streak and the silence */
+    CHECK(!st_sched_deaf(0, 1000000));
+    CHECK(!st_sched_deaf(2, 1000000));
+    CHECK(!st_sched_deaf(3, 29999));
+    CHECK(st_sched_deaf(3, 30000));
+    CHECK(st_sched_deaf(50, 30000));
+    /* state priority */
+    CHECK_EQ_INT(st_sched_tx_state(false, false, false, false, false), ST_TX_STATE_OK);
+    CHECK_EQ_INT(st_sched_tx_state(true, true, true, true, true), ST_TX_STATE_RX_ONLY);
+    CHECK_EQ_INT(st_sched_tx_state(false, true, true, true, true), ST_TX_STATE_BUS_HELD_LOW);
+    CHECK_EQ_INT(st_sched_tx_state(false, false, true, true, true), ST_TX_STATE_DEAF);
+    CHECK_EQ_INT(st_sched_tx_state(false, false, false, true, true), ST_TX_STATE_NO_ECHO);
+    CHECK_EQ_INT(st_sched_tx_state(false, false, false, false, true), ST_TX_STATE_PAUSED);
+    CHECK(strcmp(st_tx_state_name(ST_TX_STATE_DEAF), "deaf") == 0);
+    CHECK(strcmp(st_tx_state_name(ST_TX_STATE_RX_ONLY), "rx_only") == 0);
+    CHECK(strcmp(st_tx_state_name((st_tx_state_t)99), "?") == 0);
+}
+
 static void test_retries(void)
 {
     st_sched_t s;
@@ -1147,6 +1177,7 @@ int main(void)
     RUN(test_native_hold);
     RUN(test_retries);
     RUN(test_once_step);
+    RUN(test_tx_safety);
     RUN(test_no_catch_up);
     RUN(test_set_cfg);
     RUN(test_next_due);

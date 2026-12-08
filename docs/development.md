@@ -121,6 +121,14 @@ Returns live bus health and aggregate counters:
   "bus_held_low": false,
   "no_echo_pause": false,
   "paused": false,
+  "tx_state": "ok",
+  "rx_only": false,
+  "deaf": false,
+  "tx_no_echo": 0,
+  "no_echo_streak": 0,
+  "no_echo_pause_s": 0,
+  "rx_idle_s": 0,
+  "deaf_count": 0,
   "rx_datagrams": 412,
   "rx_bytes": 1840,
   "rx_errors": 0,
@@ -137,6 +145,8 @@ Returns live bus health and aggregate counters:
   "sk_stale": 0
 }
 ```
+
+`tx_state` says what stops sending right now, the first that applies of: `rx_only` (the **Receive only** setting, `seatalk.rx_only`: nothing is sent), `bus_held_low`, `deaf` (see below), `no_echo` (a NO-ECHO pause is running), `paused` (periodic sending paused from the bench console), else `ok`; `stopped` while the bus driver is not running. `tx_no_echo` counts sends without an echo, `no_echo_streak` those in a row (reset by any send whose echo came back), `no_echo_pause_s` is the length of the latest NO-ECHO pause: 5 s for the first three in a row, then 10, 20, 40 ... up to 300 s. `rx_idle_s` is the time since the last byte was received (own echo included; -1 = none since start). `deaf` is set after at least 3 NO-ECHO results in a row with nothing received for 30 s: a board that hears nothing cannot see collisions either, so it sends nothing at all until it receives a valid datagram from another device, then the next send tests the echo again. `deaf_count` counts how often it went deaf; while deaf, the espOS health condition `seatalkDeaf` (warning) is raised, which espOS forwards to Signal K as a notification.
 
 `once_*` count the one-off datagrams (a lamp level PUT): sent, given up after collisions or a no-echo, and dropped at their expiry without being sent. The bench console's `t` command shows them too, with `queue-full`.
 

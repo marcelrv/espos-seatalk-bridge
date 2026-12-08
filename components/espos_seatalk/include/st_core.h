@@ -11,8 +11,11 @@
  *         polite idle wait (idle_us + random 0..jitter_us of quiet bus) ->
  *         st_phy_send -> retry after a collision with a random 2..15 ms
  *         back-off on top of the idle wait, at most 5 retries
- *   SAFETY: no-echo pauses sending for ST_CORE_NO_ECHO_PAUSE_MS; a bus held
- *         low for ST_CORE_BUS_LOW_MS stops sending until it is released.
+ *   SAFETY: no-echo pauses sending for 5 s, longer after repeated ones
+ *         (st_sched_no_echo_pause_ms); no echo and nothing received at all
+ *         for a while (st_sched_deaf) stops sending until a valid datagram
+ *         is heard; a bus held low for ST_CORE_BUS_LOW_MS stops sending
+ *         until it is released; receive only (st_core_set_rx_only) stops it.
  *
  * All functions are thread-safe unless noted. Adapters (Signal K, NMEA 0183,
  * bench console) use only this API.
@@ -30,7 +33,8 @@ extern "C" {
 #endif
 
 #define ST_CORE_BUS_LOW_MS 10000      /* spec 3.2 rule 5 */
-#define ST_CORE_NO_ECHO_PAUSE_MS 5000 /* rule 3: report, pause, try again later */
+/* rule 3 (report, pause, try again later): the NO-ECHO pause, its back-off
+ * and the deaf state are ST_SCHED_NO_ECHO_* / ST_SCHED_DEAF_* in st_sched.h. */
 #define ST_CORE_BACKOFF_MIN_US 2000   /* rule 2 */
 #define ST_CORE_BACKOFF_MAX_US 15000
 #define ST_CORE_QUIET_TIMEOUT_MS 2000 /* no quiet gap this long: bus-busy */
@@ -149,6 +153,12 @@ esp_err_t st_core_send_once(const uint8_t *b, uint8_t len, st_prio_t prio);
 void st_core_pause(bool pause);
 bool st_core_paused(void);
 
+/* Receive only (seatalk.rx_only): nothing at all is sent, neither periodic
+ * datagrams nor one-offs (refused with ESP_ERR_INVALID_STATE) nor the
+ * self-test; RX keeps running. Applies at once. */
+void st_core_set_rx_only(bool rx_only);
+bool st_core_rx_only(void);
+
 /* Change the idle wait at run time (spec: measure other devices first). */
 void st_core_set_idle(uint32_t idle_us, uint32_t jitter_us);
 
@@ -167,8 +177,15 @@ typedef struct {
     uint32_t once_expired;   /* one-offs dropped at their expiry, never sent */
     uint32_t idle_wait_max_us; /* longest wait for a quiet gap */
     bool bus_held_low;
-    bool no_echo_pause;
+    bool no_echo_pause;      /* NO-ECHO pause running now */
     bool paused;
+    bool rx_only;
+    bool deaf;               /* RX hears nothing: sending stopped (st_sched_deaf) */
+    st_tx_state_t tx_state;  /* what blocks sending now, see st_sched_tx_state() */
+    uint32_t no_echo_streak; /* NO-ECHO results in a row */
+    uint32_t no_echo_pause_ms; /* length of the latest NO-ECHO pause (0 = none yet) */
+    int32_t rx_idle_s;       /* seconds since the last byte received; -1 = none since start */
+    uint32_t deaf_count;     /* times the deaf state was entered */
     uint32_t own_bytes;      /* bus load accounting since reset */
     uint32_t foreign_bytes;
     int64_t since_us;        /* esp_timer time of the last reset */
