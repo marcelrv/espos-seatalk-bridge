@@ -1381,6 +1381,33 @@ static void test_ap_check(void)
     CHECK_EQ_INT(st_sk_ap_check_status(&c, 200, &auto90), ST_SK_AP_WAIT);
     CHECK_EQ_INT(st_sk_ap_check_status(&c, 300, &standby), ST_SK_AP_CONFIRMED);
 
+    /* The start of the next key's check (st_sk_ap_baseline_ok) */
+    st_sk_ap_check_t none = {0};
+    CHECK(st_sk_ap_baseline_ok(&none, 0)); /* no key before */
+    /* +10 from 90, then a second +10 before the status shows the first: the
+     * baseline is doubtful, so the second is unchecked, never "confirmed" by
+     * the first one's 100 */
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_PLUS_10, 1000, &auto90), ST_SK_AP_WAIT);
+    CHECK(!st_sk_ap_baseline_ok(&c, 1500));
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_PLUS_10, 1500, NULL), ST_SK_AP_UNCHECKED);
+    /* confirmed first: the status that showed it is a good start */
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_PLUS_10, 1000, &auto90), ST_SK_AP_WAIT);
+    st = auto90;
+    st.target_rad = deg(100);
+    CHECK_EQ_INT(st_sk_ap_check_status(&c, 1300, &st), ST_SK_AP_CONFIRMED);
+    CHECK(st_sk_ap_baseline_ok(&c, 1400));
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_PLUS_10, 1400, &st), ST_SK_AP_WAIT);
+    CHECK(!c.confirmed); /* a new check starts unconfirmed */
+    st.target_rad = deg(110);
+    CHECK_EQ_INT(st_sk_ap_check_status(&c, 1600, &st), ST_SK_AP_CONFIRMED);
+    /* unchecked or timed out: only after ST_SK_AP_CONFIRM_MS */
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_TACK_PORT, 5000, &auto90), ST_SK_AP_UNCHECKED);
+    CHECK(!st_sk_ap_baseline_ok(&c, 5000 + ST_SK_AP_CONFIRM_MS - 1));
+    CHECK(st_sk_ap_baseline_ok(&c, 5000 + ST_SK_AP_CONFIRM_MS));
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_STANDBY, 9000, NULL), ST_SK_AP_WAIT);
+    CHECK_EQ_INT(st_sk_ap_check_tick(&c, 9000 + ST_SK_AP_CONFIRM_MS), ST_SK_AP_NO_STATUS);
+    CHECK(st_sk_ap_baseline_ok(&c, 9000 + ST_SK_AP_CONFIRM_MS));
+
     CHECK(strcmp(st_sk_ap_verdict_name(ST_SK_AP_CONFIRMED), "confirmed") == 0);
     CHECK(strcmp(st_sk_ap_verdict_name(ST_SK_AP_NOT_TAKEN), "not_taken") == 0);
     CHECK(strcmp(st_sk_ap_verdict_name((st_sk_ap_verdict_t)99), "?") == 0);

@@ -934,12 +934,21 @@ typedef struct {
     int32_t want_state;  /* -1: not a state key */
     double want_target_deg; /* NAN: no target check */
     bool seen;           /* a status arrived since */
+    bool confirmed;      /* it ended CONFIRMED */
 } st_sk_ap_check_t;
 
 /* Start checking key, which went on the bus at now_ms; before: the last
  * status (NULL = none). Replaces any check still running. Returns WAIT, or
  * UNCHECKED (nothing to wait for). */
 st_sk_ap_verdict_t st_sk_ap_check_start(st_sk_ap_check_t *c, int key, int64_t now_ms, const st_sk_ap_status_t *before);
+/* May the last status be the starting point (`before`) of the next key's
+ * check? prev: the check of the key before (zeroed: none yet). Only when
+ * that key was confirmed or went out at least ST_SK_AP_CONFIRM_MS ago: until
+ * then the status may not show it yet, and a second +10 measured from the
+ * first one's old target would be "confirmed" by the first one's result. A
+ * state key does not need it (its result is absolute); pass NULL as before
+ * for a ±1/±10 when this is false, which makes it UNCHECKED. */
+bool st_sk_ap_baseline_ok(const st_sk_ap_check_t *prev, int64_t now_ms);
 /* A status arrived. Returns CONFIRMED once (then IDLE), else the current
  * verdict (WAIT while waiting; IDLE when nothing is being checked). */
 st_sk_ap_verdict_t st_sk_ap_check_status(st_sk_ap_check_t *c, int64_t now_ms, const st_sk_ap_status_t *st);

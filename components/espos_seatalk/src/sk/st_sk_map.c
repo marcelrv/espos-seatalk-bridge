@@ -2654,9 +2654,15 @@ st_sk_ap_verdict_t st_sk_ap_check_status(st_sk_ap_check_t *c, int64_t now_ms, co
     c->seen = true;
     if (ap_status_matches(c, st)) {
         c->v = ST_SK_AP_IDLE;
+        c->confirmed = true;
         return ST_SK_AP_CONFIRMED;
     }
     return ST_SK_AP_WAIT;
+}
+
+bool st_sk_ap_baseline_ok(const st_sk_ap_check_t *prev, int64_t now_ms)
+{
+    return prev->key == 0 || prev->confirmed || now_ms - prev->since_ms >= ST_SK_AP_CONFIRM_MS;
 }
 
 const char *st_sk_ap_verdict_name(st_sk_ap_verdict_t v)

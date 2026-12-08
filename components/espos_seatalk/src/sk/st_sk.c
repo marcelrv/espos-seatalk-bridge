@@ -1275,7 +1275,10 @@ static void ap_key_done(st_once_step_t outcome, void *arg)
             s_ap.superseded++;
         }
         s_ap.last_result = st_sk_ap_verdict_name(ST_SK_AP_WAIT);
-        ap_count_verdict(st_sk_ap_check_start(&s_ap_check, key, now_ms, &s_ap_status));
+        /* An unsettled previous key makes the last status a doubtful start
+         * for a ±1/±10 (st_sk_ap_baseline_ok()): then it is unchecked. */
+        const st_sk_ap_status_t *before = st_sk_ap_baseline_ok(&s_ap_check, now_ms) ? &s_ap_status : NULL;
+        ap_count_verdict(st_sk_ap_check_start(&s_ap_check, key, now_ms, before));
     } else {
         if (outcome == ST_ONCE_GONE) {
             s_ap.expired++;
