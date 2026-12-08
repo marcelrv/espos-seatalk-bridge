@@ -157,8 +157,10 @@ bool st_core_paused(void);
 
 /* Receive only (seatalk.rx_only): nothing at all is sent, neither periodic
  * datagrams nor one-offs (refused with ESP_ERR_INVALID_STATE) nor the
- * self-test; RX keeps running. Takes effect for every send not yet
- * started on the PHY; one already going out finishes. */
+ * self-test; RX keeps running. Best effort for the send in progress: each
+ * send checks it right before the PHY write, so only a frame that passed
+ * that check (or is already going out) still goes. Not locked across the
+ * PHY write on purpose: that would block st_core's lock for a whole frame. */
 void st_core_set_rx_only(bool rx_only);
 bool st_core_rx_only(void);
 
