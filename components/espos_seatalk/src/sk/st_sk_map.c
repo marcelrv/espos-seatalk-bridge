@@ -2657,6 +2657,7 @@ st_sk_ap_verdict_t st_sk_ap_check_status(st_sk_ap_check_t *c, int64_t now_ms, co
         if (ap_status_matches(c, st)) {
             c->v = ST_SK_AP_IDLE;
             c->confirmed = true;
+            c->confirmed_ms = st->rx_ms;
             return ST_SK_AP_CONFIRMED;
         }
     }
@@ -2668,8 +2669,11 @@ bool st_sk_ap_baseline_ok(const st_sk_ap_check_t *prev, const st_sk_ap_status_t 
     if (unsure_ms != ST_SK_NEVER && (!last || last->rx_ms < unsure_ms + ST_SK_AP_CONFIRM_MS)) {
         return false;
     }
-    if (prev->key == 0 || prev->confirmed) {
+    if (prev->key == 0) {
         return true;
+    }
+    if (prev->confirmed && last && last->rx_ms >= prev->confirmed_ms) {
+        return true; /* it shows the previous key's result */
     }
     return last && last->rx_ms >= prev->since_ms + ST_SK_AP_CONFIRM_MS;
 }

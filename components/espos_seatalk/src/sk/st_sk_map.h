@@ -944,6 +944,7 @@ typedef struct {
     double want_target_deg; /* NAN: no target check */
     bool seen;           /* a status arrived since */
     bool confirmed;      /* it ended CONFIRMED */
+    int64_t confirmed_ms; /* arrival of the status that confirmed it */
 } st_sk_ap_check_t;
 
 /* Start checking key, which went on the bus at now_ms; before: the last
@@ -952,8 +953,8 @@ typedef struct {
 st_sk_ap_verdict_t st_sk_ap_check_start(st_sk_ap_check_t *c, int key, int64_t now_ms, const st_sk_ap_status_t *before);
 /* May the status `last` be the starting point (`before`) of the next key's
  * check? prev: the check of the key before (zeroed: none yet). Only when
- * that key was confirmed, or `last` arrived at least ST_SK_AP_CONFIRM_MS
- * after that key went out: an older status may not show it yet, and a
+ * that key was confirmed and `last` is the confirming status or newer, or
+ * `last` arrived at least ST_SK_AP_CONFIRM_MS after that key went out: an older status may not show it yet, and a
  * second +10 measured from the first one's old target would be "confirmed"
  * by the first one's result. unsure_ms: when a key that may have reached
  * the pilot all the same (a collision or a missing echo: not counted as

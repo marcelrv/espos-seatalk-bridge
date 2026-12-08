@@ -571,8 +571,9 @@ static void ap_count_verdict(st_sk_ap_verdict_t v)
  * must not count as the reply to it. */
 static void ap_on_status(const st_datagram_t *dg, const st_decoded_t *dec, int64_t now_ms)
 {
-    const uint32_t age_us = (uint32_t)esp_timer_get_time() - dg->t_us;
-    st_sk_ap_status_t st = {.rx_ms = now_ms - (int64_t)(age_us / 1000)};
+    const int64_t now_us = esp_timer_get_time();
+    const uint32_t age_us = (uint32_t)now_us - dg->t_us;
+    st_sk_ap_status_t st = {.rx_ms = (now_us - (int64_t)age_us) / 1000};
     for (uint8_t i = 0; i < dec->n && i < ST_DEC_MAX_VALUES; i++) {
         if (dec->v[i].q == ST_Q_AUTOPILOT_STATE && dec->v[i].kind == ST_V_CODE) {
             st.have_state = true;
@@ -1298,9 +1299,14 @@ static void ap_key_done(st_once_step_t outcome, int64_t tx_us, void *arg)
         const st_sk_ap_status_t *before = st_sk_ap_baseline_ok(&s_ap_check, base, s_ap_unsure_ms) ? base : NULL;
         s_ap_check_id = id;
         ap_count_verdict(st_sk_ap_check_start(&s_ap_check, key, sent_ms, before));
-        if (s_ap_status.rx_ms > sent_ms && (s_ap_status.have_state || s_ap_status.have_target)) {
-            /* the reply came in before this callback: judge it now */
-            ap_count_verdict(st_sk_ap_check_status(&s_ap_check, now_ms, &s_ap_status));
+        /* Replies that came in before this callback: judged now, in the
+         * order they arrived (statuses from before the send are skipped by
+         * their arrival time). */
+        const st_sk_ap_status_t *const early[] = {&s_ap_status_prev, &s_ap_status};
+        for (size_t i = 0; i < sizeof early / sizeof early[0]; i++) {
+            if (early[i]->rx_ms > sent_ms && (early[i]->have_state || early[i]->have_target)) {
+                ap_count_verdict(st_sk_ap_check_status(&s_ap_check, now_ms, early[i]));
+            }
         }
     } else {
         const char *what = outcome == ST_ONCE_GONE ? "expired" : "dropped";

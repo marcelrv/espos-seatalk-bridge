@@ -1427,6 +1427,11 @@ static void test_ap_check(void)
     CHECK_EQ_INT(ap_status(&c, 1300, st), ST_SK_AP_CONFIRMED);
     st.rx_ms = 1300;
     CHECK(st_sk_ap_baseline_ok(&c, &st, ST_SK_NEVER));
+    /* an older status than the confirming one does not show it yet */
+    st_sk_ap_status_t old90 = auto90;
+    old90.rx_ms = 900;
+    CHECK(!st_sk_ap_baseline_ok(&c, &old90, ST_SK_NEVER));
+    CHECK(!st_sk_ap_baseline_ok(&c, NULL, ST_SK_NEVER));
     CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_PLUS_10, 1400, &st), ST_SK_AP_WAIT);
     CHECK(!c.confirmed); /* a new check starts unconfirmed */
     st.target_rad = deg(110);
