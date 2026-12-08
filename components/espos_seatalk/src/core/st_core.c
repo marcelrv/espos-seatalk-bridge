@@ -456,7 +456,9 @@ static void run_selftest(st_selftest_result_t *res)
     process_rx();
     st_phy_get_stats(&before);
     for (int idx = 0; idx < SELFTEST_DATAGRAMS; idx++) {
-        buf[0] = 0xF0; /* not an instrument datagram: displays ignore it */
+        /* Not instrument datagrams: displays ignore them. 0xF0 has even and
+         * 0xF1 odd 8-bit parity: both parity branches of a command byte. */
+        buf[0] = (idx & 1) ? 0xF1 : 0xF0;
         buf[1] = 0x0F;
         for (int i = 0; i < 16; i++) {
             buf[2 + i] = (uint8_t)(idx * 16 + i);

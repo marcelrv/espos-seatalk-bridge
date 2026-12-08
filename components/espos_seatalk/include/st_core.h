@@ -201,7 +201,8 @@ void st_core_reset_stats(void);
 void st_core_idle_before(uint8_t cmd, uint32_t *count, uint32_t *min_us, uint32_t *max_us);
 
 /* Bench self-test (spec 10 test 1): 16 datagrams of 18 bytes covering every
- * byte value, command 0xF0, sent politely. Runs inside st_task with periodic
+ * byte value, command 0xF0 / 0xF1 alternating (both parities of a
+ * command byte), sent politely. Runs inside st_task with periodic
  * sending paused; blocks the caller until done. */
 typedef struct {
     uint8_t ok, collision, no_echo, busy;
