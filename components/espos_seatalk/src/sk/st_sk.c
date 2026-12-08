@@ -544,6 +544,15 @@ static bool (*const k_ap_parse[])(const char *, int *) = {st_sk_parse_ap_state_k
 _Static_assert(sizeof k_ap_parse / sizeof k_ap_parse[0] == sizeof k_ap_paths / sizeof k_ap_paths[0],
                "one parser per path");
 
+/* Raise the time of the last key that may have moved the pilot (never
+ * lower it: a later one must not be forgotten). s_note_mtx held. */
+static void ap_mark_unsure(int64_t at_ms)
+{
+    if (s_ap_unsure_ms == ST_SK_NEVER || at_ms > s_ap_unsure_ms) {
+        s_ap_unsure_ms = at_ms;
+    }
+}
+
 static void ap_count_verdict(st_sk_ap_verdict_t v)
 {
     switch (v) {
@@ -597,18 +606,20 @@ static void ap_on_key_rx(const st_datagram_t *dg)
 {
     uint8_t src = 0, key = 0;
     if (!st_codec_parse_ap_key(dg->b, dg->len, &src, &key)) {
+        xSemaphoreTake(s_note_mtx, portMAX_DELAY);
         s_ap.rx_bad++;
+        xSemaphoreGive(s_note_mtx);
         ESP_LOGW(TAG, "86 with a bad length or check byte: dropped");
         return;
     }
-    s_ap.rx_keys++;
-    s_ap.last_rx_key = key;
     /* Another device's key can move the pilot too: the next ±1/±10 of ours
      * is checked only from a status that came 3 s after it. */
     const int64_t now_us = esp_timer_get_time();
     const int64_t rx_ms = (now_us - (int64_t)((uint32_t)now_us - dg->t_us)) / 1000;
     xSemaphoreTake(s_note_mtx, portMAX_DELAY);
-    s_ap_unsure_ms = rx_ms;
+    s_ap.rx_keys++;
+    s_ap.last_rx_key = key;
+    ap_mark_unsure(rx_ms);
     xSemaphoreGive(s_note_mtx);
     const char *name = st_codec_ap_key_name(key);
     ESP_LOGI(TAG, "autopilot key from the bus: %02X (%s), source %u", key, name ? name : "other", src);
@@ -1293,8 +1304,11 @@ static void ap_key_done(st_once_step_t outcome, int64_t tx_us, void *arg)
     if (outcome == ST_ONCE_SENT) {
         s_ap.sent++;
         if (s_ap_check.v == ST_SK_AP_WAIT) {
-            /* the previous key had no verdict yet: its check ends unanswered */
+            /* the previous key had no verdict yet: its check ends unanswered,
+             * and whether it moved the pilot is open, so the next ±1/±10
+             * needs a status 3 s after it (whatever this key's check says) */
             s_ap.superseded++;
+            ap_mark_unsure(s_ap_check.since_ms);
         }
         if (id == s_ap_seq) {
             s_ap.last_result = st_sk_ap_verdict_name(ST_SK_AP_WAIT);
@@ -1326,7 +1340,7 @@ static void ap_key_done(st_once_step_t outcome, int64_t tx_us, void *arg)
         if (tx_us) {
             /* it was on the bus (a collision or no echo): the pilot may have
              * taken it all the same, so the next ±1/±10 needs a newer status */
-            s_ap_unsure_ms = sent_ms;
+            ap_mark_unsure(sent_ms);
         }
         if (id == s_ap_seq) {
             s_ap.last_result = what;
@@ -1932,8 +1946,17 @@ const char *st_sk_own_label(void)
 
 void st_sk_get_ap_stats(st_sk_ap_stats_t *out)
 {
-    if (out) {
-        memcpy(out, (const void *)&s_ap, sizeof *out);
+    if (!out) {
+        return;
+    }
+    /* Under the writers' lock, so last_key and last_result belong together
+     * (before st_sk_start() there is no lock and nothing writes). */
+    if (s_note_mtx) {
+        xSemaphoreTake(s_note_mtx, portMAX_DELAY);
+    }
+    memcpy(out, (const void *)&s_ap, sizeof *out);
+    if (s_note_mtx) {
+        xSemaphoreGive(s_note_mtx);
     }
 }
 

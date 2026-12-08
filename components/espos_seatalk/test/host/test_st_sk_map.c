@@ -1259,7 +1259,7 @@ static void test_parse_ap_keys(void)
                                             "[\"auto\"]", "{\"value\":\"auto\"}", "\"auto", "", " ",
                                             "\"port\"", "\"off\""};
     static const char *const bad_adjust[] = {"0", "2", "-2", "5", "-5", "100", "1.5", "-0.5", "9.99", "11",
-                                             "\"1\"", "\"+1\"", "+1", "null", "true", "[1]", "", "1 1",
+                                             "\"1\"", "\"+1\"", "+1", "1.", "01", "10.", "null", "true", "[1]", "", "1 1",
                                              "NaN", "0x1", "1e999"};
     static const char *const bad_tack[] = {"\"Port\"", "\"stbd\"", "\"left\"", "\"auto\"", "-1", "null",
                                            "\"port\"\"", "port", ""};
@@ -1560,6 +1560,16 @@ static void test_parse_value(void)
     CHECK_EQ_INT(st_sk_parse_value("nullx", &v), ST_SK_VAL_BAD);
     CHECK_EQ_INT(st_sk_parse_value("NaN", &v), ST_SK_VAL_BAD);
     CHECK_EQ_INT(st_sk_parse_value("Infinity", &v), ST_SK_VAL_BAD);
+    /* the JSON number grammar only: what strtod alone would take is refused */
+    static const char *const not_json[] = {"1.", "01", "-01", "+1", ".5", "-.5", "1e", "1e+", "1.e1", "0x10",
+                                           "--1", "1-", "1e1.5", "00"};
+    for (size_t i = 0; i < sizeof not_json / sizeof not_json[0]; i++) {
+        CHECK_EQ_INT(st_sk_parse_value(not_json[i], &v), ST_SK_VAL_BAD);
+    }
+    static const char *const json_ok[] = {"0", "-0", "0.5", "-0.5", "1.0", "1e0", "1E+2", "1e-2", "10", "-10.25e1"};
+    for (size_t i = 0; i < sizeof json_ok / sizeof json_ok[0]; i++) {
+        CHECK_EQ_INT(st_sk_parse_value(json_ok[i], &v), ST_SK_VAL_NUMBER);
+    }
     CHECK_EQ_INT(st_sk_parse_value("-inf", &v), ST_SK_VAL_BAD);
     CHECK_EQ_INT(st_sk_parse_value("0x10", &v), ST_SK_VAL_BAD);
     CHECK_EQ_INT(st_sk_parse_value("1e999", &v), ST_SK_VAL_BAD); /* overflows to inf */

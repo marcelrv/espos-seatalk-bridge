@@ -387,6 +387,46 @@ static bool is_ws(char c)
     return c == ' ' || c == '\t' || c == '\r' || c == '\n';
 }
 
+/* End of a JSON number (RFC 8259: -?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)?)
+ * starting at s, or NULL when s does not start with one. */
+static const char *json_number_end(const char *s)
+{
+    if (*s == '-') {
+        s++;
+    }
+    if (*s == '0') {
+        s++;
+    } else if (*s >= '1' && *s <= '9') {
+        while (isdigit((unsigned char)*s)) {
+            s++;
+        }
+    } else {
+        return NULL;
+    }
+    if (*s == '.') {
+        s++;
+        if (!isdigit((unsigned char)*s)) {
+            return NULL;
+        }
+        while (isdigit((unsigned char)*s)) {
+            s++;
+        }
+    }
+    if (*s == 'e' || *s == 'E') {
+        s++;
+        if (*s == '+' || *s == '-') {
+            s++;
+        }
+        if (!isdigit((unsigned char)*s)) {
+            return NULL;
+        }
+        while (isdigit((unsigned char)*s)) {
+            s++;
+        }
+    }
+    return s;
+}
+
 st_sk_val_t st_sk_parse_value(const char *s, double *out)
 {
     if (!s) {
@@ -402,18 +442,15 @@ st_sk_val_t st_sk_parse_value(const char *s, double *out)
         }
         return *t == '\0' ? ST_SK_VAL_NULL : ST_SK_VAL_BAD;
     }
-    /* Only JSON number characters: strtod would also take hex, inf, nan. */
-    if (*s != '-' && !isdigit((unsigned char)*s)) {
+    /* Only a JSON number (not "1.", "01", "+1"): strtod would also take
+     * those, and hex, inf, nan. */
+    const char *num_end = json_number_end(s);
+    if (!num_end) {
         return ST_SK_VAL_BAD;
-    }
-    for (const char *c = s; *c; c++) {
-        if (!isdigit((unsigned char)*c) && !is_ws(*c) && !strchr("+-.eE", *c)) {
-            return ST_SK_VAL_BAD;
-        }
     }
     char *end = NULL;
     const double v = strtod(s, &end);
-    if (end == s) {
+    if (end != num_end) {
         return ST_SK_VAL_BAD;
     }
     while (is_ws(*end)) {

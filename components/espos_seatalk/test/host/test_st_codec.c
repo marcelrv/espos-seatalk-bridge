@@ -3332,17 +3332,18 @@ static void test_ap_keys(void)
     static const uint8_t bad_chk[] = {0x86, 0x11, 0x07, 0xF7};
     static const uint8_t len5[] = {0x86, 0x12, 0x07, 0xF8, 0x00};
     static const uint8_t other[] = {0x87, 0x11, 0x07, 0xF8};
-    src = 7;
-    key = 7;
-    CHECK(!st_codec_parse_ap_key(knauf_long, 4, &src, &key));
-    CHECK(!st_codec_parse_ap_key(bad_chk, 4, &src, &key));
-    CHECK(!st_codec_parse_ap_key(len5, 5, &src, &key));
-    CHECK(!st_codec_parse_ap_key(len5, 4, &src, &key)); /* attribute says 5 */
-    CHECK(!st_codec_parse_ap_key(want[0].b, 3, &src, &key));
-    CHECK(!st_codec_parse_ap_key(other, 4, &src, &key));
-    CHECK(!st_codec_parse_ap_key(NULL, 4, &src, &key));
-    CHECK_EQ_INT(src, 7);
-    CHECK_EQ_INT(key, 7);
+    const struct {
+        const uint8_t *b;
+        size_t len;
+    } refused[] = {{knauf_long, 4}, {bad_chk, 4}, {len5, 5}, {len5, 4} /* attribute says 5 */,
+                   {want[0].b, 3},  {other, 4},   {NULL, 4}};
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        src = 0xA5; /* neither a source nor a key of any fixture */
+        key = 0xA5;
+        CHECK(!st_codec_parse_ap_key(refused[i].b, refused[i].len, &src, &key));
+        CHECK_EQ_INT(src, 0xA5);
+        CHECK_EQ_INT(key, 0xA5);
+    }
     /* 86 is not a table type: never decoded into values, never periodic */
     CHECK(st_codec_info(0x86) == NULL);
     st_decoded_t d;
