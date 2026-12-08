@@ -130,8 +130,9 @@ esp_err_t st_core_send_once_ex(const uint8_t *b, uint8_t len, st_prio_t prio, ui
  * Datagrams received up to the call are delivered to the RX callbacks
  * before it, possibly also replies that started after tx_us. Keep it short and non-blocking; it runs
  * outside st_core's lock. An item still queued while sending is blocked (bus
- * held low, no-echo pause) reports only when sending resumes, so a caller
- * must not wait for this past the expiry. Never called when queueing failed. */
+ * held low, no-echo pause, receive only, deaf) reports GONE at its expiry
+ * (within about 100 ms after it, or later behind an older queued item);
+ * a caller still must not rely on it arriving exactly at the expiry. Never called when queueing failed. */
 typedef void (*st_core_once_done_fn)(st_once_step_t outcome, int64_t tx_us, void *arg);
 
 typedef struct {

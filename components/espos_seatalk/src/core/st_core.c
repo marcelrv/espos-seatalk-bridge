@@ -415,6 +415,25 @@ static void send_once_item(const once_item_t *it)
     }
 }
 
+/* Sending is stopped (receive only and deaf can last indefinitely): a
+ * one-off at the head of a queue that has expired is taken out and finished
+ * as GONE, so its callback still comes at its expiry. send_once_item() sees
+ * the expiry first and never sends it. Items that are still valid stay
+ * queued. Returns true when one was finished. */
+static bool expire_queued(void)
+{
+    QueueHandle_t qs[] = {s_once_hi, s_once_lo};
+    for (size_t i = 0; i < sizeof qs / sizeof qs[0]; i++) {
+        once_item_t it;
+        if (xQueuePeek(qs[i], &it, 0) == pdTRUE && esp_timer_get_time() >= it.expires_us &&
+            xQueueReceive(qs[i], &it, 0) == pdTRUE) {
+            send_once_item(&it);
+            return true;
+        }
+    }
+    return false;
+}
+
 /* One periodic datagram, if one is due. Returns true when something was
  * attempted; *next_due gets the earliest upcoming due time. */
 static bool send_periodic(int64_t *next_due)
@@ -545,6 +564,8 @@ static void st_task(void *arg)
             if (!s_paused && send_periodic(&next_due)) {
                 continue;
             }
+        } else if (expire_queued()) {
+            continue;
         }
 
         /* Nothing to send now: sleep until the next due slot, a received

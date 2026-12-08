@@ -121,8 +121,16 @@ void st_status_led_init(int pin)
         s_strip = NULL;
         return;
     }
-    s_led_mtx = xSemaphoreCreateMutex();
     s_sent_valid = false;
+    s_led_mtx = xSemaphoreCreateMutex();
+    if (!s_led_mtx) {
+        /* Without the lock no tick runs: leave the LED off, not "starting". */
+        send_rgb(0, 0, 0);
+        (void)led_strip_del(s_strip);
+        s_strip = NULL;
+        ESP_LOGE(TAG, "RGB LED on GPIO%d: no memory for its lock, LED off", pin);
+        return;
+    }
     /* "Starting" until the first tick shows the real state. Cleared first:
      * a failed set below must not leave the previous boot's colour. */
     send_rgb(0, 0, 0);
