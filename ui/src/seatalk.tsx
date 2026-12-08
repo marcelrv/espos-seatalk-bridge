@@ -21,7 +21,7 @@ import {
 import { Badge, Msg, useAsync } from "../../espos/ui/src/app";
 import { hrefFor, navigate } from "../../espos/ui/src/router";
 import { POLL_MS, useBusStatus, type BusStatus } from "./bus";
-import { MODES, MODE_TEXT, RISKY, modeKeys, modeMix, planModes, resetBody } from "./modes";
+import { MODES, MODE_TEXT, RISKY, modeKeys, modeMix, offByDefault, planModes, resetBody } from "./modes";
 
 /** The namespace with the per-type settings (components/espos_seatalk/config/seatalk.json). */
 const NS = "seatalk";
@@ -475,7 +475,16 @@ function MassUpdate({ nsSchema, cfg, groups, onDone }:
     }
   }
   function apply() {
-    const plan = planModes(keys, mode);
+    let plan = planModes(keys, mode);
+    // Types that ship off for a reason: say why, and leave them off unless confirmed.
+    const offDef = offByDefault(keys, plan.body, cfg[NS]);
+    if (offDef.length && !confirm(`${offDef.length === 1 ? "This type is" : "These types are"} off by default:\n\n` +
+      offDef.map((k) => `${k.group}: ${k.description ?? "(no reason given)"}`).join("\n\n") +
+      `\n\nOK: set ${offDef.length === 1 ? "it" : "them"} to ${plan.body[offDef[0]!.key]} too. Cancel: leave ${offDef.length === 1 ? "it" : "them"} off.`)) {
+      const skip = new Set(offDef.map((k) => k.key));
+      plan = planModes(keys.filter((k) => !skip.has(k.key)), mode);
+      plan.text += ` Left off: ${offDef.map((k) => k.group).join(", ")}.`;
+    }
     if (!Object.keys(plan.body).length) { setMsg({ text: plan.text, kind: "bad" }); return; }
     if (RISKY.has(mode) && !confirm(`Set ${Object.keys(plan.body).length} types to ${mode}?\n\n` +
       "The bridge then sends each type it can send to the bus whenever Signal K has fresh data for it, " +

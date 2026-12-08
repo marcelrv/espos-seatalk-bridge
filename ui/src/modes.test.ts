@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { closestMode, modeKeys, modeMix, planModes, resetBody, type ModeProp } from "./modes.ts";
+import { closestMode, modeKeys, modeMix, offByDefault, planModes, resetBody, type ModeProp } from "./modes.ts";
 
 const ALL = ["off", "to_sk", "to_bus", "both", "auto"];
 const DECODE = ["off", "to_sk", "auto"];
@@ -10,7 +10,7 @@ const props: Record<string, ModeProp> = {
   m_00: { enum: ALL, default: "auto", "x-espos-group": "00 depth" },
   p_00: { default: 1000, "x-espos-group": "00 depth" },
   m_57: { enum: DECODE, default: "auto", "x-espos-group": "57 gps_info" },
-  m_9e: { enum: DECODE, default: "off", "x-espos-group": "9E waypoint_def" },
+  m_9e: { enum: DECODE, default: "off", description: "Turn on only when no course provider", "x-espos-group": "9E waypoint_def" },
   p_9e: { default: 0, "x-espos-group": "9E waypoint_def" },
   // not a per-type setting
   m_xx: { enum: ALL, "x-espos-group": "General" },
@@ -78,5 +78,18 @@ void describe("resetBody", () => {
   });
   void it("resets only the selected types", () => {
     assert.deepEqual(resetBody(props, new Set(["9E waypoint_def"])), { m_9e: null, p_9e: null });
+  });
+});
+
+void describe("offByDefault", () => {
+  const keys = modeKeys(props);
+  void it("finds types that are off by default and would be switched on", () => {
+    const found = offByDefault(keys, planModes(keys, "auto").body, {});
+    assert.deepEqual(found.map((k) => k.key), ["m_9e"]);
+    assert.equal(found[0]!.description, "Turn on only when no course provider");
+  });
+  void it("ignores them when they stay off or are on already", () => {
+    assert.deepEqual(offByDefault(keys, planModes(keys, "off").body, {}), []);
+    assert.deepEqual(offByDefault(keys, planModes(keys, "auto").body, { m_9e: "to_sk" }), []);
   });
 });

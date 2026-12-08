@@ -60,7 +60,7 @@ The first local configure generates a git-ignored development signing key `secur
 
 The device's web UI is espOS's, extended with the **SeaTalk** page by the Vite/Preact project in [`ui/`](../ui/) (`ui/src/seatalk.tsx`).
 
-- **Status page:** espOS has no way to add a card to its Status page, so `ui/src/status_card.tsx` registers its own `/` that renders espOS's `StatusPage` unchanged with the SeaTalk card below it. No part of espOS's page is copied: an espOS update brings its Status cards as they are.
+- **Status page:** espOS has no way to add a card to its Status page, so `ui/src/main.tsx` registers its own `/` with the page from `ui/src/status_card.tsx`, which renders espOS's `StatusPage` unchanged with the SeaTalk card below it. No part of espOS's page is copied: an espOS update brings its Status cards as they are.
 - **Logic in pure, tested modules:** `bus_state.ts` (menu-bar dot, `txState()`), `bus_summary.ts` (the Status card's state, warnings and rates), `modes.ts` (the mass mode update). `npm test` runs their tests.
 - **`npm run dev` writes to the device it proxies to:** saving a setting in the dev UI sends the PUT to `ESPOS_API`. Check which device that is before you click **Apply** or **Save**, and stop an old dev server before you start one for another device.
 

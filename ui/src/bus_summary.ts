@@ -157,8 +157,8 @@ export function summarizeBus(
 
   if (rates) {
     if (rates.errors_min > 0) warnings.push({ level: "warn", text: `Receive errors: ${fmtRate(rates.errors_min)}/min` });
-    if (rates.collisions_min > 0) warnings.push({ level: "warn", text: `Collisions: ${fmtRate(rates.collisions_min)}/min (another device sent at the same time)` });
-    if (rates.dropped_min > 0) warnings.push({ level: "warn", text: `Dropped: ${fmtRate(rates.dropped_min)}/min (could not be sent after retries)` });
+    if (rates.collisions_min > 0) warnings.push({ level: "warn", text: `Collisions: ${fmtRate(rates.collisions_min)}/min (the echo did not match what was sent, for example because another device sent at the same time)` });
+    if (rates.dropped_min > 0) warnings.push({ level: "warn", text: `Dropped: ${fmtRate(rates.dropped_min)}/min (could not be sent)` });
   }
   if (!bus.sk_running) warnings.push({ level: "warn", text: "The Signal K adapter is not running: nothing goes to or comes from Signal K." });
   warnings.sort((a, b) => (a.level === b.level ? 0 : a.level === "bad" ? -1 : 1));

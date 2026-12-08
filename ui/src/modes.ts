@@ -10,7 +10,7 @@
 // so a datagram type added to the firmware is covered without a change here.
 
 /** The parts of a config schema property this module reads. */
-export interface ModeProp { enum?: string[]; default?: unknown; "x-espos-group"?: string }
+export interface ModeProp { enum?: string[]; default?: unknown; description?: string; "x-espos-group"?: string }
 
 export interface ModeKey {
   key: string;
@@ -19,6 +19,8 @@ export interface ModeKey {
   /** allowed modes, in schema order */
   allowed: string[];
   def: unknown;
+  /** the schema's description: why a type is off by default, for one */
+  description?: string;
 }
 
 /** The modes the mass update offers, in the order its list shows them. */
@@ -60,7 +62,7 @@ export function modeKeys(props: Record<string, ModeProp> | undefined): ModeKey[]
   for (const [key, p] of Object.entries(props ?? {})) {
     const group = p["x-espos-group"] ?? "";
     if (!MODE_KEY.test(key) || !TYPE_GROUP.test(group) || !p.enum?.length) continue;
-    out.push({ key, group, allowed: [...p.enum], def: p.default });
+    out.push({ key, group, allowed: [...p.enum], def: p.default, ...(p.description ? { description: p.description } : {}) });
   }
   return out;
 }
@@ -125,6 +127,20 @@ export function planModes(keys: ModeKey[], want: string): ModePlan {
   if (parts.length) text = `${plural(set - adjusted.size, "type")} set to ${want}; ${parts.join("; ")}`;
   if (skipped.length) text += `; ${plural(skipped.length, "type")} left unchanged (no mode close to ${want}): ${skipped.join(", ")}`;
   return { body, adjusted, skipped, text: `${text}.` };
+}
+
+/**
+ * Types that are off by default and that `body` would switch on from off.
+ * A type ships off for a reason its description gives (9E and A2 can make a
+ * chart plotter advance its route), so a mass update must not turn it on
+ * without saying so.
+ */
+export function offByDefault(keys: ModeKey[], body: Record<string, string>, values: Record<string, unknown> | undefined): ModeKey[] {
+  return keys.filter((k) => {
+    const to = body[k.key];
+    const now = values?.[k.key] ?? k.def;
+    return k.def === "off" && now === "off" && to !== undefined && to !== "off";
+  });
 }
 
 /**
