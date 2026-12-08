@@ -39,8 +39,13 @@ espos_has_component(_have_cfg espos_config)
 espos_has_component(_have_net espos_net)
 espos_has_component(_have_health espos_health)
 
-if(_have_sk AND _have_cfg AND _have_net AND _have_health)
+if(_have_sk AND _have_cfg AND _have_net)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE ESPOS_SEATALK_HAVE_SK=1)
+endif()
+
+# espOS health condition seatalkDeaf: only when espos_health is part of the build.
+if(_have_health)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE ESPOS_SEATALK_HAVE_HEALTH=1)
 endif()
 
 if(_have_cfg AND COMMAND espos_config_add_descriptor)

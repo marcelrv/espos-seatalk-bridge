@@ -68,7 +68,9 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "espos_config.h"
+#ifdef ESPOS_SEATALK_HAVE_HEALTH
 #include "espos_health.h"
+#endif
 #include "espos_net.h"
 #include "espos_sk.h"
 #include "freertos/FreeRTOS.h"
@@ -1792,6 +1794,7 @@ static void publish_diag(bool send)
  * reboot flag: a restart does not fix an RX line. */
 static void report_health(void)
 {
+#ifdef ESPOS_SEATALK_HAVE_HEALTH
     st_core_stats_t cs;
     st_core_get_stats(&cs);
     const esp_err_t err = espos_health_report(
@@ -1802,6 +1805,7 @@ static void report_health(void)
         warned = true;
         ESP_LOGW(TAG, "health condition %s not reported: %s", ST_SK_HEALTH_DEAF, esp_err_to_name(err));
     }
+#endif
 }
 
 static int32_t ticks_until(TickType_t now, TickType_t t)

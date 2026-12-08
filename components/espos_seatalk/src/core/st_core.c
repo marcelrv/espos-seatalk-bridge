@@ -34,8 +34,10 @@ typedef struct {
 
 /* SEND_STALE: a periodic 82/85 frame no longer matched what is held after
  * the quiet-bus wait (st_sched_recheck): not sent, nothing counted.
- * SEND_EXPIRED: a one-off reached its expiry while waiting: not sent. */
-typedef enum { SEND_OK, SEND_COLLISION, SEND_NO_ECHO, SEND_BUSY, SEND_STALE, SEND_EXPIRED } send_result_t;
+ * SEND_EXPIRED: a one-off reached its expiry while waiting: not sent.
+ * SEND_BLOCKED: sending was stopped during the wait (receive only, deaf,
+ * bus held low): not sent, not counted as a fault. */
+typedef enum { SEND_OK, SEND_COLLISION, SEND_NO_ECHO, SEND_BUSY, SEND_STALE, SEND_EXPIRED, SEND_BLOCKED } send_result_t;
 
 static st_core_config_t s_cfg;
 static SemaphoreHandle_t s_lock; /* guards everything below except the task-only state */
@@ -280,6 +282,14 @@ static send_result_t send_polite(uint8_t *b, uint8_t len, uint8_t retries, bool 
     if (expires_us > 0 && start_us >= expires_us) {
         return SEND_EXPIRED;
     }
+    /* The wait can be long: receive only may have been switched on, or the
+     * board gone deaf, after may_send() admitted this send. */
+    LOCK();
+    const bool blocked = s_rx_only || s_deaf || s_st.bus_held_low;
+    UNLOCK();
+    if (blocked) {
+        return SEND_BLOCKED;
+    }
 
     s_tx_start_us = start_us;
     const st_tx_result_t r = st_phy_send(b, len, NULL);
@@ -346,7 +356,7 @@ static st_once_result_t once_result(send_result_t r)
     case SEND_OK: return ST_ONCE_OK;
     case SEND_COLLISION: return ST_ONCE_COLLISION;
     case SEND_EXPIRED: return ST_ONCE_EXPIRED;
-    default: return ST_ONCE_FAILED; /* no echo, bus busy (SEND_STALE is periodic only) */
+    default: return ST_ONCE_FAILED; /* no echo, bus busy, blocked (SEND_STALE is periodic only) */
     }
 }
 
@@ -375,7 +385,7 @@ static void send_once_item(const once_item_t *it)
             memcpy(b, it->b, sizeof b);
             const send_result_t r = send_polite(b, it->len, retries, false, it->expires_us);
             note_echo(r);
-            if (r != SEND_EXPIRED) {
+            if (r != SEND_EXPIRED && r != SEND_BLOCKED) {
                 count_result(r, retries, it->max_retries);
             }
             if (r == SEND_OK || r == SEND_COLLISION || r == SEND_NO_ECHO) {
@@ -421,7 +431,7 @@ static bool send_periodic(int64_t *next_due)
 
     const send_result_t r = send_polite(buf, len, retries, true, 0);
     note_echo(r);
-    if (r == SEND_STALE) {
+    if (r == SEND_STALE || r == SEND_BLOCKED) {
         return true; /* the slot stays due: st_sched_next() decides again */
     }
     count_result(r, retries, ST_SCHED_MAX_RETRIES);
