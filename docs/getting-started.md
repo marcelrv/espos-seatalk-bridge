@@ -41,16 +41,26 @@ Once approved, the device web UI is available at `http://<device>.local/` (for e
 
 ## 4. Using the web UI
 
+### The SeaTalk card on the Status page
+
+The **Status** page, the first page you see, has a **SeaTalk** card below the Wi-Fi, Signal K and device cards. It sums up the bus in plain words:
+
+- **Bus:** running or stopped, and what the bridge does on it: receiving, sending, *receive only* (setting `rx_only`), *TX paused: no echo from the bus*, *TX stopped: this board hears nothing on the bus (check the RX wiring)*, *bus held low*, or *sending paused* from the bench console.
+- **Traffic** and **Problems:** datagrams received and sent per second, and receive errors, collisions and dropped datagrams per minute, over the last minute (plus the totals since start). A rising rate stands out more than a large total.
+- **Signal K:** values published and received, and how many types set to `to_bus` or `both` are waiting for fresh Signal K data.
+- **Warnings** for anything that needs a look, and links to the SeaTalk page, its datagram table and the settings.
+
 ### The SeaTalk overview tab
 
 The **SeaTalk** tab gives you the complete picture on one screen: the bus state, a live table with one row per datagram type, per-path Signal K counts, and a summary of your bridge and hardware settings at the bottom.
 
-In the top menu bar, a coloured **status dot** next to **SeaTalk** shows live bus activity from any page: **green** = receiving and sending, **blue** = receiving only, **violet** = sending only, **yellow** = idle or sending paused, **red** = bus fault or status unavailable (hover or focus the tab for the exact reason).
+In the top menu bar, a coloured **status dot** next to **SeaTalk** shows live bus activity from any page: **green** = receiving and sending, **blue** = receiving only, **violet** = sending only, **yellow** = idle, sending paused or no echo, **red** = bus stopped, bus held low, the board hears nothing on the bus, or status unavailable (hover or focus the tab for the exact reason).
 
 ![Live SeaTalk overview tab showing per-datagram status](images/seatalk-tab.png)
 
 - **Bold values** differ from the factory default, so any customization stands out immediately.
 - **Click any value** to jump straight to the matching section on the **Config** page (then pick the datagram's tab).
+- **Change many types at once:** tick the types in the table (the box in the header selects all), pick a mode and click **Apply**. All selected types change in one save. A type that can't do the chosen mode gets the closest one it can (a receive-only type gets `to_sk` instead of `to_bus` or `both`), and the message says so. **Reset to defaults** puts the mode and send period of the selected types back to their defaults. Then change the one or two types you want different. Above the table, **Modes now** shows the current mix (for example `32 auto · 3 off`).
 - **Live columns** refresh every 3 seconds:
   - **From the bus** shows whether another SeaTalk instrument is actively transmitting that type, how many datagrams have been received, and when the last one arrived.
   - **To the bus** shows whether the bridge is sending it, holding it back because another instrument is already talking (`held: other device sending`), or waiting for fresh Signal K data (`no fresh value from Signal K`).

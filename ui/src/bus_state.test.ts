@@ -2,7 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { ACTIVITY_WINDOW_MS, classifyBus, createTracker, updateActivity } from "./bus_state.ts";
+import { ACTIVITY_WINDOW_MS, classifyBus, createTracker, txState, updateActivity } from "./bus_state.ts";
+
+void describe("txState", () => {
+  const healthy = { bus_held_low: false, no_echo_pause: false, paused: false };
+  void it("prefers tx_state and falls back to the flags in the firmware's order", () => {
+    assert.equal(txState({ ...healthy, tx_state: "deaf" }), "deaf");
+    assert.equal(txState({ ...healthy, bus_held_low: true, no_echo_pause: true }), "bus_held_low");
+    assert.equal(txState({ ...healthy, no_echo_pause: true, paused: true }), "no_echo");
+    assert.equal(txState({ ...healthy, paused: true }), "paused");
+    assert.equal(txState(healthy), "ok");
+  });
+});
 
 void describe("classifyBus", () => {
   const healthy = { running: true, bus_held_low: false, no_echo_pause: false, paused: false };
@@ -19,6 +30,17 @@ void describe("classifyBus", () => {
       classifyBus({ ...healthy, paused: true }, true, false),
       { state: "warn", label: "SeaTalk: receiving (sending paused)" },
     );
+  });
+
+  void it("uses tx_state when the firmware reports it", () => {
+    assert.equal(classifyBus({ ...healthy, tx_state: "deaf" }, false, false).state, "fault");
+    assert.equal(classifyBus({ ...healthy, tx_state: "bus_held_low" }, false, false).state, "fault");
+    assert.equal(classifyBus({ ...healthy, tx_state: "no_echo" }, true, false).state, "warn");
+    assert.equal(classifyBus({ ...healthy, tx_state: "paused" }, true, false).state, "warn");
+    assert.equal(classifyBus({ ...healthy, tx_state: "rx_only" }, true, false).state, "rx");
+    assert.equal(classifyBus({ ...healthy, tx_state: "rx_only" }, false, false).state, "idle");
+    assert.equal(classifyBus({ ...healthy, tx_state: "rx_only", bus_held_low: true }, true, false).state, "fault");
+    assert.equal(classifyBus({ ...healthy, tx_state: "ok" }, true, true).state, "both");
   });
 
   void it("distinguishes both, rx, tx, and idle when healthy", () => {

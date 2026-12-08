@@ -7,6 +7,12 @@
 export interface BusStatus {
   running: boolean; sk_running: boolean; bus_held_low: boolean; no_echo_pause: boolean; paused: boolean;
   rx_datagrams: number; rx_errors: number; tx_ok: number; tx_collisions: number; tx_dropped: number;
+  sk_published?: number; sk_received?: number; sk_stale?: number;
+  /** #45; missing on older firmware: "ok" | "paused" | "rx_only" | "bus_held_low" | "no_echo" | "deaf" */
+  tx_state?: string;
+  tx_no_echo?: number; no_echo_streak?: number; no_echo_pause_s?: number;
+  /** seconds since the last RX byte; -1 = nothing since boot */
+  rx_idle_s?: number; deaf_count?: number;
 }
 
 export type BusActivity = "fault" | "warn" | "idle" | "rx" | "tx" | "both";
@@ -58,21 +64,46 @@ export function updateActivity(
   };
 }
 
+/**
+ * The TX state: tx_state as GET /api/v1/seatalk reports it (#45), or the same
+ * derived from the older flags for a firmware without it. When several apply
+ * the firmware reports the first of: rx_only, bus_held_low, deaf, no_echo,
+ * paused, ok.
+ */
+export function txState(
+  bus: Pick<BusStatus, "tx_state" | "bus_held_low" | "no_echo_pause" | "paused">,
+): string {
+  if (typeof bus.tx_state === "string") return bus.tx_state;
+  if (bus.bus_held_low) return "bus_held_low";
+  if (bus.no_echo_pause) return "no_echo";
+  if (bus.paused) return "paused";
+  return "ok";
+}
+
 /** Map bus health flags and recent RX/TX activity to a nav-dot state and tooltip. */
 export function classifyBus(
-  bus: Pick<BusStatus, "running" | "bus_held_low" | "no_echo_pause" | "paused">,
+  bus: Pick<BusStatus, "running" | "tx_state" | "bus_held_low" | "no_echo_pause" | "paused">,
   rxActive: boolean,
   txActive: boolean,
 ): { state: BusActivity; label: string } {
   if (!bus.running) return { state: "fault", label: "SeaTalk: bus stopped" };
-  if (bus.bus_held_low) return { state: "fault", label: "SeaTalk: bus held low" };
-  if (bus.no_echo_pause) return { state: "warn", label: "SeaTalk: no echo (sending paused)" };
-  if (bus.paused) {
+  const ts = txState(bus);
+  // rx_only ranks above bus_held_low in tx_state; a held bus is still a fault.
+  if (ts === "bus_held_low" || bus.bus_held_low) return { state: "fault", label: "SeaTalk: bus held low" };
+  if (ts === "deaf") return { state: "fault", label: "SeaTalk: hears nothing on the bus (sending stopped)" };
+  if (ts === "no_echo") return { state: "warn", label: "SeaTalk: no echo (sending paused)" };
+  if (ts === "paused") {
     return {
       state: "warn",
       label: rxActive ? "SeaTalk: receiving (sending paused)" : "SeaTalk: sending paused",
     };
   }
+  if (ts === "rx_only") {
+    return rxActive
+      ? { state: "rx", label: "SeaTalk: receiving (receive only)" }
+      : { state: "idle", label: "SeaTalk: idle, receive only (no recent bus traffic)" };
+  }
+  if (ts !== "ok") return { state: "warn", label: `SeaTalk: ${ts}` };
   if (rxActive && txActive) return { state: "both", label: "SeaTalk: receiving and sending" };
   if (rxActive) return { state: "rx", label: "SeaTalk: receiving from bus" };
   if (txActive) return { state: "tx", label: "SeaTalk: sending to bus" };

@@ -14,6 +14,7 @@ import {
   classifyBus, createTracker, updateActivity,
   type BusActivity, type BusStatus,
 } from "./bus_state";
+import { RateWindow, type Rates } from "./bus_summary";
 
 export type { BusActivity, BusStatus };
 
@@ -22,6 +23,10 @@ export interface BusSnapshot {
   error: string;
   activity: BusActivity | undefined;
   label: string;
+  /** traffic in the last ACTIVITY_WINDOW_MS, as the dot shows it */
+  rx: boolean; tx: boolean;
+  /** over the last minute; undefined until enough samples */
+  rates: Rates | undefined;
 }
 
 export const POLL_MS = 3000;
@@ -37,8 +42,10 @@ function failText(e: unknown): string {
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
-let snapshot: BusSnapshot = { bus: undefined, error: "", activity: undefined, label: "" };
+const EMPTY: BusSnapshot = { bus: undefined, error: "", activity: undefined, label: "", rx: false, tx: false, rates: undefined };
+let snapshot: BusSnapshot = EMPTY;
 let tracker = createTracker();
+const rateWindow = new RateWindow();
 let started = false;
 let timer: ReturnType<typeof setInterval> | undefined;
 let followup: ReturnType<typeof setTimeout> | undefined;
@@ -103,9 +110,11 @@ function pollOnce() {
         setPollError("unexpected answer");
         return;
       }
-      const act = updateActivity(tracker, v, Date.now());
+      const now = Date.now();
+      const act = updateActivity(tracker, v, now);
+      rateWindow.add(v, now);
       const { state, label } = classifyBus(v, act.rx, act.tx);
-      snapshot = { bus: v, error: "", activity: state, label };
+      snapshot = { bus: v, error: "", activity: state, label, rx: act.rx, tx: act.tx, rates: rateWindow.rates() };
       emit();
       if (act.baseline && followup === undefined) {
         followup = setTimeout(() => {
@@ -128,7 +137,8 @@ function stopPolling() {
   if (timer !== undefined) { clearInterval(timer); timer = undefined; }
   if (followup !== undefined) { clearTimeout(followup); followup = undefined; }
   tracker = createTracker();
-  snapshot = { bus: undefined, error: "", activity: undefined, label: "" };
+  rateWindow.clear();
+  snapshot = EMPTY;
   emit();
 }
 

@@ -15,15 +15,18 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import {
-  ApiFailure, configChangeStore, errText, get, text, toDisplay, useStore,
+  ApiFailure, configChangeStore, errText, get, put, text, toDisplay, useStore,
   type ConfigDoc, type ConfigSchema, type JsonSchemaNs, type JsonSchemaProp,
 } from "../../espos/ui/src/api";
 import { Badge, Msg, useAsync } from "../../espos/ui/src/app";
 import { hrefFor, navigate } from "../../espos/ui/src/router";
 import { POLL_MS, useBusStatus, type BusStatus } from "./bus";
+import { MODES, MODE_TEXT, RISKY, modeKeys, modeMix, planModes, resetBody } from "./modes";
 
 /** The namespace with the per-type settings (components/espos_seatalk/config/seatalk.json). */
 const NS = "seatalk";
+/** Quiet time after the last config change before the settings are read again. */
+const RELOAD_DEBOUNCE_MS = 300;
 /** Every namespace of this firmware starts with it: seatalk, seatalk_hw, seatalk_console. */
 const NS_PREFIX = "seatalk";
 /** A config group that is one datagram type: "52 sog", "9C heading_rudder". */
@@ -72,6 +75,8 @@ export function SeatalkPage() {
   const [cfg, setCfg] = useState<ConfigDoc | null>(null);
   const [cfgErr, setCfgErr] = useState("");
   const remote = useStore(configChangeStore);
+  // Bumped after this page saved: reload even if no "config" event arrives.
+  const [saved, setSaved] = useState(0);
   const busState = useBusStatus();
   const live = useLive();
 
@@ -80,13 +85,19 @@ export function SeatalkPage() {
   useEffect(() => {
     // Only the latest request may land: an older one answering late must
     // not put back settings a newer one already replaced.
+    // A mass update changes dozens of keys in one PUT, and the device sends
+    // a "config" event for each: wait for the burst to end, then read once.
     let current = true;
-    get<ConfigDoc>("/config").then(
-      (d) => { if (current) { setCfg(d); setCfgErr(""); } },
-      (e: unknown) => { if (current) setCfgErr(errText(e)); },
-    );
-    return () => { current = false; };
-  }, [remote?.n]);
+    const t = setTimeout(() => {
+      get<ConfigDoc>("/config").then(
+        (d) => { if (current) { setCfg(d); setCfgErr(""); } },
+        (e: unknown) => { if (current) setCfgErr(errText(e)); },
+      );
+    }, cfg ? RELOAD_DEBOUNCE_MS : 0);
+    return () => { current = false; clearTimeout(t); };
+    // cfg only decides whether this is the first read; reading it must not trigger one.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [remote?.n, saved]);
 
   const nsSchema = schema.data?.properties[NS];
   const model = useMemo(() => buildModel(schema.data, live.dgrams), [schema.data, live.dgrams]);
@@ -103,7 +114,7 @@ export function SeatalkPage() {
       {!schema.data && !schema.error && <p class="muted">Loading…</p>}
       {schema.data && cfg && nsSchema && (
         <TypeTable rows={model.rows} cols={model.cols} cfg={cfg} nsSchema={nsSchema}
-          liveError={live.dgramError} haveLive={!!live.dgrams} />
+          liveError={live.dgramError} haveLive={!!live.dgrams} onSaved={() => setSaved((n) => n + 1)} />
       )}
       <SkCounts sk={live.sk} error={live.skError} />
       {schema.data && cfg && (
@@ -326,8 +337,8 @@ function NsCard({ ns, s, cfg, unmappedSrc }: { ns: string; s: JsonSchemaNs; cfg:
 
 /* ---- the datagram table */
 
-function TypeTable({ rows, cols, cfg, nsSchema, liveError, haveLive }:
-  { rows: TypeRow[]; cols: Column[]; cfg: ConfigDoc; nsSchema: JsonSchemaNs; liveError: string; haveLive: boolean }) {
+function TypeTable({ rows, cols, cfg, nsSchema, liveError, haveLive, onSaved }:
+  { rows: TypeRow[]; cols: Column[]; cfg: ConfigDoc; nsSchema: JsonSchemaNs; liveError: string; haveLive: boolean; onSaved: () => void }) {
   // After a failed refresh the live cells keep the last answer: dim them
   // and say so, as the bus summary does. A good refresh clears the error.
   const oldCls = liveError ? "st-stale" : undefined;
@@ -339,8 +350,25 @@ function TypeTable({ rows, cols, cfg, nsSchema, liveError, haveLive }:
     [...r.byPrefix.values(), ...r.src].some((s) => !isDefault(s.p, cfg[s.ns]?.[s.key]));
   const nChanged = rows.filter(changedIn).length;
   const shown = onlyChanged ? rows.filter(changedIn) : rows;
+  // Selection for the mass update, by config group ("52 sog"): only rows
+  // that have settings of their own can be selected.
+  const [sel, setSel] = useState<ReadonlySet<string>>(new Set());
+  const selectable = shown.filter((r) => r.group !== "");
+  const nSel = selectable.filter((r) => sel.has(r.group)).length;
+  const allSel = selectable.length > 0 && nSel === selectable.length;
+  const toggleAll = () => setSel(allSel ? new Set() : new Set(selectable.map((r) => r.group)));
+  const toggle = (g: string) => setSel((old) => {
+    const s = new Set(old);
+    if (s.has(g)) s.delete(g); else s.add(g);
+    return s;
+  });
+  const colSpan = cols.length + 2 + (hasSrc ? 1 : 0) + (haveLive ? 2 : 0);
+  // The Status page's SeaTalk card links here.
+  useEffect(() => {
+    if (location.hash === "#types") document.getElementById("types")?.scrollIntoView();
+  }, []);
   return (
-    <section class="card wide st-types">
+    <section class="card wide st-types" id="types">
       <h2>
         <span>Datagram types</span>
         <span class="row small" style="margin:0">
@@ -355,9 +383,17 @@ function TypeTable({ rows, cols, cfg, nsSchema, liveError, haveLive }:
         Values in <b>bold</b> differ from the default. Click one to edit it on the Config page
         ({title}; pick the type's tab there). Live state refreshes every {POLL_MS / 1000} s.
       </p>
+      <MassUpdate nsSchema={nsSchema} cfg={cfg}
+        groups={new Set(selectable.filter((r) => sel.has(r.group)).map((r) => r.group))}
+        onDone={() => { setSel(new Set()); onSaved(); }} />
       <table>
         <thead>
           <tr>
+            <th class="st-sel">
+              <input type="checkbox" title={allSel ? "Select none" : "Select all shown types"} aria-label="Select all"
+                checked={allSel} disabled={!selectable.length} onChange={toggleAll}
+                ref={(el) => { if (el) el.indeterminate = nSel > 0 && !allSel; }} />
+            </th>
             <th>Type</th>
             {cols.map((c) => <th key={c.prefix}>{c.title}</th>)}
             {hasSrc && <th>Source filter</th>}
@@ -367,7 +403,11 @@ function TypeTable({ rows, cols, cfg, nsSchema, liveError, haveLive }:
         </thead>
         <tbody>
           {shown.map((r) => (
-            <tr key={r.cmd} class={changedIn(r) ? "st-row-changed" : ""}>
+            <tr key={r.cmd} class={`${changedIn(r) ? "st-row-changed" : ""}${sel.has(r.group) ? " st-row-sel" : ""}`}>
+              <td class="st-sel">
+                {r.group && <input type="checkbox" aria-label={`Select ${r.cmd} ${r.name}`}
+                  checked={sel.has(r.group)} onChange={() => toggle(r.group)} />}
+              </td>
               <td>
                 <span class="mono">{r.cmd}</span> {r.name}
                 {r.live && <div class="muted small">{caps(r.live)}</div>}
@@ -396,13 +436,76 @@ function TypeTable({ rows, cols, cfg, nsSchema, liveError, haveLive }:
             </tr>
           ))}
           {!shown.length && (
-            <tr><td colSpan={cols.length + 1 + (hasSrc ? 1 : 0) + (haveLive ? 2 : 0)} class="muted">
+            <tr><td colSpan={colSpan} class="muted">
               {onlyChanged ? "Every datagram type is at its defaults." : "No datagram types."}
             </td></tr>
           )}
         </tbody>
       </table>
     </section>
+  );
+}
+
+/**
+ * The mass update (#62): one mode for every selected type, in one PUT, so the
+ * board changes state at once and not type by type. A type that can't do the
+ * mode (a decode-only type has no to_bus/both) gets the closest one it can,
+ * and the result says so. Single types are then changed on the Config page.
+ */
+function MassUpdate({ nsSchema, cfg, groups, onDone }:
+  { nsSchema: JsonSchemaNs; cfg: ConfigDoc; groups: ReadonlySet<string>; onDone: () => void }) {
+  const [mode, setMode] = useState<string>("auto");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ text: string; kind: "ok" | "bad" }>();
+  const all = modeKeys(nsSchema.properties);
+  const mix = modeMix(all, cfg[NS]);
+  const keys = all.filter((k) => groups.has(k.group));
+  const n = groups.size;
+
+  async function save(body: Record<string, unknown>, done: string) {
+    setBusy(true);
+    try {
+      await put("/config", { [NS]: body });
+      setMsg({ text: done, kind: "ok" });
+      onDone();
+    } catch (e) {
+      setMsg({ text: errText(e), kind: "bad" });
+    } finally {
+      setBusy(false);
+    }
+  }
+  function apply() {
+    const plan = planModes(keys, mode);
+    if (!Object.keys(plan.body).length) { setMsg({ text: plan.text, kind: "bad" }); return; }
+    if (RISKY.has(mode) && !confirm(`Set ${Object.keys(plan.body).length} types to ${mode}?\n\n` +
+      "The bridge then sends each type it can send to the bus whenever Signal K has fresh data for it, " +
+      `${mode === "both" ? "even while another device sends the same" : "and no longer forwards them to Signal K"}.`)) return;
+    void save(plan.body, plan.text);
+  }
+  function reset() {
+    if (!confirm(`Set the mode and send period of ${n} selected types back to their defaults?`)) return;
+    const body = resetBody(nsSchema.properties, groups);
+    void save(body, `${n} types back to their default mode and send period.`);
+  }
+
+  return (
+    <div class="st-mass">
+      <div class="row small">
+        <span class="muted">Modes now:</span> <span>{mix.text || "–"}</span>
+        {all.length > 0 && (mix.uniform ? <Badge kind="ok">all the same</Badge> : <Badge kind="muted">mixed</Badge>)}
+      </div>
+      <div class="row">
+        <span>{n ? `${n} selected:` : <span class="muted">Select types with the checkboxes to change them together:</span>}</span>
+        <label>set mode to{" "}
+          <select value={mode} disabled={busy} onChange={(e) => setMode((e.target as HTMLSelectElement).value)}>
+            {MODES.map((m) => <option key={m} value={m}>{MODE_TEXT[m]}</option>)}
+          </select>
+        </label>
+        <button class="primary" disabled={!n || busy} onClick={apply}>Apply</button>
+        <button disabled={!n || busy} onClick={reset} title="Mode and send period back to the firmware's defaults">Reset to defaults</button>
+      </div>
+      {msg && <Msg kind={msg.kind} text={msg.text} />}
+    </div>
   );
 }
 
