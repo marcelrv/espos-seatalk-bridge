@@ -290,10 +290,13 @@ static st_once_result_t once_result(send_result_t r)
 }
 
 /* One-off datagram: retried after a collision up to its max_retries, but no
- * attempt (first or retry) once it has expired (st_sched_once_step). Its done
- * callback, if any, gets the outcome before RX is drained again: a reply to
- * the datagram (an autopilot's new status after a key) is then delivered
- * after the callback, never before it. */
+ * attempt (first or retry) once it has expired (st_sched_once_step). Before
+ * its done callback, if any, RX is drained once: a datagram that completed
+ * during the last quiet-bus wait (send_polite() does not drain after a
+ * successful wait) is delivered first, so the callback sees everything that
+ * came before the send. No reply to the datagram can be complete yet (a
+ * device answers only after a quiet gap of its own; the receivers judge
+ * replies by their receive timestamp anyway). */
 static void send_once_item(const once_item_t *it)
 {
     st_once_result_t last = ST_ONCE_NONE;
@@ -330,6 +333,7 @@ static void send_once_item(const once_item_t *it)
             ESP_LOGW(TAG, "one-off %02X collided: dropped, not retried", it->b[0]);
         }
         if (it->done) {
+            process_rx();
             it->done(step, it->done_arg); /* outside the lock */
         }
         return;

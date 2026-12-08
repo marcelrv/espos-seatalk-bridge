@@ -518,13 +518,15 @@ static void lamp_announce(int64_t now_ms, bool online, bool fresh)
 }
 
 /* ------------------------------------------------- autopilot keys (86)
- * All guarded by s_note_mtx (see the threading note at the top), except
- * s_ap_put (a single aligned value, last writer wins), s_ap_registered
- * (apply_config() only) and the counters' racy readers. */
-static volatile bool s_ap_put;
+ * All guarded by s_note_mtx (see the threading note at the top), s_ap_put
+ * too (its unlocked reads in the housekeeping announcement only decide
+ * whether to announce), except s_ap_registered (apply_config() only) and
+ * the counters' racy readers. */
+static volatile bool s_ap_put; /* written under s_note_mtx; on_ap_put() reads it under it */
 static bool s_ap_registered;
 static st_sk_ap_status_t s_ap_status; /* last 84/95 seen on the bus */
 static st_sk_ap_check_t s_ap_check;
+static uint32_t s_ap_check_id;       /* s_ap_seq of the key s_ap_check is about */
 static uint32_t s_ap_seq;            /* id of the last key queued */
 static uint32_t s_ap_inflight;       /* id of the key on its way, 0 = none */
 static int64_t s_ap_inflight_until_ms; /* past this it can no longer go out */
@@ -547,13 +549,15 @@ static void ap_count_verdict(st_sk_ap_verdict_t v)
     case ST_SK_AP_UNCHECKED: s_ap.unchecked++; break;
     default: return; /* waiting, idle: nothing final */
     }
-    s_ap.last_result = st_sk_ap_verdict_name(v);
+    const char *verdict = st_sk_ap_verdict_name(v);
+    if (s_ap_check_id == s_ap_seq) {
+        s_ap.last_result = verdict; /* only for the key last_key names, never an older one */
+    }
     const char *name = st_codec_ap_key_name(s_ap_check.key);
     if (v == ST_SK_AP_CONFIRMED || v == ST_SK_AP_UNCHECKED) {
-        ESP_LOGI(TAG, "autopilot key %s: %s", name ? name : "?", s_ap.last_result);
+        ESP_LOGI(TAG, "autopilot key %s: %s", name ? name : "?", verdict);
     } else {
-        ESP_LOGW(TAG, "autopilot key %s: %s (no status showed the pilot acted on it)", name ? name : "?",
-                 s_ap.last_result);
+        ESP_LOGW(TAG, "autopilot key %s: %s (no status showed the pilot acted on it)", name ? name : "?", verdict);
     }
 }
 
@@ -1278,20 +1282,25 @@ static void ap_key_done(st_once_step_t outcome, void *arg)
             /* the previous key had no verdict yet: its check ends unanswered */
             s_ap.superseded++;
         }
-        s_ap.last_result = st_sk_ap_verdict_name(ST_SK_AP_WAIT);
+        if (id == s_ap_seq) {
+            s_ap.last_result = st_sk_ap_verdict_name(ST_SK_AP_WAIT);
+        }
         /* An unsettled previous key makes the last status a doubtful start
          * for a ±1/±10 (st_sk_ap_baseline_ok()): then it is unchecked. */
         const st_sk_ap_status_t *before = st_sk_ap_baseline_ok(&s_ap_check, &s_ap_status) ? &s_ap_status : NULL;
+        s_ap_check_id = id;
         ap_count_verdict(st_sk_ap_check_start(&s_ap_check, key, now_ms, before));
     } else {
+        const char *what = outcome == ST_ONCE_GONE ? "expired" : "dropped";
         if (outcome == ST_ONCE_GONE) {
             s_ap.expired++;
-            s_ap.last_result = "expired";
         } else {
             s_ap.dropped++;
-            s_ap.last_result = "dropped";
         }
-        ESP_LOGW(TAG, "autopilot key %02X not sent (%s): not repeated", (unsigned)key, s_ap.last_result);
+        if (id == s_ap_seq) {
+            s_ap.last_result = what;
+        }
+        ESP_LOGW(TAG, "autopilot key %02X not sent (%s): not repeated", (unsigned)key, what);
     }
     xSemaphoreGive(s_note_mtx);
 }
@@ -1309,10 +1318,6 @@ static esp_err_t on_ap_put(const char *path, const char *value_json, void *arg)
     if (which >= sizeof k_ap_parse / sizeof k_ap_parse[0]) {
         return ESP_FAIL;
     }
-    if (!s_ap_put) {
-        s_ap.refused++;
-        return ESP_ERR_NOT_SUPPORTED; /* turned off while the request was on its way */
-    }
     int key = -1;
     uint8_t b[4];
     if (!k_ap_parse[which](value_json, &key) || st_codec_encode_ap_key(key, b) != sizeof b) {
@@ -1322,7 +1327,11 @@ static esp_err_t on_ap_put(const char *path, const char *value_json, void *arg)
     const int64_t now_ms = esp_timer_get_time() / 1000;
     esp_err_t err = ESP_ERR_NOT_FINISHED;
     xSemaphoreTake(s_note_mtx, portMAX_DELAY);
-    if (s_ap_inflight == 0 || now_ms >= s_ap_inflight_until_ms) {
+    if (!s_ap_put) {
+        /* Turned off (or not fully on yet): checked under the lock that
+         * apply_config() changes it under, so no key is queued after. */
+        err = ESP_ERR_NOT_SUPPORTED;
+    } else if (s_ap_inflight == 0 || now_ms >= s_ap_inflight_until_ms) {
         s_ap_seq = (s_ap_seq + 1) & 0xFFFFFF; /* fits in the callback arg with the key */
         if (s_ap_seq == 0) {
             s_ap_seq = 1; /* 0 = none */
@@ -1396,7 +1405,13 @@ static void apply_config(void)
     /* Autopilot key PUTs: like the lamp, handlers only while it is on. */
     bool ap_put = false;
     (void)espos_config_get_bool(CFG_NS, "ap_put", &ap_put);
-    s_ap_put = ap_put;
+    if (!ap_put) {
+        /* Closed under s_note_mtx before the handlers go: a PUT already in
+         * on_ap_put() then queues nothing. */
+        xSemaphoreTake(s_note_mtx, portMAX_DELAY);
+        s_ap_put = false;
+        xSemaphoreGive(s_note_mtx);
+    }
     if (ap_put != s_ap_registered) {
         bool all = true;
         for (size_t i = 0; i < sizeof k_ap_paths / sizeof k_ap_paths[0]; i++) {
@@ -1413,11 +1428,16 @@ static void apply_config(void)
             for (size_t i = 0; i < sizeof k_ap_paths / sizeof k_ap_paths[0]; i++) {
                 (void)espos_sk_put_handler_unregister(k_ap_paths[i]);
             }
-            s_ap_put = false;
         } else {
             s_ap_registered = ap_put;
             ESP_LOGI(TAG, "autopilot key PUTs %s", ap_put ? "enabled" : "disabled");
         }
+    }
+    if (ap_put && s_ap_registered) {
+        /* Opened only once all three handlers are registered. */
+        xSemaphoreTake(s_note_mtx, portMAX_DELAY);
+        s_ap_put = true;
+        xSemaphoreGive(s_note_mtx);
     }
 
     static const struct {

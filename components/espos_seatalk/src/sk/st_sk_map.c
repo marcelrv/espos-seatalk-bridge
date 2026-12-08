@@ -2638,7 +2638,7 @@ st_sk_ap_verdict_t st_sk_ap_check_tick(st_sk_ap_check_t *c, int64_t now_ms)
     if (c->v != ST_SK_AP_WAIT) {
         return c->v;
     }
-    if (now_ms - c->since_ms < ST_SK_AP_CONFIRM_MS) {
+    if (now_ms - c->since_ms < ST_SK_AP_CONFIRM_MS + ST_SK_AP_GRACE_MS) {
         return ST_SK_AP_WAIT;
     }
     c->v = ST_SK_AP_IDLE;
@@ -2647,17 +2647,20 @@ st_sk_ap_verdict_t st_sk_ap_check_tick(st_sk_ap_check_t *c, int64_t now_ms)
 
 st_sk_ap_verdict_t st_sk_ap_check_status(st_sk_ap_check_t *c, int64_t now_ms, const st_sk_ap_status_t *st)
 {
-    const st_sk_ap_verdict_t v = st_sk_ap_check_tick(c, now_ms); /* a late status does not confirm */
-    if (v != ST_SK_AP_WAIT || !st || st->rx_ms <= c->since_ms) {
-        return v; /* also a status sent before the key: no reply to it */
+    if (c->v != ST_SK_AP_WAIT) {
+        return c->v;
     }
-    c->seen = true;
-    if (ap_status_matches(c, st)) {
-        c->v = ST_SK_AP_IDLE;
-        c->confirmed = true;
-        return ST_SK_AP_CONFIRMED;
+    /* In the window by its arrival: after the key (not one that waited in
+     * the receive buffer during the send), before the deadline. */
+    if (st && st->rx_ms > c->since_ms && st->rx_ms < c->since_ms + ST_SK_AP_CONFIRM_MS) {
+        c->seen = true;
+        if (ap_status_matches(c, st)) {
+            c->v = ST_SK_AP_IDLE;
+            c->confirmed = true;
+            return ST_SK_AP_CONFIRMED;
+        }
     }
-    return ST_SK_AP_WAIT;
+    return st_sk_ap_check_tick(c, now_ms);
 }
 
 bool st_sk_ap_baseline_ok(const st_sk_ap_check_t *prev, const st_sk_ap_status_t *last)

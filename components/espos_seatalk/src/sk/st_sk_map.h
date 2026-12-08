@@ -880,8 +880,10 @@ size_t st_sk_format_alarm(st_sk_alarm_t which, st_sk_note_t note, bool silenced,
 
 /* ------------------------------------------------ autopilot keys (86)
  * Signal K PUTs that send one autopilot key (config "ap_put", off by
- * default). The paths are those of the signalk-autopilot plugin (v1), so its
- * clients work unchanged. */
+ * default). The paths are three of the signalk-autopilot plugin's (v1): the
+ * state, a relative heading change of -10, -1, 1 or 10 degrees, and a tack.
+ * Its other PUTs (an absolute target heading, advance waypoint) are not
+ * handled. */
 #define ST_SK_PATH_AP_STATE "steering.autopilot.state"
 #define ST_SK_PATH_AP_ADJUST "steering.autopilot.actions.adjustHeading"
 #define ST_SK_PATH_AP_TACK "steering.autopilot.actions.tack"
@@ -908,6 +910,10 @@ bool st_sk_parse_ap_tack_key(const char *value_json, int *key);
  *  anything else (tack, adjust in other modes or without a target) cannot be
  *    checked: UNCHECKED. */
 #define ST_SK_AP_CONFIRM_MS 3000
+/* The timeout is decided this much after the window, so a status that
+ * arrived in it but is still in the receive buffer (drained at least every
+ * 50 ms) is judged first. */
+#define ST_SK_AP_GRACE_MS 200
 #define ST_SK_AP_TARGET_TOL_DEG 0.25
 
 typedef enum {
@@ -953,13 +959,17 @@ st_sk_ap_verdict_t st_sk_ap_check_start(st_sk_ap_check_t *c, int key, int64_t no
  * result is absolute); pass NULL as before for a ±1/±10 when this is false,
  * which makes it UNCHECKED. */
 bool st_sk_ap_baseline_ok(const st_sk_ap_check_t *prev, const st_sk_ap_status_t *last);
-/* A status arrived. One that started before the key went out (st->rx_ms <=
- * since_ms: it waited in the receive buffer) is no reply and is ignored.
- * Returns CONFIRMED once (then IDLE), else the current
- * verdict (WAIT while waiting; IDLE when nothing is being checked). */
+/* A status arrived. It is judged by when it arrived (st->rx_ms), not when
+ * it is processed: only one that started after the key went out and before
+ * ST_SK_AP_CONFIRM_MS after it is a reply (one that waited in the receive
+ * buffer during the send is not). Returns CONFIRMED once (then IDLE); else
+ * the timeout's NOT_TAKEN or NO_STATUS once (then IDLE) when now_ms is past
+ * the window and its grace; else the current verdict (WAIT while waiting,
+ * IDLE when nothing is being checked). */
 st_sk_ap_verdict_t st_sk_ap_check_status(st_sk_ap_check_t *c, int64_t now_ms, const st_sk_ap_status_t *st);
-/* Timeout check (housekeeping): NOT_TAKEN or NO_STATUS once, after
- * ST_SK_AP_CONFIRM_MS without a match (then IDLE), else the current verdict. */
+/* Timeout check (housekeeping): NOT_TAKEN or NO_STATUS once, at
+ * ST_SK_AP_CONFIRM_MS + ST_SK_AP_GRACE_MS without a match (then IDLE), else
+ * the current verdict. */
 st_sk_ap_verdict_t st_sk_ap_check_tick(st_sk_ap_check_t *c, int64_t now_ms);
 const char *st_sk_ap_verdict_name(st_sk_ap_verdict_t v);
 

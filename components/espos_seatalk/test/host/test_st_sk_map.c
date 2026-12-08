@@ -1331,15 +1331,26 @@ static void test_ap_check(void)
     /* statuses that never match: NOT_TAKEN at the timeout, once */
     CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_AUTO, 1000, &standby), ST_SK_AP_WAIT);
     CHECK_EQ_INT(ap_status(&c, 1500, standby), ST_SK_AP_WAIT);
-    CHECK_EQ_INT(st_sk_ap_check_tick(&c, 1000 + ST_SK_AP_CONFIRM_MS - 1), ST_SK_AP_WAIT);
-    CHECK_EQ_INT(st_sk_ap_check_tick(&c, 1000 + ST_SK_AP_CONFIRM_MS), ST_SK_AP_NOT_TAKEN);
-    CHECK_EQ_INT(st_sk_ap_check_tick(&c, 1000 + ST_SK_AP_CONFIRM_MS + 1), ST_SK_AP_IDLE);
-    /* a matching status after the timeout does not confirm */
+    const int64_t to = ST_SK_AP_CONFIRM_MS + ST_SK_AP_GRACE_MS; /* when the timeout is decided */
+    CHECK_EQ_INT(st_sk_ap_check_tick(&c, 1000 + to - 1), ST_SK_AP_WAIT);
+    CHECK_EQ_INT(st_sk_ap_check_tick(&c, 1000 + to), ST_SK_AP_NOT_TAKEN);
+    CHECK_EQ_INT(st_sk_ap_check_tick(&c, 1000 + to + 1), ST_SK_AP_IDLE);
+    /* a matching status that arrived at or after the deadline does not confirm */
     CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_AUTO, 1000, &standby), ST_SK_AP_WAIT);
-    CHECK_EQ_INT(ap_status(&c, 1000 + ST_SK_AP_CONFIRM_MS, auto90), ST_SK_AP_NO_STATUS);
+    CHECK_EQ_INT(ap_status(&c, 1000 + ST_SK_AP_CONFIRM_MS, auto90), ST_SK_AP_WAIT);
+    st = auto90;
+    st.rx_ms = 1000 + ST_SK_AP_CONFIRM_MS;
+    CHECK_EQ_INT(st_sk_ap_check_status(&c, 1000 + to, &st), ST_SK_AP_NO_STATUS);
+    /* one that arrived just in time but is processed in the grace still counts */
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_AUTO, 1000, &standby), ST_SK_AP_WAIT);
+    st.rx_ms = 1000 + ST_SK_AP_CONFIRM_MS - 20;
+    CHECK_EQ_INT(st_sk_ap_check_status(&c, 1000 + ST_SK_AP_CONFIRM_MS + 1, &st), ST_SK_AP_CONFIRMED);
+    /* and even when processed after the grace, if the housekeeping did not decide first */
+    CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_AUTO, 1000, &standby), ST_SK_AP_WAIT);
+    CHECK_EQ_INT(st_sk_ap_check_status(&c, 1000 + to + 50, &st), ST_SK_AP_CONFIRMED);
     /* no status at all: NO_STATUS (no pilot on the bus?) */
     CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_STANDBY, 0, NULL), ST_SK_AP_WAIT);
-    CHECK_EQ_INT(st_sk_ap_check_tick(&c, ST_SK_AP_CONFIRM_MS), ST_SK_AP_NO_STATUS);
+    CHECK_EQ_INT(st_sk_ap_check_tick(&c, to), ST_SK_AP_NO_STATUS);
     /* a status without a mode does not match a mode key */
     CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_AUTO, 0, NULL), ST_SK_AP_WAIT);
     st = (st_sk_ap_status_t){.have_target = true, .target_rad = deg(10)};
@@ -1402,7 +1413,7 @@ static void test_ap_check(void)
     CHECK(!st_sk_ap_baseline_ok(&c, NULL));
     /* time alone is not enough: still no newer status after 3 s */
     CHECK(!st_sk_ap_baseline_ok(&c, &st));
-    CHECK_EQ_INT(st_sk_ap_check_tick(&c, 1000 + ST_SK_AP_CONFIRM_MS), ST_SK_AP_NO_STATUS);
+    CHECK_EQ_INT(st_sk_ap_check_tick(&c, 1000 + ST_SK_AP_CONFIRM_MS + ST_SK_AP_GRACE_MS), ST_SK_AP_NO_STATUS);
     CHECK(!st_sk_ap_baseline_ok(&c, &st));
     /* a status received 3 s or more after that key: a good start */
     st.rx_ms = 1000 + ST_SK_AP_CONFIRM_MS - 1;
@@ -1429,7 +1440,7 @@ static void test_ap_check(void)
     CHECK_EQ_INT(st_sk_ap_check_status(&c, 5010, &st), ST_SK_AP_WAIT);
     st.rx_ms = 5000; /* the same moment: not after it either */
     CHECK_EQ_INT(st_sk_ap_check_status(&c, 5010, &st), ST_SK_AP_WAIT);
-    CHECK_EQ_INT(st_sk_ap_check_tick(&c, 5000 + ST_SK_AP_CONFIRM_MS), ST_SK_AP_NO_STATUS); /* none counted */
+    CHECK_EQ_INT(st_sk_ap_check_tick(&c, 5000 + ST_SK_AP_CONFIRM_MS + ST_SK_AP_GRACE_MS), ST_SK_AP_NO_STATUS); /* none counted */
     CHECK_EQ_INT(st_sk_ap_check_start(&c, ST_AP_KEY_AUTO, 5000, &standby), ST_SK_AP_WAIT);
     st.rx_ms = 5001;
     CHECK_EQ_INT(st_sk_ap_check_status(&c, 5010, &st), ST_SK_AP_CONFIRMED);
