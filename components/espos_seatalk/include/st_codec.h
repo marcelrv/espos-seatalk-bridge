@@ -65,6 +65,12 @@ typedef enum {
     ST_Q_ARRIVAL_WAYPOINT = 33,      /* text   waypoint of an arrival (A2 WW..ZZ), no path: in the notification message */
     ST_Q_WIND_ALARM = 34,            /* code   wind alarm bits (66 XY, ST_WA_*), no path: the adapter raises notifications */
     ST_Q_ALARM_ACK = 35,             /* code   alarm acknowledged at an instrument (68 X, st_alarm_ack_t), no path */
+    ST_Q_WAYPOINT_DEF_ID = 36,       /* text   waypoint of a definition (9E GG..JJ, last four characters), no path */
+    ST_Q_WAYPOINT_DEF_LATITUDE = 37, /* deg    its latitude (9E), + = north, no path: the adapter pairs it into
+                                      * navigation.courseRhumbline.nextPoint.position */
+    ST_Q_WAYPOINT_DEF_LONGITUDE = 38, /* deg   its longitude (9E), + = east, no path: paired as the latitude */
+    ST_Q_PILOT_FAILURE = 39,         /* code   course computer status (83 XX, ST_PF_* bits; 0 = nothing), no path:
+                                      * the adapter raises notifications */
     ST_Q_COUNT
 } st_quantity_t;
 
@@ -118,6 +124,15 @@ typedef enum {
     ST_ACK_AWA_LOW = 11,
 } st_alarm_ack_t;
 
+/* Bits of ST_Q_PILOT_FAILURE (83 XX). Never renumber. Other bits are passed
+ * on as received; their meaning is unknown. */
+enum {
+    ST_PF_AUTO_RELEASE = 0x01,  /* Knauf: auto release error (repeated once a second) */
+    ST_PF_TURN_CONFIRM = 0x02,  /* the autopilot waits for TRACK to confirm a turn (bus capture, dotnet/iot) */
+    ST_PF_TURN_PORT = 0x04,     /* with ST_PF_TURN_CONFIRM: the turn is to port, else to starboard */
+    ST_PF_DRIVE_STOPPED = 0x08, /* Knauf: drive stopped */
+};
+
 /* What a value holds. NUMBER is 0, so a cleared value is the number 0. */
 typedef enum {
     ST_V_NUMBER = 0, /* value */
@@ -164,7 +179,9 @@ enum {
                                       a value out of range (then n = 0); A1, A2: a character that is not
                                       printable ASCII, or an unknown record type (then n = 0, and no
                                       A2 flags); 36: not 36 00 01 (then no ST_DF_MOB_CANCEL); 66: a high
-                                      nibble in byte 1; 68: an unknown alarm type (both then n = 0) */
+                                      nibble in byte 1; 68: an unknown alarm type (both then n = 0); 9E: a
+                                      position out of range or a character that is not printable ASCII
+                                      (then n = 0) */
     ST_DF_TURNING_RIGHT = 0x0100,    /* 9C, 84, 95 U&8 */
     ST_DF_OFF_COURSE = 0x0200,       /* 84 M&4 */
     ST_DF_WIND_SHIFT = 0x0400,       /* 84 M&8 */
