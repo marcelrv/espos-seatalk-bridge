@@ -40,11 +40,16 @@ void describe("RateWindow", () => {
     w.add({ ...bus, rx_datagrams: 5 }, 10000);
     assert.equal(w.rates(), undefined);
   });
-  void it("forgets samples from before a long gap", () => {
-    const w = new RateWindow();
-    w.add(bus, 0);
-    w.add({ ...bus, rx_datagrams: 1000 }, 3 * RATE_WINDOW_MS);
-    assert.equal(w.rates(), undefined);
+  void it("forgets samples from before a gap longer than the window", () => {
+    for (const gap of [RATE_WINDOW_MS + 1, 93000, 3 * RATE_WINDOW_MS]) {
+      const w = new RateWindow();
+      w.add(bus, 0);
+      w.add({ ...bus, rx_datagrams: 600 }, gap);
+      assert.equal(w.rates(), undefined, `gap ${gap}`);
+      // timely samples after the gap give the rate of the last minute only
+      w.add({ ...bus, rx_datagrams: 600 }, gap + 10000);
+      assert.equal(w.rates()!.rx_s, 0, `gap ${gap}`);
+    }
   });
 });
 

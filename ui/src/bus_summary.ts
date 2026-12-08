@@ -29,15 +29,19 @@ export interface Rates {
 export class RateWindow {
   private samples: Sample[] = [];
 
-  /** Add a sample. A counter that went down (a reboot, a restart of the bus) starts the window afresh. */
+  /**
+   * Add a sample. The window starts afresh when a counter went down (a
+   * reboot, a restart of the bus) or after a gap longer than the window (the
+   * tab was hidden): what came before says nothing about the last minute.
+   */
   add(bus: Pick<BusStatus, Counter>, nowMs: number): void {
     const c = Object.fromEntries(COUNTERS.map((k) => [k, bus[k]])) as Record<Counter, number>;
     const last = this.samples[this.samples.length - 1];
-    if (last && (nowMs < last.t || COUNTERS.some((k) => c[k] < last.c[k]))) this.samples = [];
+    if (last && (nowMs < last.t || nowMs - last.t > RATE_WINDOW_MS || COUNTERS.some((k) => c[k] < last.c[k]))) {
+      this.samples = [];
+    }
     this.samples.push({ t: nowMs, c });
     while (this.samples.length > 2 && nowMs - this.samples[1]!.t >= RATE_WINDOW_MS) this.samples.shift();
-    // A gap longer than the window (the tab was hidden): what came before says nothing about now.
-    if (this.samples.length === 2 && nowMs - this.samples[0]!.t > 2 * RATE_WINDOW_MS) this.samples.shift();
   }
 
   clear(): void { this.samples = []; }
