@@ -260,3 +260,15 @@ Signal K PUTs that send one autopilot key ([key table](datagrams.md#autopilot-ke
 - **Turning it off** unregisters the handlers at once; a key queued in the second before that can still go out.
 - **Threading:** the key state (in flight, the last status, the check, the counters) is guarded by the notification mutex: the PUT handler (stream task) queues under it, so the outcome callback (`st_task`) waits until the key is marked in flight; the status and the timeout run on `st_task` and in the housekeeping.
 - **Bench test (2026-12-08, the sending bridge on signalk-server 2.38 with the `signalk-autopilot` plugin, no autopilot on the bus):** PUTs naming the bridge's source: `adjustHeading` 1, 10, −1, −10, `state` standby, auto, wind, route, `tack` port, starboard each answered 200 and gave exactly one `86` with a matching echo (13 PUTs, 13 sent, no collision, nothing dropped or expired); `2` and `"Auto"` 400 and nothing sent; three simultaneous PUTs 200, 200 and 502 `ESP_ERR_NOT_FINISHED`; with `ap_put` off 405; without a source the plugin answered. With no `84` on the bus the results were `unchecked` and `no_status`, as expected; the check against a real pilot's status is still to be seen. The receiving board dropped off the network, so the count on the bus side rests on the sender's echo.
+
+---
+
+## 8. Bus capture (`st_cap`)
+
+The web UI can record the bus for a bug report ([getting started](getting-started.md#recording-bus-traffic-for-a-bug-report), [API](development.md#apiv1seatalkcapture)). Recording must never disturb the bus task, so it only copies:
+
+- **Recording points:** an `st_core_add_rx()` listener (RX datagrams, and the `FLAGGED` and `INCOMPLETE` link events with the bytes that arrived) and a TX tap (`st_core_set_tx_tap()`), called on `st_task` after each send that put bytes on the bus: sent, collided or no echo, with the bytes up to the failing one. Both return at once when nothing records.
+- **Buffer:** `st_cap` (pure C, host-tested) stores records as kind, length, ms since the start and the bytes, about 12 bytes for a datagram, in memory the caller gives it: *keep first* refuses what does not fit, *keep latest* drops the oldest whole records. No text, no allocation and no flash access on `st_task`; the time is the receive timestamp of the first byte (TX: the start of the send).
+- **Memory:** allocated on Start and freed on Clear: 256 KB of PSRAM when the board has it, otherwise up to 24 KB of internal RAM, and only as much as keeps espOS's `lowMemory` warning levels (whole heap and internal RAM) plus 8 KB free. Nothing in flash: no wear, lost on a restart.
+- **Download:** formatted line by line while it streams (`st_cap_format()`), so the text never has to fit in RAM. Allowed only while not recording, and Start and Clear are refused while it runs, so it reads the buffer without the lock.
+- **Format:** one line per record, `st_cap_parse()` reads it back; `test_st_cap` replays the files in `test/host/captures/` through `st_link` and `st_codec`. A `$STALK` export of the same records belongs to the NMEA 0183 layer ([#70](https://github.com/marcelrv/espos-seatalk-bridge/issues/70)).

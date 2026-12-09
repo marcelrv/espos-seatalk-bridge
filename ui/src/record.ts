@@ -1,0 +1,70 @@
+// SPDX-FileCopyrightText: 2026 Marcel Verpaalen
+// SPDX-License-Identifier: Apache-2.0
+//
+// Bus capture (#56): the status document of GET /api/v1/seatalk/capture/status
+// and the text the Record card shows for it. Pure, so it is tested on its own.
+
+export interface CaptureStatus {
+  state: "idle" | "recording" | "stopped";
+  bus_running: boolean;
+  records: number;
+  bytes: number;
+  capacity: number;
+  dropped: number;
+  left_out: number;
+  elapsed_s: number;
+  length_s: number;
+  keep: "first" | "latest";
+  tx: boolean;
+  no_position: boolean;
+  psram: boolean;
+  stop_reason: string | null;
+  downloading: boolean;
+}
+
+/** The length choices: seconds, 0 = until stopped. */
+export const LENGTHS: readonly { s: number; text: string }[] = [
+  { s: 60, text: "1 min" },
+  { s: 300, text: "5 min" },
+  { s: 900, text: "15 min" },
+  { s: 0, text: "until stopped" },
+];
+
+export function isCaptureStatus(v: unknown): v is CaptureStatus {
+  const o = v as Partial<CaptureStatus> | null;
+  return !!o && typeof o === "object" && (o.state === "idle" || o.state === "recording" || o.state === "stopped") &&
+    typeof o.records === "number" && typeof o.capacity === "number";
+}
+
+/** "1 234": thin grouping, as the card shows counts. */
+export function group(n: number): string {
+  return Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+}
+
+/** Whole KB, at least 1 for anything not empty. */
+export function kb(bytes: number): string {
+  return `${bytes > 0 ? Math.max(1, Math.round(bytes / 1024)) : 0} KB`;
+}
+
+/** m:ss, or h:mm:ss from an hour. */
+export function clock(s: number): string {
+  s = Math.max(0, Math.floor(s));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  const ss = String(sec).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+
+/** The live line: "recording · 1 234 datagrams · 38 KB of 256 KB · 2:31 of 5:00". */
+export function statusLine(st: CaptureStatus): string {
+  if (st.state === "idle") return "nothing recorded";
+  const parts = [
+    st.state === "recording" ? "recording" : `stopped${st.stop_reason && st.stop_reason !== "stopped" ? ` (${st.stop_reason})` : ""}`,
+    `${group(st.records)} ${st.records === 1 ? "line" : "lines"}`,
+    `${kb(st.bytes)} of ${kb(st.capacity)}`,
+    st.length_s ? `${clock(st.elapsed_s)} of ${clock(st.length_s)}` : clock(st.elapsed_s),
+  ];
+  if (st.dropped) parts.push(st.keep === "latest" ? `${group(st.dropped)} oldest dropped` : `${group(st.dropped)} not recorded: buffer full`);
+  if (st.left_out) parts.push(`${group(st.left_out)} position datagrams left out`);
+  return parts.join(" · ");
+}
+

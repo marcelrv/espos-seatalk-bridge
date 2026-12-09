@@ -66,3 +66,19 @@ if(EXISTS ${ST_APP_MAIN}/st_status_led_logic.c)
   st_add_host_test(test_st_status_led ${ST_APP_MAIN}/test/test_st_status_led.c)
   target_link_libraries(test_st_status_led PRIVATE st_status_led_logic)
 endif()
+
+# Bus capture buffer and text format (#56), and a replay of the captures in
+# captures/: a recording from a user's bus becomes a regression test by
+# adding its file here.
+add_library(st_cap STATIC ${ST_COMP}/src/cap/st_cap.c)
+target_include_directories(st_cap PUBLIC ${ST_COMP}/include)
+target_link_libraries(st_cap PUBLIC st_codec)
+set(ST_CAP_CAPTURE_FILES
+  ${CMAKE_CURRENT_SOURCE_DIR}/captures/synthetic.txt)
+set(_st_cap_list "")
+foreach(f ${ST_CAP_CAPTURE_FILES})
+  string(APPEND _st_cap_list "\"${f}\",")
+endforeach()
+st_add_host_test(test_st_cap test_st_cap.c)
+target_link_libraries(test_st_cap PRIVATE st_cap)
+target_compile_definitions(test_st_cap PRIVATE "ST_CAP_CAPTURES=${_st_cap_list}")

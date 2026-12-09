@@ -74,6 +74,16 @@ typedef void (*st_rx_cb_t)(st_link_event_t ev, const st_datagram_t *dg, st_dec_s
  * registration order. ESP_ERR_NO_MEM when ST_CORE_MAX_RX_CB are registered. */
 esp_err_t st_core_add_rx(st_rx_cb_t cb, void *arg);
 
+/* TX tap, called from st_task right after every send attempt that put bytes
+ * on the bus: r is ST_TX_OK (b[0..len) went out and echoed), ST_TX_COLLISION
+ * or ST_TX_NO_ECHO (len is then the bytes that left, up to and including the
+ * failing one). t_us is the esp_timer time the send started. Sends that never
+ * started (busy bus, blocked, expired) are not reported. Keep it short: it
+ * runs on the bus task. One tap (the bus capture): a later call replaces it,
+ * NULL removes it. ESP_ERR_INVALID_STATE before st_core_start(). */
+typedef void (*st_tx_tap_t)(const uint8_t *b, uint8_t len, st_tx_result_t r, int64_t t_us, void *arg);
+esp_err_t st_core_set_tx_tap(st_tx_tap_t cb, void *arg);
+
 /* Value for the bus direction, timestamped now. NaN clears it. */
 esp_err_t st_core_set_value(st_quantity_t q, double value);
 

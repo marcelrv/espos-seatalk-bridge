@@ -21,6 +21,7 @@ import {
 import { Badge, Msg, useAsync } from "../../espos/ui/src/app";
 import { hrefFor, navigate } from "../../espos/ui/src/router";
 import { POLL_MS, useBusStatus, type BusStatus } from "./bus";
+import { RecordCard } from "./record_card";
 import { MODES, MODE_TEXT, RISKY, modeKeys, modeMix, offByDefault, planModes, resetBody } from "./modes";
 
 /** The namespace with the per-type settings (components/espos_seatalk/config/seatalk.json). */
@@ -117,6 +118,7 @@ export function SeatalkPage() {
           liveError={live.dgramError} haveLive={!!live.dgrams} onSaved={() => setSaved((n) => n + 1)} />
       )}
       <SkCounts sk={live.sk} error={live.skError} />
+      <RecordCard />
       {schema.data && cfg && (
         <General schema={schema.data} cfg={cfg} unmappedSrc={model.unmappedSrc} />
       )}

@@ -9,6 +9,7 @@
  * GET /api/v1/seatalk/sk — per Signal K path: updates received, used and
  *   ignored (own source, source filter, stale, bad value), and values
  *   published (the SeaTalk page's Signal K section).
+ * /api/v1/seatalk/capture: the bus capture, see st_capture.h.
  * All run on the esp_http_server task; they read only non-blocking
  * snapshots from st_core and st_sk.
  */
@@ -21,6 +22,7 @@
 #include "esp_timer.h"
 #include "espos_httpd.h"
 #include "espos_seatalk.h"
+#include "st_capture.h"
 #include "st_core.h"
 #include "st_sk.h"
 
@@ -296,5 +298,9 @@ esp_err_t st_api_register(bool running, int tx_pin, int rx_pin, bool invert)
         .handler = handle_get_sk,
         .user_ctx = &s_ctx,
     };
-    return espos_httpd_register(&sk);
+    err = espos_httpd_register(&sk);
+    if (err != ESP_OK) {
+        return err;
+    }
+    return st_capture_register(running); /* /api/v1/seatalk/capture */
 }

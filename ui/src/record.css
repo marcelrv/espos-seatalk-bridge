@@ -1,0 +1,12 @@
+/* SPDX-FileCopyrightText: 2026 Marcel Verpaalen
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * The Record card (#56). */
+.st-record { margin-bottom: 1rem; }
+.st-record .row { gap: .5rem 1rem; }
+/* Download is a link (the browser saves the file the device sends), drawn as a button. */
+.st-record a.button {
+  font: inherit; color: var(--fg); background: var(--code); border: 1px solid var(--line); border-radius: 6px;
+  padding: .4rem .6rem; text-decoration: none;
+}
+.st-record a.button:hover { border-color: var(--accent); }

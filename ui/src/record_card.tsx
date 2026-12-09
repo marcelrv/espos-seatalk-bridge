@@ -1,0 +1,150 @@
+// SPDX-FileCopyrightText: 2026 Marcel Verpaalen
+// SPDX-License-Identifier: Apache-2.0
+//
+// The Record card on the SeaTalk page (#56): record the bus traffic in the
+// device's RAM, then download it as a text file to attach to a bug report.
+// Talks to /api/v1/seatalk/capture (see main/st_capture.h).
+import { useEffect, useState } from "preact/hooks";
+import { ApiFailure, BASE, errText, get, post } from "../../espos/ui/src/api";
+import { Badge, Msg } from "../../espos/ui/src/app";
+import { POLL_MS } from "./bus";
+import { LENGTHS, isCaptureStatus, statusLine, type CaptureStatus } from "./record";
+import "./record.css";
+
+const PATH = "/seatalk/capture";
+/** Poll faster while recording, so the counter moves. */
+const RECORDING_POLL_MS = 1000;
+
+export function RecordCard() {
+  const [st, setSt] = useState<CaptureStatus>();
+  const [err, setErr] = useState("");
+  const [msg, setMsg] = useState<{ text: string; kind: "ok" | "bad" | "warn" }>();
+  const [busy, setBusy] = useState(false);
+  const [length, setLength] = useState(300);
+  const [keep, setKeep] = useState<"first" | "latest">("first");
+  const [tx, setTx] = useState(true);
+  const [noPos, setNoPos] = useState(false);
+  const [note, setNote] = useState("");
+  // Whether this page downloaded the current recording, so Start and Clear
+  // can warn before throwing an unsaved one away.
+  const [saved, setSaved] = useState(false);
+
+  const recording = st?.state === "recording";
+
+  useEffect(() => {
+    let alive = true;
+    let inFlight = false;
+    const poll = () => {
+      if (document.hidden || inFlight) return;
+      inFlight = true;
+      get<unknown>(`${PATH}/status`).then(
+        (v) => {
+          if (!alive) return;
+          if (isCaptureStatus(v)) { setSt(v); setErr(""); } else setErr("unexpected answer");
+        },
+        (e: unknown) => {
+          if (!alive) return;
+          setErr(e instanceof ApiFailure && e.status === 404 ? "this firmware cannot record the bus" : errText(e));
+        },
+      ).finally(() => { inFlight = false; });
+    };
+    poll();
+    const t = setInterval(poll, recording ? RECORDING_POLL_MS : POLL_MS);
+    const onVis = () => { if (!document.hidden) poll(); };
+    document.addEventListener("visibilitychange", onVis);
+    return () => { alive = false; clearInterval(t); document.removeEventListener("visibilitychange", onVis); };
+  }, [recording]);
+
+  async function act(body: Record<string, unknown>, done?: string) {
+    setBusy(true);
+    try {
+      const v = await post<unknown>(PATH, body);
+      if (isCaptureStatus(v)) setSt(v);
+      setMsg(done ? { text: done, kind: "ok" } : undefined);
+      return true;
+    } catch (e) {
+      setMsg({ text: errText(e), kind: "bad" });
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const unsaved = !!st && st.state === "stopped" && st.records > 0 && !saved;
+  function start() {
+    if (unsaved && !confirm("Start a new recording? The current one has not been downloaded and will be lost.")) return;
+    void act({ action: "start", length_s: length, keep, tx, no_position: noPos }).then((ok) => { if (ok) setSaved(false); });
+  }
+  function clear() {
+    if (unsaved && !confirm("Clear the recording? It has not been downloaded.")) return;
+    void act({ action: "clear" }, "Cleared: the memory is free again.");
+  }
+  function mark() {
+    void act({ action: "mark", note: note.trim() }, "Marker added.").then((ok) => { if (ok) setNote(""); });
+  }
+
+  const canDownload = !!st && st.state === "stopped" && !st.downloading;
+  return (
+    <section class="card wide st-record" id="record">
+      <h2>Record bus traffic</h2>
+      <p class="muted small">
+        Something not working with an instrument? Record the bus while it happens, download the file and attach it to
+        a <a href="https://github.com/marcelrv/espos-seatalk-bridge/issues" target="_blank" rel="noopener">GitHub issue</a>,
+        with a sentence about what happened. The file is plain text: the datagrams as bytes, the bridge's version,
+        its SeaTalk settings and counters, nothing else.
+      </p>
+      {err && <Msg kind="warn" text={`Recording: ${err}`} />}
+      <div class="row">
+        <label>Length{" "}
+          <select value={length} disabled={busy || recording} onChange={(e) => setLength(Number((e.target as HTMLSelectElement).value))}>
+            {LENGTHS.map((l) => <option key={l.s} value={l.s}>{l.text}</option>)}
+          </select>
+        </label>
+        <label title="Keep first: stop when the memory is full. Keep latest: drop the oldest lines, so you can leave it running, make the problem happen and press Stop.">
+          When full{" "}
+          <select value={keep} disabled={busy || recording} onChange={(e) => setKeep((e.target as HTMLSelectElement).value as "first" | "latest")}>
+            <option value="first">keep the first</option>
+            <option value="latest">keep the latest</option>
+          </select>
+        </label>
+        <label title="The datagrams the bridge sends, and collisions: needed when the question is whether an instrument reacts to what the bridge sends.">
+          <input type="checkbox" checked={tx} disabled={busy || recording} onChange={(e) => setTx((e.target as HTMLInputElement).checked)} />
+          {" "}Include what the bridge sends
+        </label>
+        <label title="Leaves out the position (50, 51, 58) and waypoint names and positions (82, 9E, A1, A2).">
+          <input type="checkbox" checked={noPos} disabled={busy || recording} onChange={(e) => setNoPos((e.target as HTMLInputElement).checked)} />
+          {" "}Leave out position
+        </label>
+      </div>
+      <div class="row">
+        <button class="primary" disabled={busy || recording || !st?.bus_running || st.downloading} onClick={start}
+          title={st && !st.bus_running ? "the SeaTalk bus is not running" : undefined}>Start</button>
+        <button disabled={busy || !recording} onClick={() => void act({ action: "stop" })}>Stop</button>
+        {canDownload
+          ? <a class="button" href={`${BASE}${PATH}`} download onClick={() => setSaved(true)}>Download</a>
+          : <button disabled title="Stop the recording first">Download</button>}
+        <button disabled={busy || !st || st.state !== "stopped" || st.downloading} onClick={clear}>Clear</button>
+        {st && (
+          <span class="small">
+            {recording ? <Badge kind="warn">● recording</Badge> : null} <span class={recording ? "" : "muted"}>{statusLine(st)}</span>
+          </span>
+        )}
+      </div>
+      <div class="row">
+        <label>Marker{" "}
+          <input type="text" maxLength={64} size={32} value={note} disabled={!recording}
+            placeholder="pressed +10 on the ST2000"
+            onInput={(e) => setNote((e.target as HTMLInputElement).value)}
+            onKeyDown={(e) => { if (e.key === "Enter" && recording && !busy) mark(); }} />
+        </label>
+        <button disabled={busy || !recording} onClick={mark}
+          title="Adds a line to the file, so a button press can be matched to the datagrams around it">Add marker</button>
+      </div>
+      {msg && <Msg kind={msg.kind} text={msg.text} />}
+      <p class="muted small">
+        The recording is kept in the device's memory only (256 KB on boards with PSRAM, a few KB otherwise) and is lost
+        on a restart. Recording only listens: it is safe in every mode, also together with receive only.
+      </p>
+    </section>
+  );
+}

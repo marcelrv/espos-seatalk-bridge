@@ -1,0 +1,612 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Marcel Verpaalen
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Bus capture (#56). See st_capture.h.
+ *
+ * Memory: the buffer is allocated on Start and freed on Clear, so nothing is
+ * held while not recording. PSRAM when the board has it (256 KB, some 20 000
+ * datagrams); otherwise up to 24 KB of internal RAM, and only as much as
+ * leaves espOS's low-memory warning levels untouched.
+ *
+ * Threads: the RX listener and the TX tap run on st_task, the endpoints on
+ * the HTTP server task; s_mx guards the state and the buffer. A download
+ * reads the buffer without the lock: it is only allowed while not recording,
+ * and Start and Clear are refused while it runs.
+ */
+#include "st_capture.h"
+
+#include <inttypes.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
+#include <time.h>
+
+#include "cJSON.h"
+#include "esp_app_desc.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "espos.h"
+#include "espos_config.h"
+#include "espos_httpd.h"
+#include "espos_net.h"
+#include "espos_time.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "sdkconfig.h"
+#include "st_cap.h"
+#include "st_core.h"
+
+static const char *TAG = "st_capture";
+
+#define CAP_PSRAM_BYTES (256u * 1024u)
+#define CAP_INTERNAL_BYTES (24u * 1024u)
+#define CAP_INTERNAL_MIN (4u * 1024u)
+#define CAP_MAX_LENGTH_S 86400u
+
+/* Internal RAM to leave free after the buffer: espOS's warning levels (the
+ * whole heap and internal RAM; on a board without PSRAM both are internal
+ * RAM) plus a margin, so recording never raises lowMemory. */
+#ifdef CONFIG_ESPOS_HEALTH_HEAP_WARN_KB
+#define CAP_HEAP_WARN_KB CONFIG_ESPOS_HEALTH_HEAP_WARN_KB
+#else
+#define CAP_HEAP_WARN_KB 40
+#endif
+#ifdef CONFIG_ESPOS_HEALTH_INTERNAL_WARN_KB
+#define CAP_INTERNAL_WARN_KB CONFIG_ESPOS_HEALTH_INTERNAL_WARN_KB
+#else
+#define CAP_INTERNAL_WARN_KB 20
+#endif
+#define CAP_KEEP_FREE ((uint32_t)((CAP_HEAP_WARN_KB > CAP_INTERNAL_WARN_KB ? CAP_HEAP_WARN_KB : CAP_INTERNAL_WARN_KB) + 8) * 1024u)
+
+typedef enum { CAP_IDLE, CAP_RECORDING, CAP_STOPPED } cap_state_t;
+
+static SemaphoreHandle_t s_mx;
+static bool s_bus_running;
+
+/* guarded by s_mx */
+static cap_state_t s_state;
+static volatile bool s_rec; /* s_state == CAP_RECORDING, read without the lock first by the bus task */
+static st_cap_t s_cap;
+static uint8_t *s_mem;
+static bool s_psram;
+static bool s_reading; /* a download is streaming the buffer */
+static int64_t s_start_us, s_stop_us;
+static uint32_t s_length_s; /* 0 = until stopped */
+static bool s_ring, s_with_tx, s_no_position;
+static uint32_t s_left_out; /* position datagrams not recorded */
+static const char *s_stop_reason;
+static int64_t s_start_unix_ms; /* 0 = clock not set */
+static const char *s_clock;
+static st_core_stats_t s_cs_start, s_cs_stop;
+
+#define LOCK() xSemaphoreTake(s_mx, portMAX_DELAY)
+#define UNLOCK() xSemaphoreGive(s_mx)
+
+/* ------------------------------------------------------------ recording */
+
+static void stop_locked(const char *reason, int64_t at_us)
+{
+    s_rec = false;
+    s_state = CAP_STOPPED;
+    s_stop_us = at_us;
+    s_stop_reason = reason;
+    st_core_get_stats(&s_cs_stop); /* st_core's own lock: never taken the other way round */
+}
+
+/* The length is over: stop at its end. Under the lock. */
+static bool length_over_locked(int64_t now_us)
+{
+    if (s_state != CAP_RECORDING || !s_length_s) {
+        return false;
+    }
+    const int64_t end = s_start_us + (int64_t)s_length_s * 1000000;
+    if (now_us < end) {
+        return false;
+    }
+    stop_locked("length reached", end);
+    return true;
+}
+
+static void add(st_cap_kind_t kind, int64_t t_us, const uint8_t *b, uint8_t len)
+{
+    LOCK();
+    if (s_state == CAP_RECORDING && !length_over_locked(esp_timer_get_time())) {
+        const uint32_t t_ms = t_us > s_start_us ? (uint32_t)((t_us - s_start_us) / 1000) : 0;
+        if (!st_cap_add(&s_cap, kind, t_ms, b, len) && !s_ring) {
+            stop_locked("buffer full", esp_timer_get_time());
+        }
+    }
+    UNLOCK();
+}
+
+static bool leave_out(const uint8_t *b, uint8_t len)
+{
+    if (!s_no_position || !len || !st_cap_is_position(b[0])) {
+        return false;
+    }
+    LOCK();
+    s_left_out++;
+    UNLOCK();
+    return true;
+}
+
+static void on_rx(st_link_event_t ev, const st_datagram_t *dg, st_dec_status_t ds, const st_decoded_t *dec,
+                  bool forward, void *arg)
+{
+    (void)ds;
+    (void)dec;
+    (void)forward;
+    (void)arg;
+    if (!s_rec) {
+        return;
+    }
+    st_cap_kind_t kind;
+    switch (ev) {
+    case ST_LINK_DATAGRAM: kind = ST_CAP_RX; break;
+    case ST_LINK_FLAGGED: kind = ST_CAP_FLAG; break;
+    case ST_LINK_INCOMPLETE: kind = ST_CAP_INC; break;
+    default: return;
+    }
+    if (leave_out(dg->b, dg->len)) {
+        return;
+    }
+    /* The receive time of the first byte: dg->t_us holds the low 32 bits of
+     * esp_timer time, and RX is drained well within the 71 minutes they span. */
+    const int64_t now = esp_timer_get_time();
+    const int64_t t_us = now - (int64_t)(uint32_t)((uint32_t)now - dg->t_us);
+    add(kind, t_us, dg->b, dg->len);
+}
+
+static void on_tx(const uint8_t *b, uint8_t len, st_tx_result_t r, int64_t t_us, void *arg)
+{
+    (void)arg;
+    if (!s_rec || !s_with_tx || leave_out(b, len)) {
+        return;
+    }
+    add(r == ST_TX_OK ? ST_CAP_TX : r == ST_TX_COLLISION ? ST_CAP_COL : ST_CAP_NOECHO, t_us, b, len);
+}
+
+/* ------------------------------------------------------------ control */
+
+static const char *state_name(cap_state_t s)
+{
+    switch (s) {
+    case CAP_RECORDING: return "recording";
+    case CAP_STOPPED: return "stopped";
+    default: return "idle";
+    }
+}
+
+/* Allocate the buffer: PSRAM, or what internal RAM can spare. */
+static bool alloc_buffer(void)
+{
+    s_mem = heap_caps_malloc(CAP_PSRAM_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_mem) {
+        s_psram = true;
+        st_cap_init(&s_cap, s_mem, CAP_PSRAM_BYTES, s_ring);
+        return true;
+    }
+    s_psram = false;
+    const uint32_t free_int = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    const uint32_t largest = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    uint32_t size = free_int > CAP_KEEP_FREE ? free_int - CAP_KEEP_FREE : 0;
+    if (size > CAP_INTERNAL_BYTES) {
+        size = CAP_INTERNAL_BYTES;
+    }
+    if (size > largest) {
+        size = largest;
+    }
+    size &= ~1023u;
+    if (size < CAP_INTERNAL_MIN) {
+        ESP_LOGW(TAG, "not enough free RAM to record (%" PRIu32 " bytes free)", free_int);
+        return false;
+    }
+    s_mem = heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!s_mem) {
+        return false;
+    }
+    st_cap_init(&s_cap, s_mem, size, s_ring);
+    return true;
+}
+
+static void free_buffer_locked(void)
+{
+    heap_caps_free(s_mem);
+    s_mem = NULL;
+    st_cap_init(&s_cap, NULL, 0, false);
+    s_state = CAP_IDLE;
+    s_rec = false;
+}
+
+/* The status document, into buf. Under the lock. */
+static int status_json_locked(char *buf, size_t n)
+{
+    length_over_locked(esp_timer_get_time());
+    const int64_t end = s_state == CAP_RECORDING ? esp_timer_get_time() : s_stop_us;
+    const uint32_t elapsed_s = s_state == CAP_IDLE ? 0 : (uint32_t)((end - s_start_us) / 1000000);
+    return snprintf(buf, n,
+                    "{\"state\":\"%s\",\"bus_running\":%s,\"records\":%" PRIu32 ",\"bytes\":%" PRIu32
+                    ",\"capacity\":%" PRIu32 ",\"dropped\":%" PRIu32 ",\"left_out\":%" PRIu32
+                    ",\"elapsed_s\":%" PRIu32 ",\"length_s\":%" PRIu32 ",\"keep\":\"%s\",\"tx\":%s"
+                    ",\"no_position\":%s,\"psram\":%s,\"stop_reason\":%s%s%s,\"downloading\":%s}",
+                    state_name(s_state), s_bus_running ? "true" : "false", s_cap.records, s_cap.used, s_cap.size,
+                    s_cap.dropped, s_left_out, elapsed_s, s_length_s, s_ring ? "latest" : "first",
+                    s_with_tx ? "true" : "false", s_no_position ? "true" : "false", s_psram ? "true" : "false",
+                    s_stop_reason ? "\"" : "", s_stop_reason ? s_stop_reason : "null", s_stop_reason ? "\"" : "",
+                    s_reading ? "true" : "false");
+}
+
+static esp_err_t send_status(httpd_req_t *req)
+{
+    char buf[512];
+    LOCK();
+    const int n = status_json_locked(buf, sizeof buf);
+    UNLOCK();
+    if (n < 0 || (size_t)n >= sizeof buf) {
+        return espos_httpd_send_error(req, "500 Internal Server Error", "format_error", "status JSON truncated");
+    }
+    return espos_httpd_send_json(req, NULL, buf);
+}
+
+static esp_err_t handle_status(httpd_req_t *req)
+{
+    return send_status(req);
+}
+
+/* Start a recording: replaces the previous one. */
+static esp_err_t do_start(httpd_req_t *req, const cJSON *j)
+{
+    const cJSON *len = cJSON_GetObjectItem(j, "length_s");
+    const cJSON *keep = cJSON_GetObjectItem(j, "keep");
+    const cJSON *tx = cJSON_GetObjectItem(j, "tx");
+    const cJSON *nopos = cJSON_GetObjectItem(j, "no_position");
+    double length = 300;
+    if (len) {
+        if (!cJSON_IsNumber(len) || len->valuedouble < 0 || len->valuedouble > CAP_MAX_LENGTH_S) {
+            return espos_httpd_send_error(req, "400 Bad Request", "bad_request", "length_s: 0 (until stopped) to 86400");
+        }
+        length = len->valuedouble;
+    }
+    bool ring = false;
+    if (keep) {
+        if (!cJSON_IsString(keep) || (strcmp(keep->valuestring, "first") != 0 && strcmp(keep->valuestring, "latest") != 0)) {
+            return espos_httpd_send_error(req, "400 Bad Request", "bad_request", "keep: \"first\" or \"latest\"");
+        }
+        ring = strcmp(keep->valuestring, "latest") == 0;
+    }
+    if ((tx && !cJSON_IsBool(tx)) || (nopos && !cJSON_IsBool(nopos))) {
+        return espos_httpd_send_error(req, "400 Bad Request", "bad_request", "tx and no_position are true or false");
+    }
+    if (!s_bus_running) {
+        return espos_httpd_send_error(req, "409 Conflict", "bus_stopped", "the SeaTalk bus is not running");
+    }
+
+    LOCK();
+    if (s_reading) {
+        UNLOCK();
+        return espos_httpd_send_error(req, "409 Conflict", "busy", "a download is running");
+    }
+    free_buffer_locked();
+    s_ring = ring;
+    s_with_tx = tx ? cJSON_IsTrue(tx) : true;
+    s_no_position = nopos ? cJSON_IsTrue(nopos) : false;
+    s_length_s = (uint32_t)length;
+    s_left_out = 0;
+    s_stop_reason = NULL;
+    if (!alloc_buffer()) {
+        UNLOCK();
+        return espos_httpd_send_error(req, "507 Insufficient Storage", "no_mem", "not enough free memory to record");
+    }
+    st_core_get_stats(&s_cs_start);
+    memset(&s_cs_stop, 0, sizeof s_cs_stop);
+    s_start_unix_ms = espos_time_now_ms();
+    s_clock = s_start_unix_ms ? espos_time_src_str(espos_time_source()) : "not set";
+    s_start_us = s_stop_us = esp_timer_get_time();
+    s_state = CAP_RECORDING;
+    s_rec = true;
+    UNLOCK();
+    ESP_LOGI(TAG, "recording: %" PRIu32 " bytes of %s, %" PRIu32 " s, keep %s", s_cap.size,
+             s_psram ? "PSRAM" : "internal RAM", s_length_s, ring ? "latest" : "first");
+    return send_status(req);
+}
+
+static esp_err_t do_mark(httpd_req_t *req, const cJSON *j)
+{
+    const cJSON *note = cJSON_GetObjectItem(j, "note");
+    if (note && !cJSON_IsString(note)) {
+        return espos_httpd_send_error(req, "400 Bad Request", "bad_request", "note is a string");
+    }
+    /* One line of printable ASCII: the file stays plain text. */
+    uint8_t text[ST_CAP_NOTE_MAX];
+    uint8_t n = 0;
+    for (const char *p = note ? note->valuestring : ""; *p && n < sizeof text; p++) {
+        const unsigned char ch = (unsigned char)*p;
+        text[n++] = ch >= 0x20 && ch < 0x7F ? ch : '?';
+    }
+    LOCK();
+    const bool recording = s_state == CAP_RECORDING && !length_over_locked(esp_timer_get_time());
+    UNLOCK();
+    if (!recording) {
+        return espos_httpd_send_error(req, "409 Conflict", "not_recording", "markers are added while recording");
+    }
+    add(ST_CAP_MARK, esp_timer_get_time(), text, n);
+    return send_status(req);
+}
+
+static esp_err_t handle_post(httpd_req_t *req)
+{
+    if (!espos_httpd_require_json(req)) {
+        return ESP_OK;
+    }
+    char *body = NULL;
+    size_t body_len = 0;
+    const esp_err_t rerr = espos_httpd_read_body(req, &body, &body_len);
+    if (rerr != ESP_OK) {
+        return ESP_FAIL;
+    }
+    cJSON *j = cJSON_ParseWithLength(body, body_len);
+    free(body);
+    const cJSON *action = j ? cJSON_GetObjectItem(j, "action") : NULL;
+    esp_err_t err;
+    if (!cJSON_IsString(action)) {
+        err = espos_httpd_send_error(req, "400 Bad Request", "bad_request",
+                                     "{\"action\":\"start\"|\"stop\"|\"clear\"|\"mark\"}");
+    } else if (strcmp(action->valuestring, "start") == 0) {
+        err = do_start(req, j);
+    } else if (strcmp(action->valuestring, "mark") == 0) {
+        err = do_mark(req, j);
+    } else if (strcmp(action->valuestring, "stop") == 0) {
+        LOCK();
+        if (s_state == CAP_RECORDING && !length_over_locked(esp_timer_get_time())) {
+            stop_locked("stopped", esp_timer_get_time());
+        }
+        UNLOCK();
+        err = send_status(req);
+    } else if (strcmp(action->valuestring, "clear") == 0) {
+        LOCK();
+        const bool busy = s_reading;
+        if (!busy) {
+            free_buffer_locked();
+            s_stop_reason = NULL;
+        }
+        UNLOCK();
+        err = busy ? espos_httpd_send_error(req, "409 Conflict", "busy", "a download is running") : send_status(req);
+    } else {
+        err = espos_httpd_send_error(req, "400 Bad Request", "bad_request", "unknown action");
+    }
+    cJSON_Delete(j);
+    return err;
+}
+
+/* ------------------------------------------------------------ download */
+
+/* The output is gathered into chunks of about this size. */
+static char s_chunk[2048];
+static size_t s_chunk_len;
+
+static esp_err_t out(httpd_req_t *req, const char *s, size_t n)
+{
+    if (s_chunk_len + n > sizeof s_chunk) {
+        const esp_err_t err = httpd_resp_send_chunk(req, s_chunk, (ssize_t)s_chunk_len);
+        s_chunk_len = 0;
+        if (err != ESP_OK) {
+            return err;
+        }
+        if (n > sizeof s_chunk) {
+            return httpd_resp_send_chunk(req, s, (ssize_t)n);
+        }
+    }
+    memcpy(s_chunk + s_chunk_len, s, n);
+    s_chunk_len += n;
+    return ESP_OK;
+}
+
+static esp_err_t outf(httpd_req_t *req, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static esp_err_t outf(httpd_req_t *req, const char *fmt, ...)
+{
+    char line[400];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    if (n < 0) {
+        return ESP_OK;
+    }
+    if ((size_t)n >= sizeof line) { /* cut, but keep the line a line */
+        n = sizeof line - 1;
+        line[n - 1] = '\n';
+    }
+    return out(req, line, (size_t)n);
+}
+
+static esp_err_t out_counters(httpd_req_t *req, const char *when, const st_core_stats_t *c)
+{
+    const uint32_t rx_errors =
+        c->phy.frame_err + c->phy.hw_overflow + c->phy.ring_overflow + c->link.incomplete + c->link.flagged;
+    return outf(req,
+                "# %s tx_state=%s rx_only=%d deaf=%d rx_datagrams=%" PRIu32 " rx_errors=%" PRIu32
+                " incomplete=%" PRIu32 " flagged=%" PRIu32 " tx_ok=%" PRIu32 " tx_collisions=%" PRIu32
+                " tx_no_echo=%" PRIu32 " tx_bus_busy=%" PRIu32 " tx_dropped=%" PRIu32 " own_bytes=%" PRIu32
+                " foreign_bytes=%" PRIu32 "\n",
+                when, st_tx_state_name(c->tx_state), c->rx_only, c->deaf, c->link.datagrams, rx_errors,
+                c->link.incomplete, c->link.flagged, c->tx_ok, c->tx_collisions, c->tx_no_echo, c->tx_bus_busy,
+                c->tx_dropped, c->own_bytes, c->foreign_bytes);
+}
+
+/* One namespace of the configuration as a comment line, without secrets. */
+static esp_err_t out_config(httpd_req_t *req, const char *ns)
+{
+    char *json = NULL;
+    if (espos_config_export_json(ns, false, &json) != ESP_OK || !json) {
+        return outf(req, "# config %s: (not available)\n", ns);
+    }
+    for (char *p = json; *p; p++) {
+        if (*p == '\n' || *p == '\r') {
+            *p = ' ';
+        }
+    }
+    esp_err_t err = outf(req, "# config %s: ", ns);
+    if (err == ESP_OK) {
+        err = out(req, json, strlen(json));
+    }
+    if (err == ESP_OK) {
+        err = out(req, "\n", 1);
+    }
+    free(json);
+    return err;
+}
+
+static void hostname(char *buf, size_t n)
+{
+    espos_net_status_t st;
+    if (espos_net_get_status(&st) == ESP_OK && st.hostname[0]) {
+        snprintf(buf, n, "%s", st.hostname);
+    } else {
+        snprintf(buf, n, "espos-%s", espos_net_short_id());
+    }
+}
+
+static esp_err_t out_header(httpd_req_t *req, const char *host)
+{
+    const esp_app_desc_t *app = esp_app_get_description();
+    char started[40] = "";
+    espos_time_iso8601_of(s_start_unix_ms, started, sizeof started);
+    const uint32_t secs = (uint32_t)((s_stop_us - s_start_us) / 1000000);
+    char length[32];
+    if (s_length_s) {
+        snprintf(length, sizeof length, "%" PRIu32 " s", s_length_s);
+    } else {
+        snprintf(length, sizeof length, "until stopped");
+    }
+    esp_err_t err = outf(req, "# espos-seatalk-bridge %s on %s, espOS %s, ESP-IDF %s\n", app->version,
+                         CONFIG_IDF_TARGET, espos_version(), app->idf_ver);
+    if (err == ESP_OK) {
+        err = outf(req, "# device %s, recorded %s (clock: %s), %" PRIu32 " s of %s, stopped: %s\n", host,
+                   started[0] ? started : "at an unknown time", s_clock ? s_clock : "not set", secs, length,
+                   s_stop_reason ? s_stop_reason : "?");
+    }
+    if (err == ESP_OK) {
+        err = outf(req,
+                   "# keep %s, sent datagrams %s, position %s, buffer %" PRIu32 " bytes of %s\n"
+                   "# lines=%" PRIu32 " dropped=%" PRIu32 " position_left_out=%" PRIu32 "  (dropped: %s)\n",
+                   s_ring ? "latest" : "first", s_with_tx ? "included" : "left out",
+                   s_no_position ? "left out" : "kept", s_cap.size, s_psram ? "PSRAM" : "internal RAM",
+                   s_cap.records, s_cap.dropped, s_left_out,
+                   s_ring ? "the oldest lines, to make room" : "not recorded, the buffer was full");
+    }
+    if (err == ESP_OK) {
+        err = out_config(req, "seatalk");
+    }
+    if (err == ESP_OK) {
+        err = out_config(req, "seatalk_hw");
+    }
+    if (err == ESP_OK) {
+        err = out_counters(req, "start:", &s_cs_start);
+    }
+    if (err == ESP_OK) {
+        err = out_counters(req, "stop: ", &s_cs_stop);
+    }
+    if (err == ESP_OK) {
+        const char *cols = st_cap_columns();
+        err = out(req, cols, strlen(cols));
+    }
+    return err;
+}
+
+static esp_err_t handle_download(httpd_req_t *req)
+{
+    LOCK();
+    length_over_locked(esp_timer_get_time());
+    const char *refuse = s_state == CAP_RECORDING ? "stop the recording first"
+                         : s_state == CAP_IDLE   ? "nothing recorded"
+                         : s_reading             ? "a download is running"
+                                                 : NULL;
+    const bool idle = s_state == CAP_IDLE;
+    if (!refuse) {
+        s_reading = true;
+    }
+    UNLOCK();
+    if (refuse) {
+        return espos_httpd_send_error(req, idle ? "404 Not Found" : "409 Conflict", "not_ready", refuse);
+    }
+
+    /* From here the buffer and the recording's settings do not change:
+     * nothing records, and Start and Clear wait for s_reading. */
+    char host[40];
+    hostname(host, sizeof host);
+    char name[192];
+    if (s_start_unix_ms) {
+        const time_t t = (time_t)(s_start_unix_ms / 1000);
+        struct tm tm;
+        gmtime_r(&t, &tm);
+        snprintf(name, sizeof name, "attachment; filename=\"seatalk-%s-%04d%02d%02d-%02d%02d%02d.txt\"", host,
+                 tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    } else {
+        snprintf(name, sizeof name, "attachment; filename=\"seatalk-%s-uptime%" PRId64 ".txt\"", host,
+                 s_start_us / 1000000);
+    }
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    httpd_resp_set_hdr(req, "Content-Disposition", name);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+
+    s_chunk_len = 0;
+    esp_err_t err = out_header(req, host);
+    st_cap_iter_t it;
+    st_cap_iter_begin(&s_cap, &it);
+    static st_cap_rec_t rec;
+    static char line[ST_CAP_LINE_MAX];
+    while (err == ESP_OK && st_cap_iter_next(&s_cap, &it, &rec)) {
+        const size_t n = st_cap_format(&rec, line, sizeof line);
+        if (n) {
+            err = out(req, line, n);
+        }
+    }
+    if (err == ESP_OK && s_chunk_len) {
+        err = httpd_resp_send_chunk(req, s_chunk, (ssize_t)s_chunk_len);
+    }
+    if (err == ESP_OK) {
+        err = httpd_resp_send_chunk(req, NULL, 0);
+    }
+    LOCK();
+    s_reading = false;
+    UNLOCK();
+    return err;
+}
+
+/* ------------------------------------------------------------ setup */
+
+esp_err_t st_capture_register(bool bus_running)
+{
+    s_mx = xSemaphoreCreateMutex();
+    if (!s_mx) {
+        return ESP_ERR_NO_MEM;
+    }
+    st_cap_init(&s_cap, NULL, 0, false);
+    if (bus_running) {
+        esp_err_t err = st_core_add_rx(on_rx, NULL);
+        if (err == ESP_OK) {
+            err = st_core_set_tx_tap(on_tx, NULL);
+        }
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "bus hooks: %s; recording is not available", esp_err_to_name(err));
+        } else {
+            s_bus_running = true;
+        }
+    }
+    const httpd_uri_t uris[] = {
+        {.uri = "/api/v1/seatalk/capture", .method = HTTP_GET, .handler = handle_download},
+        {.uri = "/api/v1/seatalk/capture", .method = HTTP_POST, .handler = handle_post},
+        {.uri = "/api/v1/seatalk/capture/status", .method = HTTP_GET, .handler = handle_status},
+    };
+    for (size_t i = 0; i < sizeof uris / sizeof uris[0]; i++) {
+        const esp_err_t err = espos_httpd_register(&uris[i]);
+        if (err != ESP_OK) {
+            return err;
+        }
+    }
+    return ESP_OK;
+}

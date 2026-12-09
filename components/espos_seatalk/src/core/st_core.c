@@ -54,6 +54,8 @@ static struct {
     void *arg;
 } s_rx[ST_CORE_MAX_RX_CB];
 static volatile uint8_t s_n_rx;
+static st_tx_tap_t s_tx_tap; /* bus capture, see st_core_set_tx_tap() */
+static void *s_tx_tap_arg;
 static uint32_t s_idle_n[256], s_idle_min[256], s_idle_max[256];
 static uint32_t s_idle_us, s_jitter_us;
 static volatile bool s_paused;
@@ -294,7 +296,18 @@ static send_result_t send_polite(uint8_t *b, uint8_t len, uint8_t retries, bool 
     }
 
     s_tx_start_us = start_us;
-    const st_tx_result_t r = st_phy_send(b, len, NULL);
+    uint8_t fail_idx = 0;
+    const st_tx_result_t r = st_phy_send(b, len, &fail_idx);
+    if (r == ST_TX_OK || r == ST_TX_COLLISION || r == ST_TX_NO_ECHO) {
+        LOCK();
+        const st_tx_tap_t tap = s_tx_tap;
+        void *const tap_arg = s_tx_tap_arg;
+        UNLOCK();
+        if (tap) { /* outside the lock, like the RX callbacks */
+            const uint8_t out = r == ST_TX_OK || fail_idx >= len ? len : (uint8_t)(fail_idx + 1);
+            tap(b, out, r, start_us, tap_arg);
+        }
+    }
     switch (r) {
     case ST_TX_OK:
         return SEND_OK;
@@ -619,6 +632,18 @@ esp_err_t st_core_start(const st_core_config_t *cfg)
         s_task = NULL; /* it deleted itself: API calls must see "not running" */
     }
     return s_start_err;
+}
+
+esp_err_t st_core_set_tx_tap(st_tx_tap_t cb, void *arg)
+{
+    if (!s_lock) {
+        return ESP_ERR_INVALID_STATE; /* call after st_core_start() */
+    }
+    LOCK();
+    s_tx_tap = cb;
+    s_tx_tap_arg = arg;
+    UNLOCK();
+    return ESP_OK;
 }
 
 esp_err_t st_core_add_rx(st_rx_cb_t cb, void *arg)

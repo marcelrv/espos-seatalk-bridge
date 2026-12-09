@@ -92,6 +92,8 @@ cmake -S components/espos_seatalk/test/host -B build-host && cmake --build build
 powershell -File tools\host-test.ps1 -Clean
 ```
 
+`test_st_cap` replays the bus recordings in `components/espos_seatalk/test/host/captures/` (the web UI's [Record card](getting-started.md#recording-bus-traffic-for-a-bug-report)): every `RX` line goes through the link layer as the PHY would deliver it and must come out as the same datagram, and a type the codec decodes must still decode. To turn a user's recording into a regression test, add the file there and to `ST_CAP_CAPTURE_FILES` in the test's `CMakeLists.txt`.
+
 ---
 
 ## 4. Bench console & simulator
@@ -232,6 +234,27 @@ Powers the **Signal K** section on the **SeaTalk** web UI tab, reporting per-pat
 - `in`: one row per subscribed Signal K path. Every `received` update is counted once as `used` (eligible for the bus; includes `null` updates that clear a value) or ignored as `own` (from this device, loop prevention), `filtered` (rejected by the `$source` filter), `stale` (old or frozen timestamp), or `bad` (invalid value for the path).
 - `out`: one row per Signal K path published by the bridge.
 - When the Signal K adapter is stopped, `sk_running` is `false` and both lists are empty.
+
+---
+
+### `/api/v1/seatalk/capture`
+
+The bus recording behind the **Record bus traffic** card (`main/st_capture.c`). Like the rest of the API, it needs authentication when a key is set.
+
+- `POST /api/v1/seatalk/capture` with `Content-Type: application/json`:
+  - `{"action":"start","length_s":300,"keep":"first","tx":true,"no_position":false}` starts a new recording and throws away the previous one. `length_s` 0 records until stopped (at most 86400); `keep` is `first` (stop when full) or `latest` (drop the oldest); `tx` includes what the bridge sends and its collisions; `no_position` leaves out `50`, `51`, `58`, `82`, `9E`, `A1` and `A2`. The values shown are the defaults. 409 when the bus is not running or a download is running, 507 when there is not enough free memory.
+  - `{"action":"mark","note":"pressed +10"}` adds a marker (up to 64 printable characters) while recording; 409 otherwise.
+  - `{"action":"stop"}` and `{"action":"clear"}` (frees the memory; 409 while a download runs).
+- `GET /api/v1/seatalk/capture/status` (every POST answers with it too):
+
+```json
+{"state":"recording","bus_running":true,"records":128,"bytes":1306,"capacity":262144,"dropped":0,
+ "left_out":0,"elapsed_s":14,"length_s":300,"keep":"first","tx":true,"no_position":false,"psram":true,
+ "stop_reason":null,"downloading":false}
+```
+
+  `state` is `idle` (no buffer), `recording` or `stopped`; `stop_reason` `stopped`, `length reached` or `buffer full`; `dropped` counts the oldest lines dropped (`keep` `latest`) or the lines not recorded (`first`, full); `left_out` the position datagrams left out.
+- `GET /api/v1/seatalk/capture` streams the recording as `text/plain` with `Content-Disposition: attachment; filename="seatalk-<device>-<date>-<time>.txt"`. 409 while recording (stop first), 404 when nothing was recorded. The format is in [getting started](getting-started.md#recording-bus-traffic-for-a-bug-report) and [`st_cap.h`](../components/espos_seatalk/include/st_cap.h).
 
 ---
 
