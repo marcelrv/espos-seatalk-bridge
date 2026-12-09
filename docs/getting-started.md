@@ -68,31 +68,20 @@ In the top menu bar, a coloured **status dot** next to **SeaTalk** shows live bu
 
 ### Recording bus traffic for a bug report
 
-Is an instrument not working with the bridge: a datagram not decoded, a wrong value, an instrument ignoring what the bridge sends? Record the bus while it happens and attach the file to a [GitHub issue](https://github.com/marcelrv/espos-seatalk-bridge/issues), with a sentence about what happened and the instrument models. The **Record bus traffic** card on the **SeaTalk** tab does it:
+An instrument not working with the bridge? Record the bus while it happens and attach the file to a [GitHub issue](https://github.com/marcelrv/espos-seatalk-bridge/issues) with a sentence about what happened. On the **SeaTalk** tab, card **Record bus traffic**:
 
-1. Choose the options, then press **Start**:
-   - **Length:** 1, 5 or 15 minutes, or until stopped.
-   - **When full:** *keep the first* stops when the memory is full; *keep the latest* drops the oldest lines instead, so you can leave it running, make the problem happen and press **Stop**.
-   - **Include what the bridge sends** (on by default): the datagrams the bridge sends and its collisions, needed when the question is whether an instrument reacts to them.
-   - **Leave out position** (off by default): leaves out the position (`50`, `51`, `58`) and the waypoint names and positions (`82`, `9E`, `A1`, `A2`), if you don't want to share where you are.
-2. While it records, type what you do into **Marker** and press **Add marker** ("pressed +10 on the ST2000", "lamp to 3 on the ST60"). It adds a line to the file, so the press can be matched to the datagrams around it.
-3. Press **Stop**, then **Download**. You get `seatalk-<device>-<date>-<time>.txt`.
+1. Pick a **Length**, then **Start**.
+2. Before each button press on an instrument, type what you do in **Marker** and press **Add marker**.
+3. **Stop**, then **Download**.
 
-The file is plain text: one line per datagram with the time in ms since the start, the kind, the bytes, and the type's name with what the bridge decodes from it (in degrees, knots, nautical miles, metres and °C); the bridge's and espOS's versions, the device name, the `seatalk` and `seatalk_hw` settings as they were at the start and the bus counters at the start and the end in the header. No Wi-Fi details, keys or Signal K token; look through it before you post it. Every datagram received is in it, also the ones the bridge cannot decode, and the incomplete ones and the ones with a doubtful byte:
+The file is plain text: one line per datagram (time in ms, `RX`/`TX`/collision/marker, the bytes, the type and its decoded values), with the firmware versions, the SeaTalk settings and the bus counters at the top. No Wi-Fi details, keys or tokens.
 
 ```text
-# ms      dir    bytes                          note
-0         RX     10 01 02 92                   wind_angle: wind_angle_apparent=-31.0 deg
-120       RX     85 F6 FF 22 B2 41 4F 00 B0    waypoint_nav: cross_track_error=-40.950 nm, waypoint_bearing_magnetic=197.0 deg, waypoint_distance=105.100 nm
-236       TX     20 01 52 00                   stw: speed_through_water=8.20 kn
-240       COL    20 01                         collision
-410       INC    85 06                         incomplete (cut off)
-2210      MARK   pressed +10 on the ST2000
+7070      RX     10 01 02 92                   wind_angle: wind_angle_apparent=-31.0 deg
+25387     MARK   pressed light on the ST50
 ```
 
-`RX` is received, `TX` sent by the bridge, `COL` a send that collided and `NOECHO` one that did not come back (both with the bytes that left), `FLAG` received with a doubtful byte, `INC` cut off, `MARK` a marker.
-
-The recording is kept in the device's memory only: 256 KB on boards with PSRAM (about 20 000 datagrams, 15 to 30 minutes of a busy bus), and up to 24 KB on boards without it, as much as the memory can spare (a few minutes). It is lost on a restart; **Clear** frees the memory. Recording only listens, so it is safe in every mode; together with **Receive only** it is the safe way to look at an unknown installation.
+**Leave out position** leaves out the position and waypoint datagrams (`50`, `51`, `58`, `82`, `9E`, `A1`, `A2`). The recording lives in the device's memory only and is lost on a restart.
 
 ### Configuring the bridge (`Config → SeaTalk bridge`)
 
