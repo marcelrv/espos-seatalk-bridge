@@ -58,14 +58,14 @@ Choose the guide that fits what you want to do:
 | **Understanding how it works** | [Architecture & Protocol](docs/architecture.md) | SeaTalk 1 framing, 5-layer stack, 9-bit UART parity trick, polite bus timing, 3-layer loop prevention, stale & magnetic fallbacks |
 | **Supported data** | [Datagram Reference](docs/datagrams.md) | Every supported SeaTalk 1 datagram, Signal K mapping, direction, default rates, and special rules |
 | **Developing & contributing** | [Development Guide](docs/development.md) | Building firmware (Linux/macOS/Windows), Web UI (Vite), host unit tests, bench console, HTTP API, releases |
-| **Reusing the stack** | [espos_seatalk Component](components/espos_seatalk/README.md) | Standalone ESP-IDF component (`st_phy`, `st_link`, `st_codec`, `st_sched`, `st_core`, optional `st_sk`) |
+| **Reusing the stack** | [espos_seatalk Component](components/espos_seatalk/README.md) | The SeaTalk part as a standalone ESP-IDF component, for use in your own firmware |
 
 ## Project status
 
 Active pre-1.0 release, bench-tested with a Raymarine ST50 Multi display and `signalk-server`:
 - PHY self-test and extended soak runs on a real bus (0 RX errors under Wi-Fi and flash stress);
 - Signal K → SeaTalk verified on the ST50 for depth, wind, speed, log, water temperature, SOG, COG, and heading;
-- SOG/COG substitutes (`stw_from_sog`, `hdg_from_cog`), RGB status LED, web UI overview, and stable heap over time.
+- SOG/COG substitutes (`stw_from_sog`, `hdg_from_cog`), RGB status LED, web UI overview, and stable memory use over time.
 
 All remaining datagram decoders/encoders (GPS, waypoint navigation, autopilot status, alarms/MOB, and lamp control) and Signal K loop-prevention rules are implemented and covered by host unit tests. Extended on-boat testing with transmitting SeaTalk instruments and autopilots is still in progress — in particular, check the cross-track error sign of `85` with your autopilot in **STANDBY** before relying on Track mode (see [docs/datagrams.md](docs/datagrams.md#waypoint-name-82-and-navigation-85)).
 

@@ -27,7 +27,7 @@ Both reference circuits below **invert both RX and TX** between the 12 V `DATA` 
 | **High (~12 V)** | Idle, stop bit, `1` bit | **LOW (0 V)** | **LOW (0 V)** — bus released |
 | **Low (< ~2.4 V)** | Start bit, `0` bit | **HIGH (3.3 V)** | **HIGH (3.3 V)** — pulls `DATA` low |
 
-In firmware, this corresponds to `invert = true` (`UART_SIGNAL_RXD_INV | UART_SIGNAL_TXD_INV`), which is the default in **Config → SeaTalk hardware**.
+In firmware, this corresponds to `invert = true`, which is the default in **Config → SeaTalk hardware**.
 
 *(A non-inverted 3.3 V wired-AND bus also works for bench testing by setting `invert = false`.)*
 
@@ -90,7 +90,7 @@ Every board and firmware build must obey these rules:
 2. **Avoid strapping, flash, and PSRAM pins:**
    - On **ESP32**: avoid GPIO 0, 2, 5, 12, 15 (strapping; GPIO 12 high at boot breaks flash voltage) and GPIO 34–39 for TX (input-only).
    - On **ESP32-S3**: avoid GPIO 26–37 (SPI flash / PSRAM) and USB/strapping pins.
-3. **Startup order in firmware:** Initialize the TX GPIO as output **LOW** as the very first line of `app_main`, configure UART inversion **before** routing UART TX through the GPIO matrix, and never send a UART break condition.
+3. **Startup order in firmware:** The firmware holds the TX line **LOW** from the very first moment at start-up, sets the inversion before it connects the transmitter, and never sends a break.
 4. **Bus-held-low fail-safe:** If RX sees `DATA` stuck low for more than 10 s (e.g., no 12 V supply or a bus short), the firmware automatically pauses TX and reports `bus_held_low: true`.
 
 ---

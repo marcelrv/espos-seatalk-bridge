@@ -55,7 +55,7 @@ Complete reference of SeaTalk 1 datagrams supported by `espos-seatalk-bridge`, t
 
 ### General decoder rules
 - Respects unit and validity bits that some other parsers ignore: metric flag in `00` (`Y & 4`), m/s flag in `11` (`0x80`), and validity/MPH flags in `26`.
-- Unknown datagram types are still passed to the raw RX callback and counted in diagnostics (never silently dropped).
+- Unknown datagram types are still counted on the **SeaTalk** page (never silently dropped).
 
 ### Heading fine correction (`53`, `89`, `9C`)
 Base angle is `(U & 3) * 90 + (VW & 0x3F) * 2 + corr` degrees. Per Knauf rev. 3.23:
@@ -64,7 +64,7 @@ Base angle is `(U & 3) * 90 + (VW & 0x3F) * 2 + corr` degrees. Per Knauf rev. 3.
 
 ### Lamp level (`30`)
 - **Decode:** the level is `(Y & 0xC) >> 2`, 0..3; the high nibble of byte 1 and the low bits of `Y` are ignored. The ST50 on the bench sends `30 70 0X` on each press of its light key (measured). Published on `environment.seatalk.lampLevel`; Signal K has no standard path for it.
-- **Encode** (`st_codec_encode_lamp()`): `30 00 0Y` with `Y` = level × 4 (`30 00 00` off, `30 00 04`, `30 00 08`, `30 00 0C`); a level outside 0..3 is refused. Byte 1 is `00`, Knauf's layout `X0` with `X` = 0.
+- **Encode:** `30 00 0Y` with `Y` = level × 4 (`30 00 00` off, `30 00 04`, `30 00 08`, `30 00 0C`); a level outside 0..3 is refused. Byte 1 is `00`, Knauf's layout `X0` with `X` = 0.
 - **Never sent periodically:** there is no send period (`p_30`) and the scheduler never sends `30`. It goes to the bus only once per Signal K PUT, with `lamp_put` on (off by default); `m_30` governs receiving only. See [lamp level](architecture.md#lamp-level-30) and [setting it from Signal K](getting-started.md#lamp-level-from-signal-k).
 - **Open bench question:** the ST50 sends `70` in byte 1, so `X` may be a device ID. Whether the ST50 and other instruments accept a `30` with `X` = 0 from another device, whether `X` must copy the ST50's `7`, and whether an instrument answers with its own `30` (which `auto` would then count as a native sender of `30`) is not yet checked.
 
@@ -89,7 +89,7 @@ Base angle is `(U & 3) * 90 + (VW & 0x3F) * 2 + corr` degrees. Per Knauf rev. 3.
   | −10 / +10 | `11 06 F9` / `11 08 F7` | `-10` / `10` |
   | Port / starboard tack (−1 −10 / +1 +10) | `11 21 DE` / `11 22 DD` | `steering.autopilot.actions.tack` = `"port"` / `"starboard"` |
 
-- The check byte is always computed (`st_codec_encode_ap_key()`), never copied: Knauf prints `60 DF` for one long press, which breaks the rule. Long presses, other combinations and hold-to-repeat codes are never sent.
+- The check byte is always computed, never copied: Knauf prints `60 DF` for one long press, which breaks the rule. Long presses, other combinations and hold-to-repeat codes are never sent.
 - **Received** `86` (a remote or a pilot head, `X` = 0, 1 or 2): logged and counted (`ap.rx_keys`, `ap.last_rx_key` in `/api/v1/seatalk`), never acted on or published. A complete one with a wrong length or check byte is counted as `ap.rx_bad` and dropped (a truncated one shows in the link diagnostics instead). `86` has no codec table entry (no slot, no `m_86`).
 
 ### Waypoint name (`82`) and navigation (`85`)
