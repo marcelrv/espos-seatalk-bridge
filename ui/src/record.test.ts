@@ -7,7 +7,7 @@ import { clock, group, isCaptureStatus, kb, statusLine, type CaptureStatus } fro
 const base: CaptureStatus = {
   state: "recording", bus_running: true, records: 1234, bytes: 38 * 1024, capacity: 256 * 1024, dropped: 0,
   left_out: 0, elapsed_s: 151, length_s: 300, keep: "first", tx: true, no_position: false, psram: true,
-  stop_reason: null, downloading: false, downloaded: false,
+  stop_reason: null, downloading: false, downloaded: false, id: 3,
 };
 
 void describe("record status line", () => {

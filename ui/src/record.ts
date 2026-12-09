@@ -22,6 +22,8 @@ export interface CaptureStatus {
   downloading: boolean;
   /** the current recording was streamed out completely */
   downloaded: boolean;
+  /** which recording this is: Start and Clear name it, so they never act on one this page did not show */
+  id: number;
 }
 
 /** The length choices: seconds, 0 = until stopped. */
@@ -32,7 +34,7 @@ export const LENGTHS: readonly { s: number; text: string }[] = [
   { s: 0, text: "until stopped" },
 ];
 
-const NUMBERS = ["records", "bytes", "capacity", "dropped", "left_out", "elapsed_s", "length_s"] as const;
+const NUMBERS = ["records", "bytes", "capacity", "dropped", "left_out", "elapsed_s", "length_s", "id"] as const;
 const BOOLS = ["bus_running", "tx", "no_position", "psram", "downloading", "downloaded"] as const;
 
 /** Every field the card uses is there, with its type. */

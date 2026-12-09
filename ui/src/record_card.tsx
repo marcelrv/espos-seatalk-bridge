@@ -79,11 +79,11 @@ export function RecordCard() {
   const unsaved = !!st && st.state === "stopped" && st.records > 0 && !st.downloaded;
   function start() {
     if (unsaved && !confirm("Start a new recording? The current one has not been downloaded and will be lost.")) return;
-    void act({ action: "start", length_s: length, keep, tx, no_position: noPos });
+    void act({ action: "start", length_s: length, keep, tx, no_position: noPos, ...(st ? { id: st.id } : {}) });
   }
   function clear() {
     if (unsaved && !confirm("Clear the recording? It has not been downloaded.")) return;
-    void act({ action: "clear" }, "Cleared: the memory is free again.");
+    void act({ action: "clear", ...(st ? { id: st.id } : {}) }, "Cleared: the memory is free again.");
   }
   function mark() {
     const sent = note;

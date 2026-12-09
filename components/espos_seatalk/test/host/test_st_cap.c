@@ -152,6 +152,28 @@ static void test_format_and_parse_round_trip(void)
     CHECK_EQ_INT(back.len, m.len);
     CHECK_EQ_MEM(back.b, "pressed +10?on the ST2000", m.len);
 
+    /* The note holds the decoded values, in instrument units. */
+    st_cap_rec_t w = {.kind = ST_CAP_RX, .len = sizeof DG_10, .t_ms = 112};
+    memcpy(w.b, DG_10, sizeof DG_10);
+    CHECK(st_cap_format(&w, line, sizeof line) > 0);
+    CHECK(strstr(line, "  wind_angle: wind_angle_apparent=7.5 deg\n") != NULL);
+    const uint8_t dg_lamp[] = {0x30, 0x70, 0x0C};
+    w.len = sizeof dg_lamp;
+    w.kind = ST_CAP_TX;
+    memcpy(w.b, dg_lamp, sizeof dg_lamp);
+    CHECK(st_cap_format(&w, line, sizeof line) > 0);
+    CHECK(strstr(line, "lamp: lamp_level=3\n") != NULL);
+    const uint8_t dg_bad[] = {0x10, 0x02, 0x00, 0x0F, 0x00}; /* a known type, wrong length */
+    w.len = sizeof dg_bad;
+    memcpy(w.b, dg_bad, sizeof dg_bad);
+    CHECK(st_cap_format(&w, line, sizeof line) > 0);
+    CHECK(strstr(line, "wind_angle: bad length\n") != NULL);
+    /* The longest line fits ST_CAP_LINE_MAX. */
+    st_cap_rec_t big = {.kind = ST_CAP_RX, .len = ST_CAP_MAX_BYTES, .t_ms = UINT32_MAX};
+    memset(big.b, 0xFF, sizeof big.b);
+    big.b[0] = 0x84;
+    CHECK(st_cap_format(&big, line, sizeof line) > 0);
+
     /* Too small a buffer: nothing written. */
     CHECK_EQ_INT(st_cap_format(&r, line, 10), 0);
     CHECK_EQ_INT(line[0], '\0');

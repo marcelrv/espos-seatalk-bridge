@@ -78,12 +78,13 @@ Is an instrument not working with the bridge: a datagram not decoded, a wrong va
 2. While it records, type what you do into **Marker** and press **Add marker** ("pressed +10 on the ST2000", "lamp to 3 on the ST60"). It adds a line to the file, so the press can be matched to the datagrams around it.
 3. Press **Stop**, then **Download**. You get `seatalk-<device>-<date>-<time>.txt`.
 
-The file is plain text: one line per datagram with the time in ms since the start, the kind, the bytes and the type's name; the bridge's and espOS's versions, the device name, the `seatalk` and `seatalk_hw` settings as they were at the start and the bus counters at the start and the end in the header. No Wi-Fi details, keys or Signal K token; look through it before you post it. Every datagram received is in it, also the ones the bridge cannot decode, and the incomplete ones and the ones with a doubtful byte:
+The file is plain text: one line per datagram with the time in ms since the start, the kind, the bytes, and the type's name with what the bridge decodes from it (in degrees, knots, nautical miles, metres and °C); the bridge's and espOS's versions, the device name, the `seatalk` and `seatalk_hw` settings as they were at the start and the bus counters at the start and the end in the header. No Wi-Fi details, keys or Signal K token; look through it before you post it. Every datagram received is in it, also the ones the bridge cannot decode, and the incomplete ones and the ones with a doubtful byte:
 
 ```text
 # ms      dir    bytes                          note
-0         RX     84 C6 07 00 00 00 00 00 08    autopilot_status
-236       TX     20 01 52 00                   stw
+0         RX     10 01 02 92                   wind_angle: wind_angle_apparent=-31.0 deg
+120       RX     85 F6 FF 22 B2 41 4F 00 B0    waypoint_nav: cross_track_error=-40.950 nm, waypoint_bearing_magnetic=197.0 deg, waypoint_distance=105.100 nm
+236       TX     20 01 52 00                   stw: speed_through_water=8.20 kn
 240       COL    20 01                         collision
 410       INC    85 06                         incomplete (cut off)
 2210      MARK   pressed +10 on the ST2000

@@ -8,6 +8,7 @@
 
 #include <ctype.h>
 #include <inttypes.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -134,6 +135,7 @@ const char *st_cap_columns(void)
     return "# ms      dir    bytes                          note\n";
 }
 
+/* The note of a line that is not a whole datagram. */
 static const char *note_of(const st_cap_rec_t *r)
 {
     switch (r->kind) {
@@ -141,44 +143,135 @@ static const char *note_of(const st_cap_rec_t *r)
     case ST_CAP_NOECHO: return "no echo";
     case ST_CAP_FLAG: return "doubtful byte";
     case ST_CAP_INC: return "incomplete (cut off)";
+    default: return "";
+    }
+}
+
+/* Bounded writer into the caller's buffer: once something does not fit,
+ * the line is lost (st_cap_format() returns 0). */
+typedef struct {
+    char *buf;
+    size_t n, o;
+    bool full;
+} out_t;
+
+static void put_s(out_t *w, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void put_s(out_t *w, const char *fmt, ...)
+{
+    if (w->full) {
+        return;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    const int k = vsnprintf(w->buf + w->o, w->n - w->o, fmt, ap);
+    va_end(ap);
+    if (k < 0 || (size_t)k >= w->n - w->o) {
+        w->full = true;
+        return;
+    }
+    w->o += (size_t)k;
+}
+
+/* One decoded value in a unit people read off an instrument: angles in
+ * degrees, speeds in knots, logs and distances in nautical miles,
+ * temperatures in degrees C (the codec's values are SI). */
+static void put_value(out_t *w, const st_value_t *v)
+{
+    put_s(w, "%s=", st_quantity_name(v->q));
+    switch (v->kind) {
+    case ST_V_CODE: put_s(w, "%" PRId32, v->code); return;
+    case ST_V_TEXT: put_s(w, "\"%s\"", v->text); return;
+    case ST_V_DATE: put_s(w, "%04u-%02u-%02u", v->date.year, v->date.month, v->date.day); return;
+    case ST_V_TIME: put_s(w, "%02u:%02u:%02u", v->time.hour, v->time.min, v->time.sec); return;
     default: break;
     }
-    const st_dgram_info_t *info = r->len ? st_codec_info(r->b[0]) : NULL;
-    return info && info->name ? info->name : "unknown";
+    const double x = v->value;
+    switch (v->q) {
+    case ST_Q_WIND_ANGLE_APPARENT:
+    case ST_Q_COURSE_OVER_GROUND_MAGNETIC:
+    case ST_Q_HEADING_MAGNETIC:
+    case ST_Q_RUDDER_ANGLE:
+    case ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC:
+    case ST_Q_MAGNETIC_VARIATION:
+    case ST_Q_WAYPOINT_BEARING_TRUE:
+    case ST_Q_WAYPOINT_BEARING_MAGNETIC: put_s(w, "%.1f deg", x * (180.0 / 3.14159265358979323846)); return;
+    case ST_Q_WIND_SPEED_APPARENT:
+    case ST_Q_SPEED_THROUGH_WATER:
+    case ST_Q_SPEED_OVER_GROUND: put_s(w, "%.2f kn", x * 3600.0 / 1852.0); return;
+    case ST_Q_TRIP_LOG:
+    case ST_Q_TOTAL_LOG:
+    case ST_Q_CROSS_TRACK_ERROR:
+    case ST_Q_WAYPOINT_DISTANCE: put_s(w, "%.3f nm", x / 1852.0); return;
+    case ST_Q_DEPTH_BELOW_TRANSDUCER: put_s(w, "%.2f m", x); return;
+    case ST_Q_WATER_TEMPERATURE: put_s(w, "%.1f C", x - 273.15); return;
+    case ST_Q_LATITUDE:
+    case ST_Q_LONGITUDE:
+    case ST_Q_LATITUDE_RAW:
+    case ST_Q_LONGITUDE_RAW:
+    case ST_Q_WAYPOINT_DEF_LATITUDE:
+    case ST_Q_WAYPOINT_DEF_LONGITUDE: put_s(w, "%.5f deg", x); return;
+    default: put_s(w, "%g", x); return;
+    }
+}
+
+/* The note of a datagram that went through (RX, TX): the type's name and
+ * what the codec decodes from it. */
+static void put_decoded(out_t *w, const st_cap_rec_t *r)
+{
+    const st_dgram_info_t *info = st_codec_info(r->b[0]);
+    put_s(w, "%s", info && info->name ? info->name : "unknown");
+    st_decoded_t dec;
+    const st_dec_status_t ds = st_codec_decode(r->b, r->len, &dec);
+    if (ds == ST_DEC_BAD_LENGTH) {
+        put_s(w, ": bad length");
+        return;
+    }
+    if (ds != ST_DEC_OK) {
+        return;
+    }
+    for (uint8_t i = 0; i < dec.n && i < ST_DEC_MAX_VALUES; i++) {
+        put_s(w, i ? ", " : ": ");
+        put_value(w, &dec.v[i]);
+    }
+    if (dec.flags) {
+        put_s(w, "%sflags=0x%04" PRIX32, dec.n ? ", " : ": ", dec.flags);
+    }
 }
 
 size_t st_cap_format(const st_cap_rec_t *r, char *buf, size_t n)
 {
-    char line[ST_CAP_LINE_MAX];
-    int o = snprintf(line, sizeof line, "%-9" PRIu32 " %-6s ", r->t_ms, st_cap_kind_name(r->kind));
-    if (r->kind == ST_CAP_MARK) {
-        /* The note as text; anything not printable becomes '?' so the line stays one line. */
-        for (uint8_t i = 0; i < r->len && o < (int)sizeof line - 2; i++) {
-            const uint8_t ch = r->b[i];
-            line[o++] = ch >= 0x20 && ch < 0x7F ? (char)ch : '?';
-        }
-        line[o++] = '\n';
-        line[o] = '\0';
-    } else {
-        const int start = o;
-        for (uint8_t i = 0; i < r->len; i++) {
-            o += snprintf(line + o, sizeof line - (size_t)o, i ? " %02X" : "%02X", r->b[i]);
-        }
-        /* Pad the bytes column; always at least two spaces before the note (st_cap_parse). */
-        int pad = 30 - (o - start);
-        if (pad < 2) {
-            pad = 2;
-        }
-        o += snprintf(line + o, sizeof line - (size_t)o, "%*s%s\n", pad, "", note_of(r));
-    }
-    if (o < 0 || (size_t)o >= n) {
-        if (n) {
-            buf[0] = '\0';
-        }
+    out_t w = {.buf = buf, .n = n};
+    if (!n) {
         return 0;
     }
-    memcpy(buf, line, (size_t)o + 1);
-    return (size_t)o;
+    buf[0] = '\0';
+    put_s(&w, "%-9" PRIu32 " %-6s ", r->t_ms, st_cap_kind_name(r->kind));
+    if (r->kind == ST_CAP_MARK) {
+        /* The note as text; anything not printable becomes '?' so the line stays one line. */
+        for (uint8_t i = 0; i < r->len; i++) {
+            const uint8_t ch = r->b[i];
+            put_s(&w, "%c", ch >= 0x20 && ch < 0x7F ? (char)ch : '?');
+        }
+    } else {
+        const size_t start = w.o;
+        for (uint8_t i = 0; i < r->len; i++) {
+            put_s(&w, i ? " %02X" : "%02X", r->b[i]);
+        }
+        /* Pad the bytes column; always at least two spaces before the note (st_cap_parse). */
+        const size_t used = w.o - start;
+        put_s(&w, "%*s", used < 28 ? (int)(30 - used) : 2, "");
+        if ((r->kind == ST_CAP_RX || r->kind == ST_CAP_TX) && r->len) {
+            put_decoded(&w, r);
+        } else {
+            put_s(&w, "%s", note_of(r));
+        }
+    }
+    put_s(&w, "\n");
+    if (w.full) {
+        buf[0] = '\0';
+        return 0;
+    }
+    return w.o;
 }
 
 static int hexval(char ch)

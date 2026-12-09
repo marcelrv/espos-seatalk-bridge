@@ -92,9 +92,12 @@ bool st_cap_is_position(uint8_t cmd);
 
 /* One record as one text line with '\n', NUL terminated. Returns its length,
  * or 0 when it does not fit in n (ST_CAP_LINE_MAX always fits). The note
- * column is the decoder's name of the type (or "unknown"), so the file stays
- * small and says nothing about values. */
-#define ST_CAP_LINE_MAX 900u
+ * column of RX and TX lines holds the type's name and the values the codec
+ * decodes from it, in the units an instrument shows (deg, kn, nm, m, C):
+ * "wind_angle: wind_angle_apparent=15.0 deg"; other lines say what
+ * happened ("collision", "incomplete (cut off)"). Made only when the
+ * recording is read, never on the bus task. */
+#define ST_CAP_LINE_MAX 1400u
 size_t st_cap_format(const st_cap_rec_t *r, char *buf, size_t n);
 
 /* The column titles, as a comment line for the file header. */
