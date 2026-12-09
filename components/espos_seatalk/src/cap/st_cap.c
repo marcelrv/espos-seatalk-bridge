@@ -344,8 +344,8 @@ bool st_cap_parse(const char *line, st_cap_rec_t *out)
         }
         out->b[out->len++] = (uint8_t)(hi << 4 | lo);
         p += 2;
-        if (p[0] != ' ' || p[1] == ' ') {
-            break;
+        if (p[0] != ' ' || p[1] == ' ' || p[1] == '\0' || p[1] == '\n' || p[1] == '\r') {
+            break; /* end of line, a trailing space, or two spaces before the note */
         }
         p++;
     }
