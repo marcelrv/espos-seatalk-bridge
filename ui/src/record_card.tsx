@@ -88,7 +88,7 @@ export function RecordCard() {
   function mark() {
     const sent = note;
     // Clear only the note that was sent; keep it when the marker was refused.
-    void act({ action: "mark", note: sent.trim() }, "Marker added.").then((ok) => { if (ok) setNote((n) => (n === sent ? "" : n)); });
+    void act({ action: "mark", note: sent.trim(), ...(st ? { id: st.id } : {}) }, "Marker added.").then((ok) => { if (ok) setNote((n) => (n === sent ? "" : n)); });
   }
 
   const canDownload = !!st && st.state === "stopped" && !st.downloading;
@@ -129,9 +129,9 @@ export function RecordCard() {
       <div class="row">
         <button class="primary" disabled={busy || recording || !st?.bus_running || st.downloading} onClick={start}
           title={st && !st.bus_running ? "the SeaTalk bus is not running" : undefined}>Start</button>
-        <button disabled={busy || !recording} onClick={() => void act({ action: "stop" })}>Stop</button>
+        <button disabled={busy || !recording} onClick={() => void act({ action: "stop", ...(st ? { id: st.id } : {}) })}>Stop</button>
         {canDownload
-          ? <a class="button" href={`${BASE}${PATH}`} download>Download</a>
+          ? <a class="button" href={`${BASE}${PATH}?id=${st.id}`} download>Download</a>
           : <button disabled title="Stop the recording first">Download</button>}
         <button disabled={busy || !st || st.state !== "stopped" || st.downloading} onClick={clear}>Clear</button>
         {st && (

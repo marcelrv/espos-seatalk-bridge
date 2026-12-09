@@ -245,7 +245,7 @@ The bus recording behind the **Record bus traffic** card (`main/st_capture.c`). 
   - `{"action":"start","length_s":300,"keep":"first","tx":true,"no_position":false}` starts a new recording and throws away the previous one (its buffer is reused). `length_s` is whole seconds, at most 86400, or 0 for until stopped (which still ends after 46 days, before the ms timestamps wrap); `keep` is `first` (stop when full) or `latest` (drop the oldest); `tx` includes what the bridge sends and its collisions; `no_position` leaves out `50`, `51`, `58`, `82`, `9E`, `A1` and `A2`. The values shown are the defaults. 409 when the bus is not running or a download is running, 507 when there is not enough free memory.
   - `{"action":"mark","note":"pressed +10"}` adds a marker (up to 64 printable characters) while recording; 409 when it was not stored (not recording, or the buffer is full).
   - `{"action":"stop"}` and `{"action":"clear"}` (frees the memory; 409 while a download runs).
-  - Start and Clear take an optional `"id"`: the `id` of the recording the caller looked at. When another client started a new one since, they are refused with 409 `changed`, so a confirmation never applies to a recording the caller did not see. The web UI always sends it.
+  - Every action takes an optional `"id"` (the download `?id=<n>`): the `id` of the recording the caller looked at. When another client started a new one since, the action is refused with 409 `changed`, so a confirmation never applies to a recording the caller did not see. The web UI always sends it.
   - The body must be one JSON object and nothing after it.
 - `GET /api/v1/seatalk/capture/status` (every POST answers with it too):
 

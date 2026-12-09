@@ -127,11 +127,10 @@ static bool length_over_locked(int64_t now_us)
  * lands in the next one. Not stored: not recording, a TX record while sent
  * datagrams are left out, an event from before the start, a position
  * datagram while position is left out (counted), or the buffer is full. */
-static bool add(st_cap_kind_t kind, int64_t t_us, const uint8_t *b, uint8_t len)
+static bool add_locked(st_cap_kind_t kind, int64_t t_us, const uint8_t *b, uint8_t len)
 {
     const bool tx = kind == ST_CAP_TX || kind == ST_CAP_COL || kind == ST_CAP_NOECHO;
     bool stored = false;
-    LOCK();
     if (s_state == CAP_RECORDING && !length_over_locked(esp_timer_get_time()) && !(tx && !s_with_tx) &&
         t_us >= s_start_us) {
         if (kind != ST_CAP_MARK && s_no_position && len && st_cap_is_position(b[0])) {
@@ -143,6 +142,13 @@ static bool add(st_cap_kind_t kind, int64_t t_us, const uint8_t *b, uint8_t len)
             }
         }
     }
+    return stored;
+}
+
+static bool add(st_cap_kind_t kind, int64_t t_us, const uint8_t *b, uint8_t len)
+{
+    LOCK();
+    const bool stored = add_locked(kind, t_us, b, len);
     UNLOCK();
     return stored;
 }
@@ -274,10 +280,10 @@ static esp_err_t handle_status(httpd_req_t *req)
     return send_status(req);
 }
 
-/* The page names the recording it saw ("id" from the status) when it
- * replaces or clears it: refused when another page started a new one since,
- * so a confirmation never applies to a recording it did not show. Under the
- * lock; true when there is no "id" or it matches. */
+/* The page names the recording it saw ("id" from the status) with every
+ * action on it (start, stop, mark, clear, download): refused when another
+ * page started a new one since, so nothing applies to a recording it did
+ * not show. Under the lock; true when there is no "id" or it matches. */
 static bool same_recording_locked(const cJSON *j)
 {
     const cJSON *id = cJSON_GetObjectItem(j, "id");
@@ -382,8 +388,15 @@ static esp_err_t do_mark(httpd_req_t *req, const cJSON *j)
         const unsigned char ch = (unsigned char)*p;
         text[n++] = ch >= 0x20 && ch < 0x7F ? ch : '?';
     }
-    /* Checked and stored under one lock (add()): success only when it is in the buffer. */
-    if (!add(ST_CAP_MARK, esp_timer_get_time(), text, n)) {
+    /* Checked and stored under one lock: success only when it is in the buffer. */
+    LOCK();
+    const bool changed = !same_recording_locked(j);
+    const bool stored = !changed && add_locked(ST_CAP_MARK, esp_timer_get_time(), text, n);
+    UNLOCK();
+    if (changed) {
+        return send_changed(req);
+    }
+    if (!stored) {
         return espos_httpd_send_error(req, "409 Conflict", "not_recording",
                                       "not recording (or the buffer is full): the marker was not added");
     }
@@ -417,11 +430,12 @@ static esp_err_t handle_post(httpd_req_t *req)
         err = do_mark(req, j);
     } else if (strcmp(action->valuestring, "stop") == 0) {
         LOCK();
-        if (s_state == CAP_RECORDING && !length_over_locked(esp_timer_get_time())) {
+        const bool changed = !same_recording_locked(j);
+        if (!changed && s_state == CAP_RECORDING && !length_over_locked(esp_timer_get_time())) {
             stop_locked("stopped", esp_timer_get_time());
         }
         UNLOCK();
-        err = send_status(req);
+        err = changed ? send_changed(req) : send_status(req);
     } else if (strcmp(action->valuestring, "clear") == 0) {
         LOCK();
         const bool busy = s_reading, changed = !same_recording_locked(j);
@@ -580,9 +594,34 @@ static esp_err_t out_header(httpd_req_t *req, const char *host)
     return err;
 }
 
+/* ?id=<n> on the download: the recording the page showed (optional). */
+static bool query_id(httpd_req_t *req, bool *have, uint32_t *id)
+{
+    char q[32], v[16];
+    *have = false;
+    if (httpd_req_get_url_query_str(req, q, sizeof q) != ESP_OK ||
+        httpd_query_key_value(q, "id", v, sizeof v) != ESP_OK) {
+        return true;
+    }
+    char *end;
+    const unsigned long n = strtoul(v, &end, 10);
+    *have = true;
+    *id = (uint32_t)n;
+    return end != v && *end == '\0';
+}
+
 static esp_err_t handle_download(httpd_req_t *req)
 {
+    bool have_id;
+    uint32_t want_id = 0;
+    if (!query_id(req, &have_id, &want_id)) {
+        return espos_httpd_send_error(req, "400 Bad Request", "bad_request", "id: a number");
+    }
     LOCK();
+    if (have_id && want_id != s_id) {
+        UNLOCK();
+        return send_changed(req);
+    }
     length_over_locked(esp_timer_get_time());
     const char *refuse = s_state == CAP_RECORDING ? "stop the recording first"
                          : s_state == CAP_IDLE   ? "nothing recorded"
