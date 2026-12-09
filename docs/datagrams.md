@@ -17,7 +17,7 @@ Complete reference of SeaTalk 1 datagrams supported by `espos-seatalk-bridge`, t
 | **`11`** | `11 01 XX 0Y` | Apparent wind speed (`(XX&0x7F) + Y/10` kn; `0x80` = m/s) | `environment.wind.speedApparent` | ↔ | 500 ms | ✓ |
 | **`20`** | `20 01 XX XX` | Speed through water (`XXXX/10` kn) | `navigation.speedThroughWater` | ↔ | 1000 ms | ✓ |
 | **`21`** | `21 02 XX XX 0X` | Trip log (`XXXXX/100` nm) | `navigation.trip.log` | ↔ | 5000 ms | ✓ |
-| **`22`** | `22 02 XX XX 00` | Total log (`XXXX/10` nm) | `navigation.log` | ↔ | 5000 ms | ✓ |
+| **`22`** | `22 02 XX XX 00` | Total log (`XXXX/10` nm; not sent above 6553.5 nm; `25` carries a larger total, but only together with a fresh trip log) | `navigation.log` | ↔ | 5000 ms | ✓ |
 | **`23`** | `23 Z1 XX YY` | Water temperature (whole °C / °F) | `environment.water.temperature` | ↔ | 5000 ms | – |
 | **`25`** | `25 Z4 XX YY UU VV AW` | Total log (`/10` nm) + trip log (`/100` nm) | `navigation.log`, `navigation.trip.log` | ↔ | 5000 ms | ✓ |
 | **`26`** | `26 04 XX XX YY YY DE` | Precise STW (`/100` kn, current & average) | `navigation.speedThroughWater` | ↔ | 2000 ms | ✓ |

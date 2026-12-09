@@ -989,6 +989,9 @@ uint8_t st_codec_encode_ex(uint8_t cmd, st_value_get_fn get, st_text_get_fn get_
     }
     case 0x22:
         NEED(ST_Q_TOTAL_LOG, a);
+        /* Above 6553.5 nm 22 cannot carry the total: not sent rather than a
+         * clamped (too low) value; 25 carries it. */
+        if (!(a / ST_NM_M * 10.0 < 65535.5)) return 0;
         out[1] = 0x02;
         put16(&out[2], clampu(a / ST_NM_M * 10.0, 0xFFFF));
         out[4] = 0x00;

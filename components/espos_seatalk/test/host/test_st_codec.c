@@ -119,6 +119,14 @@ static void test_static_boat_vectors(void)
     EXPECT_BYTES(0x23, ST_Q_WATER_TEMPERATURE, 18.5 + KELVIN, wt23);
     EXPECT_BYTES(0x21, ST_Q_TRIP_LOG, 12.34 * NM, trip);
     EXPECT_BYTES(0x22, ST_Q_TOTAL_LOG, 1234.5 * NM, total);
+    {
+        /* 22 tops out at 6553.5 nm: beyond it nothing is sent (25 carries it) */
+        static const uint8_t top[] = {0x22, 0x02, 0xFF, 0xFF, 0x00};
+        uint8_t o22[18];
+        EXPECT_BYTES(0x22, ST_Q_TOTAL_LOG, 6553.5 * NM, top);
+        CHECK_EQ_INT(enc1(0x22, ST_Q_TOTAL_LOG, 6553.6 * NM, o22), 0);
+        CHECK_EQ_INT(enc1(0x22, ST_Q_TOTAL_LOG, 100000.0 * NM, o22), 0);
+    }
     EXPECT_BYTES(0x52, ST_Q_SPEED_OVER_GROUND, 6.2 * KN, sog);
     EXPECT_BYTES(0x53, ST_Q_COURSE_OVER_GROUND_MAGNETIC, 123 * DEG, cog);
     EXPECT_BYTES(0x53, ST_Q_COURSE_OVER_GROUND_MAGNETIC, 234 * DEG, h53);
