@@ -54,7 +54,7 @@ The **Status** page, the first page you see, has a **SeaTalk** card below the Wi
 
 The **SeaTalk** tab gives you the complete picture on one screen: the bus state, a live table with one row per datagram type, per-path Signal K counts, and a summary of your bridge and hardware settings at the bottom.
 
-In the top menu bar, a coloured **status dot** next to **SeaTalk** shows live bus activity from any page: **green** = receiving and sending, **blue** = receiving only, **violet** = sending only, **yellow** = idle, sending paused or no echo, **red** = bus stopped, bus held low, the board hears nothing on the bus, or status unavailable (hover or focus the tab for the exact reason).
+In the top menu bar, a coloured **status dot** next to **SeaTalk** shows live bus activity from any page: **green** = traffic on the bus (receiving, with or without sending), **blue** = sending only, **yellow** = idle, sending paused or no echo, **red** = bus stopped, bus held low, the board hears nothing on the bus, or status unavailable (hover or focus the tab for the exact reason).
 
 ![Live SeaTalk overview tab showing per-datagram status](images/seatalk-tab.png)
 

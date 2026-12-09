@@ -1,8 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 Marcel Verpaalen */
 /* SPDX-License-Identifier: Apache-2.0 */
 /* The SeaTalk page (seatalk.tsx) and nav-bar dot (bus.ts), on top of espOS's style.css. */
-:root { --st-tx: #7950f2; }
-@media (prefers-color-scheme: dark) { :root { --st-tx: #9775fa; } }
 
 /* SeaTalk bus activity dot next to the SeaTalk tab, matching espOS's .dot on WiFi and SignalK. */
 header.top nav a[data-st-bus] { position: relative; }
@@ -30,9 +28,10 @@ header.top nav a[data-st-tip]:focus-visible::before {
   pointer-events: none;
   z-index: 3;
 }
-header.top nav a[data-st-bus="both"]::after { background: var(--ok); }
-header.top nav a[data-st-bus="rx"]::after { background: var(--accent); }
-header.top nav a[data-st-bus="tx"]::after { background: var(--st-tx); }
+/* Traffic on the bus is green, with or without sending; the tooltip tells which (#68). */
+header.top nav a[data-st-bus="both"]::after,
+header.top nav a[data-st-bus="rx"]::after { background: var(--ok); }
+header.top nav a[data-st-bus="tx"]::after { background: var(--accent); }
 header.top nav a[data-st-bus="warn"]::after,
 header.top nav a[data-st-bus="idle"]::after { background: var(--warn); }
 header.top nav a[data-st-bus="fault"]::after { background: var(--bad); }

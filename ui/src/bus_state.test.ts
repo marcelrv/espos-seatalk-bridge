@@ -86,7 +86,18 @@ void describe("updateActivity", () => {
   void it("handles counter resets after device reboot", () => {
     const t = createTracker();
     updateActivity(t, { rx_datagrams: 500, tx_ok: 200 }, 1000);
-    // Rebooted: RX already saw 2 datagrams, TX is at 0.
-    assert.deepEqual(updateActivity(t, { rx_datagrams: 2, tx_ok: 0 }, 4000), { rx: true, tx: false, baseline: false });
+    // Rebooted: RX already saw 2 datagrams, TX is at 0. When they came is unknown.
+    assert.deepEqual(updateActivity(t, { rx_datagrams: 2, tx_ok: 0 }, 4000), { rx: false, tx: false, baseline: false });
+    assert.deepEqual(updateActivity(t, { rx_datagrams: 5, tx_ok: 0 }, 7000), { rx: true, tx: false, baseline: false });
+  });
+
+  void it("does not mark TX after a restart that left tx_ok above 0 (#68)", () => {
+    const t = createTracker();
+    updateActivity(t, { rx_datagrams: 900, tx_ok: 40 }, 1000);
+    // Sent two datagrams at boot, nothing since: only RX moves.
+    assert.deepEqual(updateActivity(t, { rx_datagrams: 30, tx_ok: 2 }, 4000), { rx: false, tx: false, baseline: false });
+    for (let i = 1; i <= 5; i++) {
+      assert.deepEqual(updateActivity(t, { rx_datagrams: 30 + 27 * i, tx_ok: 2 }, 4000 + 3000 * i), { rx: true, tx: false, baseline: false });
+    }
   });
 });
