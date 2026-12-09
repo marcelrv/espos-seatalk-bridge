@@ -37,8 +37,8 @@ To use the bridge you need an **ESP32** (rev 3+, e.g. ESP32-WROOM-32E) or **ESP3
 | **Red, solid** | No Wi-Fi connection |
 | **Orange, solid** | Wi-Fi connected, waiting for Signal K |
 | **Red, blinking** | SeaTalk bus fault (held low, can't hear the bus, or failed to start) |
-| **Yellow, solid** | Signal K connected, no SeaTalk bus traffic (5 s) |
-| **Green, solid** | Signal K connected and SeaTalk bus data flowing |
+| **Yellow, solid** | Signal K connected, but nothing on the SeaTalk bus for 5 min, or sends without an echo |
+| **Green, solid** | Signal K connected and SeaTalk bus data flowing (received, or own sends confirmed by their echo) |
 | **Dim white, solid** | Starting up (the app has not decided the state yet); stays on only if start-up hangs |
 | **Off** | Restarting, or no power. An orderly restart (OTA, settings, watchdog, web UI) turns the LED off; after a crash or hardware reset it is cleared at start-up |
 

@@ -36,7 +36,6 @@ static const char *TAG = "st_status_led";
 #define CFG_NS "seatalk_hw"
 #define TICK_MS 250
 #define BLINK_TICKS 2           /* on 500 ms, off 500 ms */
-#define BUS_DATA_WINDOW_MS 5000 /* data this recently counts as flowing */
 #define DEFAULT_BRIGHTNESS 5
 
 static led_strip_handle_t s_strip;
@@ -47,8 +46,7 @@ static bool s_fault_at_start;
 static int s_brightness = DEFAULT_BRIGHTNESS;
 static int s_last_brightness = -1;
 static uint32_t s_tick;
-static uint32_t s_last_foreign_bytes;
-static int64_t s_last_data_ms;
+static st_led_activity_t s_activity;
 static bool s_sent_valid;
 static uint8_t s_sent[3];
 /* Held for each LED update; the shutdown handler takes it and never gives it
@@ -179,11 +177,7 @@ static void gather(st_led_inputs_t *in, int64_t now_ms)
     if (s_bus_running) {
         st_core_stats_t cs;
         st_core_get_stats(&cs);
-        if (cs.link.foreign_bytes != s_last_foreign_bytes) {
-            s_last_foreign_bytes = cs.link.foreign_bytes;
-            s_last_data_ms = now_ms;
-        }
-        in->bus_data = s_last_data_ms != 0 && (now_ms - s_last_data_ms) < BUS_DATA_WINDOW_MS;
+        in->bus_data = st_led_bus_activity(&s_activity, cs.link.foreign_bytes, cs.tx_ok, cs.no_echo_pause, now_ms);
         if (cs.bus_held_low || cs.deaf) {
             in->bus_fault = true;
         }
