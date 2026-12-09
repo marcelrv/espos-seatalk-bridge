@@ -53,3 +53,15 @@ tr.st-row-changed td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
 .st-scroll { overflow-x: auto; }
 .st-sk th, .st-sk td { white-space: nowrap; }
 .st-sk td:not(:first-child), .st-sk th:not(:first-child) { text-align: right; }
+
+/* Mass update (#62): a checkbox column and the bar above the table. */
+.st-types th.st-sel, .st-types td.st-sel { width: 1.5rem; min-width: 0; padding-right: 0; }
+tr.st-row-sel td { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.st-mass { margin: .25rem 0 .75rem; }
+.st-types td.st-sel + td { white-space: normal; min-width: 9rem; }
+
+/* SeaTalk card on the Status page (status_card.tsx), below espOS's cards. */
+.st-status { margin-top: 1rem; }
+.st-warnings { margin: .5rem 0 0; padding-left: 1.2rem; }
+.st-warnings li::marker { content: "⚠  "; color: var(--warn); }
+.st-warnings li.bad::marker { color: var(--bad); }
