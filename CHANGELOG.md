@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.9.0](https://github.com/marcelrv/espos-seatalk-bridge/compare/v0.8.0...v0.9.0) (2026-12-09)
+
+
+### ⚠ BREAKING CHANGES
+
+* after an update, a bridge starts sending 21, 22, 23, 26, 50, 51, 54, 56, 82, 85, 99 and 9C whenever Signal K has the value and no other device on the bus sends it. This includes GPS position, time and date, magnetic variation, and waypoint navigation for an autopilot in Track mode. A send period you changed yourself keeps its value. To keep a type off the bus, set its mode to to_sk or off, or its send period to 0.
+
+### Added
+
+* record SeaTalk bus traffic from the web UI for bug reports ([#56](https://github.com/marcelrv/espos-seatalk-bridge/issues/56)) ([#75](https://github.com/marcelrv/espos-seatalk-bridge/issues/75)) ([f1f0ba8](https://github.com/marcelrv/espos-seatalk-bridge/commit/f1f0ba802bf6ad4f83f22b444783b76bea6df2db))
+* send every sendable datagram type by default ([#72](https://github.com/marcelrv/espos-seatalk-bridge/issues/72)) ([bb2ed54](https://github.com/marcelrv/espos-seatalk-bridge/commit/bb2ed540892620f7828a98e2b389ca78b19e0d75))
+
+
+### Fixed
+
+* bump espOS to v0.39.0 ([#76](https://github.com/marcelrv/espos-seatalk-bridge/issues/76)) ([2d4d397](https://github.com/marcelrv/espos-seatalk-bridge/commit/2d4d397a72b1be26e3c21e0a9e94e66d0e33a1b3))
+* **led:** green for a board that only sends; 5 min bus data window ([#74](https://github.com/marcelrv/espos-seatalk-bridge/issues/74)) ([07421c6](https://github.com/marcelrv/espos-seatalk-bridge/commit/07421c6dfe5a6aabae2d3fc31a0c48ac9ffbe440)), closes [#73](https://github.com/marcelrv/espos-seatalk-bridge/issues/73)
+* **ui:** one green for bus traffic in the menu dot; no TX after a restart ([#69](https://github.com/marcelrv/espos-seatalk-bridge/issues/69)) ([3f4628b](https://github.com/marcelrv/espos-seatalk-bridge/commit/3f4628ba6b1df745bebd908219c211bde1d95d1f)), closes [#68](https://github.com/marcelrv/espos-seatalk-bridge/issues/68)
+
 ## [0.8.0](https://github.com/marcelrv/espos-seatalk-bridge/compare/v0.7.1...v0.8.0) (2026-12-09)
 
 
