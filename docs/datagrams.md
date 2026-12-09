@@ -3,7 +3,7 @@
 Complete reference of SeaTalk 1 datagrams supported by `espos-seatalk-bridge`, their Signal K mappings, default send periods, and verification status.
 
 - **Direction:** `↔` = decode (bus → Signal K) and encode (Signal K → bus); `→ SK` = decode only.
-- **Default TX period:** `0` means **opt-in** (received automatically in `auto` mode, not transmitted onto the bus unless you set a non-zero send period in **Config → SeaTalk bridge**).
+- **Default TX period:** how often the bridge sends the type while Signal K has a fresh value for it. Every type the bridge can send is sent by default (mode `auto` holds it back while another device on the bus sends it). To stop sending one, set its mode to `off` or `to_sk`, or its send period (`p_XX`) to `0`, in **Config → SeaTalk bridge**. `–` means the type is never sent periodically.
 - **ST50 ✓:** Encoder output verified on a real Raymarine ST50 Multi display on the bench.
 
 ---
@@ -16,34 +16,34 @@ Complete reference of SeaTalk 1 datagrams supported by `espos-seatalk-bridge`, t
 | **`10`** | `10 01 XX YY` | Apparent wind angle (`XXYY/2` °, big-endian) | `environment.wind.angleApparent` | ↔ | 500 ms | ✓ |
 | **`11`** | `11 01 XX 0Y` | Apparent wind speed (`(XX&0x7F) + Y/10` kn; `0x80` = m/s) | `environment.wind.speedApparent` | ↔ | 500 ms | ✓ |
 | **`20`** | `20 01 XX XX` | Speed through water (`XXXX/10` kn) | `navigation.speedThroughWater` | ↔ | 1000 ms | ✓ |
-| **`21`** | `21 02 XX XX 0X` | Trip log (`XXXXX/100` nm) | `navigation.trip.log` | ↔ | 0 (opt-in) | ✓ |
-| **`22`** | `22 02 XX XX 00` | Total log (`XXXX/10` nm) | `navigation.log` | ↔ | 0 (opt-in) | ✓ |
-| **`23`** | `23 Z1 XX YY` | Water temperature (whole °C / °F) | `environment.water.temperature` | ↔ | 0 (opt-in) | – |
+| **`21`** | `21 02 XX XX 0X` | Trip log (`XXXXX/100` nm) | `navigation.trip.log` | ↔ | 5000 ms | ✓ |
+| **`22`** | `22 02 XX XX 00` | Total log (`XXXX/10` nm) | `navigation.log` | ↔ | 5000 ms | ✓ |
+| **`23`** | `23 Z1 XX YY` | Water temperature (whole °C / °F) | `environment.water.temperature` | ↔ | 5000 ms | – |
 | **`25`** | `25 Z4 XX YY UU VV AW` | Total log (`/10` nm) + trip log (`/100` nm) | `navigation.log`, `navigation.trip.log` | ↔ | 5000 ms | ✓ |
-| **`26`** | `26 04 XX XX YY YY DE` | Precise STW (`/100` kn, current & average) | `navigation.speedThroughWater` | ↔ | 0 (opt-in) | ✓ |
+| **`26`** | `26 04 XX XX YY YY DE` | Precise STW (`/100` kn, current & average) | `navigation.speedThroughWater` | ↔ | 2000 ms | ✓ |
 | **`27`** | `27 01 XX XX` | Water temperature (`(XXXX − 100)/10` °C) | `environment.water.temperature` | ↔ | 5000 ms | ✓ |
 | **`30`** | `30 X0 0Y` | Instrument lamp level: `Y` = `0` L0 (off), `4` L1, `8` L2, `C` L3 (`ST50` sends `30 70 0X`) | `environment.seatalk.lampLevel` *(bridge-specific, 0..3)* | → SK; → bus once on a Signal K PUT (opt-in, `lamp_put`) | – *(never periodic)* | RX ✓ |
 | **`36`** | `36 00 01` | Cancel man overboard | clears `notifications.mob` | → SK | – | – |
-| **`50`** | `50 Z2 XX YY YY` | Latitude (`XX`° + `(YYYY&0x7FFF)/100`', bit 15 = S) | `navigation.position` *(paired with `51`)* | ↔ | 0 (opt-in) | – |
-| **`51`** | `51 Z2 XX YY YY` | Longitude (same format; bit 15 = **E**) | `navigation.position` *(paired with `50`)* | ↔ | 0 (opt-in) | – |
+| **`50`** | `50 Z2 XX YY YY` | Latitude (`XX`° + `(YYYY&0x7FFF)/100`', bit 15 = S) | `navigation.position` *(paired with `51`)* | ↔ | 1000 ms | – |
+| **`51`** | `51 Z2 XX YY YY` | Longitude (same format; bit 15 = **E**) | `navigation.position` *(paired with `50`)* | ↔ | 1000 ms | – |
 | **`52`** | `52 01 XX XX` | Speed over ground (`XXXX/10` kn) | `navigation.speedOverGround` | ↔ | 1000 ms | ✓ |
 | **`53`** | `53 U0 VW` | Course over ground (magnetic) | `navigation.courseOverGroundMagnetic` | ↔ | 1000 ms | ✓ |
-| **`54`** | `54 T1 RS HH` | UTC time of day | `navigation.datetime` *(paired with `56`)* | ↔ | 0 (opt-in) | – |
-| **`56`** | `56 M1 DD YY` | UTC date (`2000 + YY`) | `navigation.datetime` *(paired with `54`)* | ↔ | 0 (opt-in) | – |
+| **`54`** | `54 T1 RS HH` | UTC time of day | `navigation.datetime` *(paired with `56`)* | ↔ | 1000 ms | – |
+| **`56`** | `56 M1 DD YY` | UTC date (`2000 + YY`) | `navigation.datetime` *(paired with `54`)* | ↔ | 5000 ms | – |
 | **`57`** | `57 S0 DD` | GPS satellite count (`S`); raw `DD` not published | `navigation.gnss.satellites` | → SK | – | – |
 | **`58`** | `58 Z5 LA XX YY LO QQ RR` | Raw (unfiltered) latitude + longitude | `navigation.position` *(fallback to `50`/`51`)* | → SK | – | – |
 | **`66`** | `66 00 XY` | Wind alarm: `X` apparent, `Y` true; `8` angle low, `4` angle high, `2` speed low, `1` speed high; `00` = ended (sent once) | `notifications.instrument.AWALow`, `.AWAHigh`, `.AWSLow`, `.AWSHigh`, `.TWALow`, `.TWAHigh`, `.TWSLow`, `.TWSHigh` | → SK | – | – |
 | **`68`** | `68 X1 YY 00` | Alarm acknowledged at an instrument (`X` = which alarm) | silences the raised notification *(no path of its own)* | → SK | – | – |
 | **`6E`** | `6E 07 00 00 00 00 00 00 00 00` | Man overboard | `notifications.mob` | → SK | – | – |
-| **`82`** | `82 05 XX xx YY yy ZZ zz` | Waypoint name (four 6-bit chars + complements) | `navigation.courseRhumbline.nextPoint.ID` | ↔ | 0 (opt-in) | – |
+| **`82`** | `82 05 XX xx YY yy ZZ zz` | Waypoint name (four 6-bit chars + complements) | `navigation.courseRhumbline.nextPoint.ID` | ↔ | 5000 ms | – |
 | **`83`** | `83 07 XX 00 00 00 00 80 00 00` | Course computer status: `XX` = `1` auto release error, `8` drive stopped, `0` cleared; `2` a turn onto the track waits for confirmation (`4`: to port) | `notifications.autopilot.PilotAutoRelease`, `.PilotDriveStopped`; with `track_confirm`: `.PilotWayPointAdvancePort`, `.PilotWayPointAdvanceStbd` | → SK | – | – |
 | **`84`** | `84 U6 VW XY 0Z 0M RR SS TT` | Autopilot status (heading, target, rudder, mode); alarms: off course (`M & 4`), wind shift (`M & 8`) | `navigation.headingMagnetic`, `steering.autopilot.target.headingMagnetic`, `steering.rudderAngle`, `steering.autopilot.state`; alarms: `notifications.steering.autopilot.heading`, `.wind` | → SK | – | – |
-| **`85`** | `85 X6 XX VU ZW ZZ YF 00 yf` | Navigation to waypoint (XTE, bearing, distance) | `navigation.courseRhumbline.crossTrackError`, `.nextPoint.bearingTrue` / `.bearingMagnetic`, `.nextPoint.distance` | ↔ | 0 (opt-in) | – |
+| **`85`** | `85 X6 XX VU ZW ZZ YF 00 yf` | Navigation to waypoint (XTE, bearing, distance) | `navigation.courseRhumbline.crossTrackError`, `.nextPoint.bearingTrue` / `.bearingMagnetic`, `.nextPoint.distance` | ↔ | 1000 ms | – |
 | **`86`** | `86 X1 YY yy` | Autopilot key (`YY`, `yy` = `0xFF − YY`); the bridge sends `X` = 1 like the Z101 remote | `steering.autopilot.state`, `steering.autopilot.actions.adjustHeading`, `steering.autopilot.actions.tack` *(PUT only)* | → bus once per Signal K PUT (opt-in, `ap_put`); received ones are logged only | – *(never periodic)* | – |
 | **`89`** | `89 U2 VW XY 2Z` | Compass heading (magnetic) | `navigation.headingMagnetic` | ↔ | 1000 ms | ✓ |
 | **`95`** | `95 U6 VW XY 0Z 00 RR 00 0T` | Autopilot status while adjusting a setting (replaces `84`) | Same as `84`, except the alarm notifications | → SK | – | – |
-| **`99`** | `99 00 XX` | Compass magnetic variation (signed °, + = West) | `navigation.magneticVariation` *(east positive)* | ↔ | 0 (opt-in) | – |
-| **`9C`** | `9C U1 VW RR` | Compass heading (magnetic) + rudder angle | `navigation.headingMagnetic`, `steering.rudderAngle` | ↔ | 0 (opt-in) | ✓ |
+| **`99`** | `99 00 XX` | Compass magnetic variation (signed °, + = West) | `navigation.magneticVariation` *(east positive)* | ↔ | 5000 ms | – |
+| **`9C`** | `9C U1 VW RR` | Compass heading (magnetic) + rudder angle | `navigation.headingMagnetic`, `steering.rudderAngle` | ↔ | 1000 ms | ✓ |
 | **`9E`** | `9E FD 00 00 00 XX AA BB YY OO PP GG HH II JJ KK` | Waypoint definition: position (`XX`° + `AAAA/100`', `YY`° + `OOOO/100`'), last four characters of the name | `navigation.courseRhumbline.nextPoint.position` | → SK (**off** by default) | – | – |
 | **`A1`** | `A1 XD 49 49 GG HH II JJ C1 C2 C3 C4 C5 C6 C7 C8` | Destination waypoint name, in one or two records (`X`), joined by the bridge | `navigation.courseRhumbline.nextPoint.name` | → SK | – | – |
 | **`A2`** | `A2 X4 00 WW XX YY ZZ` | Arrival: perpendicular passed (`X & 2`), arrival circle entered (`X & 4`), waypoint `WW..ZZ` | `notifications.navigation.course.perpendicularPassed`, `notifications.navigation.course.arrivalCircleEntered` | → SK (**off** by default) | – | – |
@@ -96,7 +96,7 @@ Base angle is `(U & 3) * 90 + (VW & 0x3F) * 2 + corr` degrees. Per Knauf rev. 3.
 - Implemented from Knauf rev. 3.23 and Signal K's parser (not yet verified against a live bus capture).
 - **`82` decode:** Verifies all three complement bytes (`xx = 0xFF − XX`, etc.); only the low nibble of byte 1 is the length (the man overboard waypoint is `82 A5 ...`). Strips leading `0` characters while keeping at least one character and preserving trailing zeros (so `WP10` stays `WP10`, `0999` becomes `999`).
 - **`85` decode:** Verifies the `yf = 0xFF − YF` check byte. Cross-track error, bearing (true or magnetic per `U & 8`), and distance are published only when their validity bits in `F` are set. Uses the standard Signal K specification paths (`nextPoint.bearingTrue` / `nextPoint.bearingMagnetic`). Positive cross-track error = right of the track (steer left).
-- **Opt-in for transmit** (`p_85 = 0`, `p_82 = 0` by default). Signal K inputs come from one course family at a time (rhumb line, great circle, or the v2 course API); see [waypoint navigation](architecture.md#waypoint-navigation-85-82).
+- **Sent by default** (`p_85` = 1000 ms, `p_82` = 5000 ms) while Signal K has a course; set `p_85` / `p_82` to `0` (or the mode to `off` / `to_sk`) to stop. Read the **safety** note below before an autopilot uses it. Signal K inputs come from one course family at a time (rhumb line, great circle, or the v2 course API); see [waypoint navigation](architecture.md#waypoint-navigation-85-82).
 - **`85` encode:** Each field (cross-track error, bearing, distance) is sent only while its own value is fresh; a missing or stale bearing or distance clears its `F` bit. The cross-track error is required: Knauf lists `F` = 2, 4, 6 and 8 (bearing and/or distance without cross-track error) as causing data errors, and only `F` = 1, 3, 5, 7 (`| 8`) as valid, so without a fresh cross-track error nothing is sent (the decoder still accepts the other combinations).
   - Cross-track error in 1/100 nm, clamped to 40.95 nm (the side is kept); `Y & 4` (steer right) when the Signal K value is negative (left of the track). `F & 8` is set at 0.3 nm or more. Example: +2.61 nm is `85 56 10 00 00 00 09 00 F6`, −2.61 nm `85 56 10 00 00 00 49 00 B6`.
   - Bearing: magnetic when available, else true (`U & 8`), rounded to half degrees.
@@ -138,13 +138,13 @@ Base angle is `(U & 3) * 90 + (VW & 0x3F) * 2 + corr` degrees. Per Knauf rev. 3.
 
 ### GPS position (`50`, `51`, `58`), time/date (`54`, `56`), and fix (`57`, `A5`)
 - Implemented from Knauf rev. 3.23 (not yet verified against a live bus capture).
-- **`50` / `51` / `54` / `56`** are opt-in for transmit (`p_XX = 0` by default) so firmware updates never inject unexpected GPS traffic onto a boat's bus.
+- **`50` / `51` / `54` / `56`** are sent by default (`50`/`51`/`54` every 1000 ms, `56` every 5000 ms) while Signal K has a position or time, unless another device on the bus already sends them (`auto`). Up to 0.8.0 they were opt-in (`p_XX = 0`). If another GPS source on the bus should be the only one, set their mode to `to_sk` or `off`, or `p_50`, `p_51`, `p_54`, `p_56` to `0`.
 - Out-of-range coordinates (minutes ≥ 60, |lat| > 90, |lon| > 180) and impossible dates (including leap-year validation) are rejected as invalid.
 - **`57` and `A5`:** Publish `navigation.gnss.satellites`. Only the 10-byte `A5 57` form of `A5` is decoded; other `A5` forms are ignored without counting as length errors. Raw HDOP (`DD` / `HH`) and quality bits are decoded internally but not published because their SeaTalk scaling is undocumented.
 
 ### Magnetic variation (`99`)
 - SeaTalk encodes variation as signed degrees **positive West**; Signal K uses radians **positive East**, so the sign is inverted in both directions.
-- Opt-in for transmit (`p_99 = 0` by default). Because Signal K typically sends variation only when it changes, `99` stays valid for up to **10 minutes** (matching the magnetic fallback timeout) and stops immediately on a Signal K `null`.
+- Sent by default every 5000 ms (up to 0.8.0 opt-in, `p_99 = 0`); set `p_99` to `0` or `m_99` to `to_sk` / `off` to stop. Because Signal K typically sends variation only when it changes, `99` stays valid for up to **10 minutes** (matching the magnetic fallback timeout) and stops immediately on a Signal K `null`.
 - Foreign `99` datagrams forwarded to Signal K also feed the bridge's [magnetic fallback](architecture.md#magnetic-fallback-mag_fallback).
 
 ### Planned / future

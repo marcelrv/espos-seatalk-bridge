@@ -25,11 +25,11 @@ static const st_dgram_info_t k_table[] = {
     {0x10, 4, "wind_angle", true, true, {ST_Q_WIND_ANGLE_APPARENT, ST_Q_NONE}, 500},
     {0x11, 4, "wind_speed", true, true, {ST_Q_WIND_SPEED_APPARENT, ST_Q_NONE}, 500},
     {0x20, 4, "stw", true, true, {ST_Q_SPEED_THROUGH_WATER, ST_Q_NONE}, 1000},
-    {0x21, 5, "trip", true, true, {ST_Q_TRIP_LOG, ST_Q_NONE}, 0},
-    {0x22, 5, "total_log", true, true, {ST_Q_TOTAL_LOG, ST_Q_NONE}, 0},
-    {0x23, 4, "water_temp_int", true, true, {ST_Q_WATER_TEMPERATURE, ST_Q_NONE}, 0},
+    {0x21, 5, "trip", true, true, {ST_Q_TRIP_LOG, ST_Q_NONE}, 5000},
+    {0x22, 5, "total_log", true, true, {ST_Q_TOTAL_LOG, ST_Q_NONE}, 5000},
+    {0x23, 4, "water_temp_int", true, true, {ST_Q_WATER_TEMPERATURE, ST_Q_NONE}, 5000},
     {0x25, 7, "log", true, true, {ST_Q_TOTAL_LOG, ST_Q_TRIP_LOG}, 5000},
-    {0x26, 7, "stw_precise", true, true, {ST_Q_SPEED_THROUGH_WATER, ST_Q_NONE}, 0},
+    {0x26, 7, "stw_precise", true, true, {ST_Q_SPEED_THROUGH_WATER, ST_Q_NONE}, 2000},
     {0x27, 4, "water_temp", true, true, {ST_Q_WATER_TEMPERATURE, ST_Q_NONE}, 5000},
     {0x30, 3, "lamp", true, false, {ST_Q_LAMP_LEVEL, ST_Q_NONE}, 0},
     {0x52, 4, "sog", true, true, {ST_Q_SPEED_OVER_GROUND, ST_Q_NONE}, 1000},
@@ -38,23 +38,23 @@ static const st_dgram_info_t k_table[] = {
     {0x66, 3, "wind_alarm", true, false, {ST_Q_WIND_ALARM, ST_Q_NONE}, 0},
     {0x68, 4, "alarm_ack", true, false, {ST_Q_ALARM_ACK, ST_Q_NONE}, 0},
     {0x6E, 10, "mob", true, false, {ST_Q_NONE}, 0},        /* flag only: ST_DF_MOB */
-    {0x50, 5, "latitude", true, true, {ST_Q_LATITUDE, ST_Q_NONE}, 0},
-    {0x51, 5, "longitude", true, true, {ST_Q_LONGITUDE, ST_Q_NONE}, 0},
-    {0x54, 4, "gps_time", true, true, {ST_Q_TIME, ST_Q_NONE}, 0},
-    {0x56, 4, "gps_date", true, true, {ST_Q_DATE, ST_Q_NONE}, 0},
+    {0x50, 5, "latitude", true, true, {ST_Q_LATITUDE, ST_Q_NONE}, 1000},
+    {0x51, 5, "longitude", true, true, {ST_Q_LONGITUDE, ST_Q_NONE}, 1000},
+    {0x54, 4, "gps_time", true, true, {ST_Q_TIME, ST_Q_NONE}, 1000},
+    {0x56, 4, "gps_date", true, true, {ST_Q_DATE, ST_Q_NONE}, 5000},
     {0x57, 3, "gps_info", true, false, {ST_Q_SATELLITES, ST_Q_HDOP_RAW}, 0},
     {0x58, 8, "position_raw", true, false, {ST_Q_LATITUDE_RAW, ST_Q_LONGITUDE_RAW}, 0},
-    {0x82, 8, "waypoint_name", true, true, {ST_Q_WAYPOINT_NAME, ST_Q_NONE}, 0},
+    {0x82, 8, "waypoint_name", true, true, {ST_Q_WAYPOINT_NAME, ST_Q_NONE}, 5000},
     {0x83, 0, "course_computer", true, false, {ST_Q_PILOT_FAILURE, ST_Q_NONE}, 0}, /* 10 or 11 bytes, see decode */
     {0x84, 9, "autopilot_status", true, false,
      {ST_Q_HEADING_MAGNETIC, ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC, ST_Q_RUDDER_ANGLE, ST_Q_AUTOPILOT_STATE}, 0},
     {0x85, 9, "waypoint_nav", true, true,
-     {ST_Q_CROSS_TRACK_ERROR, ST_Q_WAYPOINT_BEARING_TRUE, ST_Q_WAYPOINT_BEARING_MAGNETIC, ST_Q_WAYPOINT_DISTANCE}, 0},
+     {ST_Q_CROSS_TRACK_ERROR, ST_Q_WAYPOINT_BEARING_TRUE, ST_Q_WAYPOINT_BEARING_MAGNETIC, ST_Q_WAYPOINT_DISTANCE}, 1000},
     {0x89, 5, "compass", true, true, {ST_Q_HEADING_MAGNETIC, ST_Q_NONE}, 1000}, /* ST50 reads heading from 89 (measured) */
     {0x95, 9, "autopilot_setting", true, false,
      {ST_Q_HEADING_MAGNETIC, ST_Q_AUTOPILOT_TARGET_HEADING_MAGNETIC, ST_Q_RUDDER_ANGLE, ST_Q_AUTOPILOT_STATE}, 0},
-    {0x99, 3, "variation", true, true, {ST_Q_MAGNETIC_VARIATION, ST_Q_NONE}, 0},
-    {0x9C, 4, "heading_rudder", true, true, {ST_Q_HEADING_MAGNETIC, ST_Q_RUDDER_ANGLE}, 0}, /* autopilot style; ST50 ignores it */
+    {0x99, 3, "variation", true, true, {ST_Q_MAGNETIC_VARIATION, ST_Q_NONE}, 5000},
+    {0x9C, 4, "heading_rudder", true, true, {ST_Q_HEADING_MAGNETIC, ST_Q_RUDDER_ANGLE}, 1000}, /* autopilot style; ST50 ignores it */
     {0x9E, 0, "waypoint_def", true, false, /* 15 or 16 bytes, see decode */
      {ST_Q_WAYPOINT_DEF_ID, ST_Q_WAYPOINT_DEF_LATITUDE, ST_Q_WAYPOINT_DEF_LONGITUDE}, 0},
     {0xA5, 0, "gps_fix", true, false, {ST_Q_SATELLITES, ST_Q_GNSS_QUALITY, ST_Q_HDOP_RAW}, 0}, /* length varies, see decode */

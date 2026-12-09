@@ -45,6 +45,15 @@ static void set_all_values(st_sched_t *s, int64_t t)
     st_sched_set_value(s, ST_Q_COURSE_OVER_GROUND_MAGNETIC, 1.0, t);
     st_sched_set_value(s, ST_Q_HEADING_MAGNETIC, 2.0, t);
     st_sched_set_value(s, ST_Q_RUDDER_ANGLE, 0.1, t);
+    st_sched_set_value(s, ST_Q_LATITUDE, 52.0, t);
+    st_sched_set_value(s, ST_Q_LONGITUDE, 4.5, t);
+    st_sched_set_value(s, ST_Q_TIME, 1765280000.0, t); /* unix seconds */
+    st_sched_set_value(s, ST_Q_DATE, 1765280000.0, t);
+    st_sched_set_value(s, ST_Q_MAGNETIC_VARIATION, 0.02, t);
+    st_sched_set_value(s, ST_Q_CROSS_TRACK_ERROR, -100.0, t);
+    st_sched_set_value(s, ST_Q_WAYPOINT_BEARING_MAGNETIC, 1.0, t);
+    st_sched_set_value(s, ST_Q_WAYPOINT_DISTANCE, 2000.0, t);
+    st_sched_set_text(s, ST_Q_WAYPOINT_NAME, "WP1", t); /* the same name: refreshed, not changed */
 }
 
 /* Run t in [t0, t1) in 1 ms steps; every returned datagram is logged and
@@ -116,12 +125,15 @@ static void test_init(void)
     CHECK_EQ_INT(st_sched_slot(&s, 0x00)->cfg.period_ms, 1000);
     CHECK_EQ_INT(st_sched_slot(&s, 0x10)->cfg.period_ms, 500);
     CHECK_EQ_INT(st_sched_slot(&s, 0x25)->cfg.period_ms, 5000);
-    CHECK_EQ_INT(st_sched_slot(&s, 0x21)->cfg.period_ms, 0);
+    CHECK_EQ_INT(st_sched_slot(&s, 0x21)->cfg.period_ms, 5000);
+    CHECK_EQ_INT(st_sched_slot(&s, 0x50)->cfg.period_ms, 1000);
+    CHECK_EQ_INT(st_sched_slot(&s, 0x85)->cfg.period_ms, 1000);
+    CHECK_EQ_INT(st_sched_slot(&s, 0x30)->cfg.period_ms, 0); /* never periodic */
     CHECK_EQ_INT(st_sched_slot(&s, 0x25)->prio, ST_PRIO_LOW);
     CHECK_EQ_INT(st_sched_slot(&s, 0x27)->prio, ST_PRIO_LOW);
     CHECK_EQ_INT(st_sched_slot(&s, 0x00)->prio, ST_PRIO_NORMAL);
     CHECK(st_sched_slot(&s, 0x77) == NULL);
-    CHECK_NEAR(st_sched_planned_rate(&s), 9.4, 1e-9);
+    CHECK_NEAR(st_sched_planned_rate(&s), 16.1, 1e-9);
 }
 
 static void test_nothing_due_early_and_rates(void)
@@ -148,7 +160,7 @@ static void test_nothing_due_early_and_rates(void)
             CHECK_EQ_INT(c, 0);
         }
     }
-    CHECK(fabs((double)total - 9.4 * 60.0) <= 12.0);
+    CHECK(fabs((double)total - 16.1 * 60.0) <= 20.0);
     CHECK_EQ_INT(g_log.n, total);
 }
 
@@ -485,7 +497,7 @@ static void test_set_cfg(void)
         st_sched_init(&s, 0);
         c.period_ms = 2000;
         CHECK(st_sched_set_cfg(&s, 0x10, &c, 0));
-        CHECK_NEAR(st_sched_planned_rate(&s), 9.4 - 2.0 + 0.5, 1e-9);
+        CHECK_NEAR(st_sched_planned_rate(&s), 16.1 - 2.0 + 0.5, 1e-9);
         sim(&s, 0, 60000, true);
         {
             int after = log_count(0x10, 0, 60000);
@@ -683,6 +695,12 @@ static void test_waypoint_order(void)
     st_sched_init(&s, 0);
     isolate(&s, 0x82);
     CHECK(st_sched_set_cfg(&s, 0x82, &c, 0));
+    {
+        /* from period 0, so 85's first send is a full 5000 ms away (not its
+         * staggered default due time) */
+        const st_dgram_cfg_t off = {ST_MODE_OFF, 0, 5000};
+        CHECK(st_sched_set_cfg(&s, 0x85, &off, 0));
+    }
     c.period_ms = 5000; /* 85 slower than 82: without the rule 82 would go first */
     c.stale_ms = 5000;
     CHECK(st_sched_set_cfg(&s, 0x85, &c, 0));
