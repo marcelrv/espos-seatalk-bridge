@@ -29,6 +29,7 @@
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "espos.h"
 #include "espos_config.h"
@@ -248,6 +249,8 @@ static void free_buffer_locked(void)
     free(s_cfg_hw);
     s_cfg_seatalk = s_cfg_hw = NULL;
     s_downloaded = false;
+    s_left_out = 0;
+    s_psram = false;
     st_cap_init(&s_cap, NULL, 0, false);
     s_state = CAP_IDLE;
     s_rec = false;
@@ -721,6 +724,9 @@ esp_err_t st_capture_register(bool bus_running)
         return ESP_ERR_NO_MEM;
     }
     st_cap_init(&s_cap, NULL, 0, false);
+    /* A random first id: a page still open from before a restart can't
+       clear or download a new recording that happens to get the same number. */
+    s_id = esp_random() >> 8;
     if (bus_running) {
         esp_err_t err = st_core_add_rx(on_rx, NULL);
         if (err == ESP_OK) {
