@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.8.0](https://github.com/marcelrv/espos-seatalk-bridge/compare/v0.7.1...v0.8.0) (2026-12-09)
+
+
+### Added
+
+* decode course computer status and waypoint definition (83, 9E) ([#60](https://github.com/marcelrv/espos-seatalk-bridge/issues/60)) ([080d326](https://github.com/marcelrv/espos-seatalk-bridge/commit/080d32658f2be579f7dbe00ba159ec2b4c48bf38))
+* receive-only setting, NO-ECHO back-off and deaf state; self-test parity; LED off on restart ([#67](https://github.com/marcelrv/espos-seatalk-bridge/issues/67)) ([8ae8437](https://github.com/marcelrv/espos-seatalk-bridge/commit/8ae8437dce49433795e64b315751ed68b784b528)), closes [#45](https://github.com/marcelrv/espos-seatalk-bridge/issues/45) [#44](https://github.com/marcelrv/espos-seatalk-bridge/issues/44) [#63](https://github.com/marcelrv/espos-seatalk-bridge/issues/63)
+* send autopilot keys (86) from Signal K PUTs ([#65](https://github.com/marcelrv/espos-seatalk-bridge/issues/65)) ([5eb6307](https://github.com/marcelrv/espos-seatalk-bridge/commit/5eb6307bff9084fe6f8cb4ba7c83cedc52c7a2b6))
+* **ui:** SeaTalk card on the Status page and mass mode update ([#62](https://github.com/marcelrv/espos-seatalk-bridge/issues/62), [#64](https://github.com/marcelrv/espos-seatalk-bridge/issues/64)) ([#66](https://github.com/marcelrv/espos-seatalk-bridge/issues/66)) ([72cd429](https://github.com/marcelrv/espos-seatalk-bridge/commit/72cd429f07a014eb9f205d369b4d51e72fbeced0))
+
+
+### Fixed
+
+* bump espOS to v0.38.0 ([#59](https://github.com/marcelrv/espos-seatalk-bridge/issues/59)) ([a112865](https://github.com/marcelrv/espos-seatalk-bridge/commit/a112865a618ea5e0e59917a7097d76302c2698c9))
+
 ## [0.7.1](https://github.com/marcelrv/espos-seatalk-bridge/compare/v0.7.0...v0.7.1) (2026-12-07)
 
 
