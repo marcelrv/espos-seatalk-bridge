@@ -49,6 +49,9 @@ void describe("record helpers", () => {
     const noElapsed: Record<string, unknown> = { ...base };
     delete noElapsed["elapsed_s"];
     assert.equal(isCaptureStatus(noElapsed), false);
+    const noId: Record<string, unknown> = { ...base };
+    delete noId["id"];
+    assert.equal(isCaptureStatus(noId), false); // Start and Clear must always name the recording
     assert.equal(isCaptureStatus({ ...base, downloaded: "yes" }), false);
     assert.equal(isCaptureStatus({ ...base, stop_reason: "length reached" }), true);
   });

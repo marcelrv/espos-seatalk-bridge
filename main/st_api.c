@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "esp_log.h"
 #include "esp_timer.h"
 #include "espos_httpd.h"
 #include "espos_seatalk.h"
@@ -302,5 +303,10 @@ esp_err_t st_api_register(bool running, int tx_pin, int rx_pin, bool invert)
     if (err != ESP_OK) {
         return err;
     }
-    return st_capture_register(running); /* /api/v1/seatalk/capture */
+    /* /api/v1/seatalk/capture: its own failure, logged by name; the routes above stand. */
+    const esp_err_t cap_err = st_capture_register(running);
+    if (cap_err != ESP_OK) {
+        ESP_LOGW("st_api", "/api/v1/seatalk/capture not registered: %s", esp_err_to_name(cap_err));
+    }
+    return ESP_OK;
 }

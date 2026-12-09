@@ -597,11 +597,21 @@ static esp_err_t out_header(httpd_req_t *req, const char *host)
 /* ?id=<n> on the download: the recording the page showed (optional). */
 static bool query_id(httpd_req_t *req, bool *have, uint32_t *id)
 {
-    char q[32], v[16];
+    char q[64], v[16];
     *have = false;
-    if (httpd_req_get_url_query_str(req, q, sizeof q) != ESP_OK ||
-        httpd_query_key_value(q, "id", v, sizeof v) != ESP_OK) {
+    esp_err_t err = httpd_req_get_url_query_str(req, q, sizeof q);
+    if (err == ESP_ERR_NOT_FOUND) {
+        return true; /* no query */
+    }
+    if (err != ESP_OK) {
+        return false; /* too long: never drop an id it may hold */
+    }
+    err = httpd_query_key_value(q, "id", v, sizeof v);
+    if (err == ESP_ERR_NOT_FOUND) {
         return true;
+    }
+    if (err != ESP_OK) {
+        return false;
     }
     char *end;
     const unsigned long n = strtoul(v, &end, 10);
