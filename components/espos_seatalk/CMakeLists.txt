@@ -10,6 +10,7 @@ set(srcs
     src/codec/st_codec.c
     src/sched/st_sched.c
     src/core/st_core.c
+    src/cap/st_cap.c
     src/sk/st_sk_map.c
     src/sk/st_sk.c
     src/espos_seatalk.c)

@@ -66,6 +66,23 @@ In the top menu bar, a coloured **status dot** next to **SeaTalk** shows live bu
   - **To the bus** shows whether the bridge is sending it, holding it back because another instrument is already talking (`held: other device sending`), or waiting for fresh Signal K data (`no fresh value from Signal K`).
 - **Signal K section** (below the datagram table) shows per Signal K path how many updates arrived, how many were used, why any were ignored (`own` loop prevention, `filtered` by `$source`, `stale` timestamp, or `bad` value), and how many values were published — directly answering *"why is this datagram not being sent?"*.
 
+### Recording bus traffic for a bug report
+
+An instrument not working with the bridge? Record the bus while it happens and attach the file to a [GitHub issue](https://github.com/marcelrv/espos-seatalk-bridge/issues) with a sentence about what happened. On the **SeaTalk** tab, card **Record bus traffic**:
+
+1. Pick a **Length**, then **Start**.
+2. Before each button press on an instrument, type what you do in **Marker** and press **Add marker**.
+3. **Stop**, then **Download**.
+
+The file is plain text. Each line is one datagram: when it came, whether it was received (`RX`) or sent by the bridge (`TX`), its bytes, and what it means. Your markers are in it too. At the top are the firmware version, the SeaTalk settings and the bus counters. There are no Wi-Fi details, passwords or keys in it.
+
+```text
+7070      RX     10 01 02 92                   wind_angle: wind_angle_apparent=-31.0 deg
+25387     MARK   pressed light on the ST50
+```
+
+Don't want to share where you are? Tick **Leave out position**: the position and waypoint datagrams are then left out. The recording is kept in the bridge's memory only and is lost on a restart.
+
 ### Configuring the bridge (`Config → SeaTalk bridge`)
 
 The defaults work out of the box for most boats, so you normally do not need to change anything. When you do want to customize behavior, open **Config → SeaTalk bridge** (`seatalk`):
@@ -201,4 +218,5 @@ Open `http://<device>.local/api/v1/seatalk` in a browser. Look for (only this AP
 | `tx_state: "deaf"`, RGB LED blinking **red**, Signal K notification `seatalkDeaf` | Sends get no echo and the bridge receives nothing at all: its RX path is dead (wiring, RX pin, `invert`, or the interface's RX side). It stops sending, so it cannot disturb the bus, and starts again by itself once it hears a valid datagram. Check `rx_bytes`: if it stays 0 while other devices talk, fix the RX side. |
 | RGB LED shows red instead of green | Different WS2812 color order on your board. Change `rgb_led_order` between `rgb` and `grb` in **Config → SeaTalk hardware** and restart. |
 | Bridge stopped starting the bus after a pin edit | An invalid or reserved GPIO was configured. The web UI remains reachable so you can fix the pin in **Config → SeaTalk hardware** and restart. |
+| An instrument does not work with the bridge | Record the bus while it happens ([Recording bus traffic](#recording-bus-traffic-for-a-bug-report)) and attach the file to a GitHub issue. |
 | Signal K value not appearing on SeaTalk display | Check the **SeaTalk** tab: verify `mode` allows sending, `Send period` is non-zero, `From the bus` does not show another device holding it in `auto` mode, and `To the bus` does not say `no fresh value from Signal K`. |

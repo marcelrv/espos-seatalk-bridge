@@ -260,3 +260,9 @@ Signal K PUTs that send one autopilot key ([key table](datagrams.md#autopilot-ke
 - **Turning it off** unregisters the handlers at once; a key queued in the second before that can still go out.
 - **Threading:** the key state (in flight, the last status, the check, the counters) is guarded by the notification mutex: the PUT handler (stream task) queues under it, so the outcome callback (`st_task`) waits until the key is marked in flight; the status and the timeout run on `st_task` and in the housekeeping.
 - **Bench test (2026-12-08, the sending bridge on signalk-server 2.38 with the `signalk-autopilot` plugin, no autopilot on the bus):** PUTs naming the bridge's source: `adjustHeading` 1, 10, −1, −10, `state` standby, auto, wind, route, `tack` port, starboard each answered 200 and gave exactly one `86` with a matching echo (13 PUTs, 13 sent, no collision, nothing dropped or expired); `2` and `"Auto"` 400 and nothing sent; three simultaneous PUTs 200, 200 and 502 `ESP_ERR_NOT_FINISHED`; with `ap_put` off 405; without a source the plugin answered. With no `84` on the bus the results were `unchecked` and `no_status`, as expected; the check against a real pilot's status is still to be seen. The receiving board dropped off the network, so the count on the bus side rests on the sender's echo.
+
+---
+
+## 8. Recording bus traffic
+
+The Record card ([getting started](getting-started.md#recording-bus-traffic-for-a-bug-report)) only listens and doesn't slow down the bus. While it records, it keeps each datagram as raw bytes with its time, in memory: 256 KB on boards with PSRAM, a few KB otherwise. Nothing is written to flash. The readable text, with the decoded values, is made only when you download the file. A `$STALK` export is planned in [#70](https://github.com/marcelrv/espos-seatalk-bridge/issues/70).

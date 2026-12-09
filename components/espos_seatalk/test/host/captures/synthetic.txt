@@ -1,0 +1,9 @@
+# A hand-made capture in the download's format with every kind of line; recordings from the bench sit next to it.
+# ms      dir    bytes                          note
+0         RX     84 C6 07 00 00 00 00 00 08    autopilot_status: heading_magnetic=16.0 deg, autopilot_target_heading_magnetic=0.0 deg, rudder_angle=0.0 deg, autopilot_state=0, flags=0x0100
+112       RX     10 01 00 0F                   wind_angle: wind_angle_apparent=7.5 deg
+236       TX     20 01 52 00                   stw: speed_through_water=8.20 kn
+240       COL    20 01                         collision
+410       INC    85 06                         incomplete (cut off)
+600       RX     A7 00 00                      unknown
+2210      MARK   pressed +10 on the ST2000

@@ -28,3 +28,11 @@ path = ["ui/dist-gz/**"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = ["2026 Marcel Verpaalen", "2026 Dirk Wahrheit", "2015-present Jason Miller"]
 SPDX-License-Identifier = "Apache-2.0 AND MIT"
+
+# Bus recordings replayed by the host tests (the web UI's download format,
+# which has no place for SPDX lines in a user's file).
+[[annotations]]
+path = ["components/espos_seatalk/test/host/captures/**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Marcel Verpaalen"
+SPDX-License-Identifier = "Apache-2.0"

@@ -92,6 +92,8 @@ cmake -S components/espos_seatalk/test/host -B build-host && cmake --build build
 powershell -File tools\host-test.ps1 -Clean
 ```
 
+`test_st_cap` replays the recordings in `components/espos_seatalk/test/host/captures/` through the link layer and the codec. To turn a user's recording into a test, add it there and to `ST_CAP_CAPTURE_FILES`.
+
 ---
 
 ## 4. Bench console & simulator
@@ -232,6 +234,16 @@ Powers the **Signal K** section on the **SeaTalk** web UI tab, reporting per-pat
 - `in`: one row per subscribed Signal K path. Every `received` update is counted once as `used` (eligible for the bus; includes `null` updates that clear a value) or ignored as `own` (from this device, loop prevention), `filtered` (rejected by the `$source` filter), `stale` (old or frozen timestamp), or `bad` (invalid value for the path).
 - `out`: one row per Signal K path published by the bridge.
 - When the Signal K adapter is stopped, `sk_running` is `false` and both lists are empty.
+
+---
+
+### `/api/v1/seatalk/capture`
+
+The **Record bus traffic** card (`main/st_capture.c`):
+
+- `POST` `{"action":"start","length_s":300,"keep":"first","tx":true,"no_position":false}` (the defaults; `length_s` 0 = until stopped, `keep` `latest` = ring), `{"action":"mark","note":"…"}`, `{"action":"stop"}`, `{"action":"clear"}`. Each takes an optional `"id"` of the recording the caller saw: 409 `changed` when it is no longer the current one.
+- `GET .../capture/status`: `state` (`idle`, `recording`, `stopped`), `id`, `records`, `bytes`, `capacity`, `dropped`, `left_out`, `elapsed_s`, `stop_reason`, `downloaded` and the options.
+- `GET .../capture[?id=n]`: the file (`text/plain`, attachment), only while stopped. Format: [`st_cap.h`](../components/espos_seatalk/include/st_cap.h).
 
 ---
 
