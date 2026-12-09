@@ -179,6 +179,14 @@ static int replay(const char *path)
     char line[1024];
     int rx = 0, decoded = 0, lines = 0;
     while (fgets(line, sizeof line, f)) {
+        if (!strchr(line, '\n') && !feof(f)) {
+            /* Longer than the buffer: only the header's settings lines are; skip the rest. */
+            CHECK(line[0] == '#');
+            int ch;
+            while ((ch = fgetc(f)) != EOF && ch != '\n') {
+            }
+            continue;
+        }
         st_cap_rec_t r;
         if (!st_cap_parse(line, &r)) {
             CHECK(line[0] == '#' || line[0] == '\n'); /* only comments and record lines in a capture */

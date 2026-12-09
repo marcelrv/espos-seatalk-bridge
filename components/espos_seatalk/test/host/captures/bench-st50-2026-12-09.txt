@@ -1,0 +1,82 @@
+# espos-seatalk-bridge 0.8.0 on esp32s3, espOS 0.38.0, ESP-IDF v6.1
+# device espos-5054, recorded 2026-12-09T12:46:14.219Z (clock: sntp), 28 s of 300 s, stopped: stopped
+# keep first, sent datagrams included, position kept, buffer 262144 bytes of PSRAM
+# lines=73 dropped=0 position_left_out=0  (dropped: not recorded, the buffer was full)
+# config seatalk at start: {"seatalk":{"rx_only":false,"idle_us":30000,"jitter_us":4000,"stale_ms":5000,"mag_fallback":true,"stw_from_sog":"off","hdg_from_cog":"off","m_00":"auto","p_00":1000,"m_10":"auto","p_10":500,"m_11":"auto","p_11":500,"m_20":"auto","p_20":1000,"m_21":"auto","p_21":0,"m_22":"auto","p_22":0,"m_23":"auto","p_23":0,"m_25":"auto","p_25":5000,"m_26":"auto","p_26":0,"m_27":"auto","p_27":5000,"m_30":"auto","lamp_put":false,"m_36":"auto","m_52":"auto","p_52":1000,"m_53":"auto","p_53":1000,"m_50":"auto","p_50":0,"m_51":"auto","p_51":0,"m_54":"auto","p_54":0,"m_56":"auto","p_56":0,"m_57":"auto","m_58":"auto","m_66":"auto","m_68":"auto","m_6e":"auto","m_82":"auto","p_82":0,"m_83":"auto","track_confirm":false,"m_84":"auto","ap_put":false,"m_85":"auto","p_85":0,"m_89":"auto","p_89":1000,"m_95":"auto","m_99":"auto","p_99":0,"m_9c":"auto","p_9c":0,"m_9e":"off","m_a1":"auto","m_a2":"off","m_a5":"auto","src_depth":"","src_awa":"","src_aws":"","src_stw":"","src_trip":"","src_log":"","src_wtemp":"","src_sog":"","src_cog":"","src_hdg":"","src_rudder":"","src_position":"","src_datetime":"","src_variation":"","src_course":""}}
+# config seatalk_hw at start: {"seatalk_hw":{"rx_pin":13,"tx_pin":12,"invert":true,"led_en_pin":11,"led_act_hi":true,"leds":true,"rgb_led_pin":48,"rgb_led_bright":5,"rgb_led_order":"rgb"}}
+# start (at 0 ms): tx_state=ok rx_only=0 deaf=0 rx_datagrams=550 rx_errors=0 incomplete=0 flagged=0 tx_ok=0 tx_collisions=0 tx_no_echo=0 tx_bus_busy=0 tx_dropped=0 own_bytes=0 foreign_bytes=2415
+# stop (at 28306 ms): tx_state=ok rx_only=0 deaf=0 rx_datagrams=622 rx_errors=0 incomplete=0 flagged=0 tx_ok=0 tx_collisions=0 tx_no_echo=0 tx_bus_busy=0 tx_dropped=0 own_bytes=0 foreign_bytes=2740
+# ms      dir    bytes                          note
+1650      RX     99 00 FD                      variation
+6650      RX     99 00 FD                      variation
+6812      RX     52 01 34 00                   sog
+6852      RX     53 30 17                      cog
+6980      RX     26 04 03 02 03 02 40          stw_precise
+7028      RX     50 02 35 49 07                latitude
+7070      RX     10 01 02 92                   wind_angle
+7113      RX     51 02 05 EF 83                longitude
+7155      RX     11 01 12 02                   wind_speed
+7260      RX     89 32 17 00 20                compass
+7340      RX     9C 31 17 00                   heading_rudder
+7510      RX     10 01 02 92                   wind_angle
+7552      RX     11 01 12 02                   wind_speed
+7594      RX     20 01 34 00                   stw
+7810      RX     52 01 34 00                   sog
+7853      RX     53 30 17                      cog
+7980      RX     50 02 35 49 07                latitude
+8022      RX     10 01 02 92                   wind_angle
+8063      RX     51 02 05 EF 83                longitude
+8106      RX     11 01 12 02                   wind_speed
+8230      RX     85 F6 FF 22 B2 41 4F 00 B0    waypoint_nav
+8281      RX     89 32 17 00 20                compass
+8340      RX     9C 31 17 00                   heading_rudder
+8450      RX     23 01 08 2E                   water_temp_int
+8510      RX     10 01 02 92                   wind_angle
+8551      RX     11 01 12 02                   wind_speed
+8592      RX     20 01 34 00                   stw
+8810      RX     52 01 34 00                   sog
+8851      RX     53 30 17                      cog
+8892      RX     27 01 B4 00                   water_temp
+8980      RX     26 04 03 02 03 02 40          stw_precise
+9029      RX     50 02 35 49 07                latitude
+9071      RX     10 01 02 92                   wind_angle
+9112      RX     51 02 05 EF 83                longitude
+9157      RX     11 01 12 02                   wind_speed
+9230      RX     85 F6 FF 22 B2 41 4F 00 B0    waypoint_nav
+9283      RX     89 32 17 00 20                compass
+9340      RX     9C 31 17 00                   heading_rudder
+9510      RX     10 01 02 92                   wind_angle
+9552      RX     11 01 12 02                   wind_speed
+9593      RX     20 01 34 00                   stw
+9810      RX     52 01 34 00                   sog
+9850      RX     53 30 17                      cog
+9980      RX     50 02 35 49 07                latitude
+10025     RX     10 01 02 92                   wind_angle
+10067     RX     51 02 05 EF 83                longitude
+10110     RX     11 01 12 02                   wind_speed
+10230     RX     85 F6 FF 22 B2 41 4F 00 B0    waypoint_nav
+10284     RX     89 32 17 00 20                compass
+10339     RX     9C 31 17 00                   heading_rudder
+10510     RX     10 01 02 92                   wind_angle
+10551     RX     11 01 12 02                   wind_speed
+10592     RX     20 01 34 00                   stw
+10810     RX     52 01 34 00                   sog
+10852     RX     53 30 17                      cog
+10980     RX     26 04 03 02 03 02 40          stw_precise
+11027     RX     50 02 35 49 07                latitude
+11068     RX     10 01 02 92                   wind_angle
+11108     RX     51 02 05 EF 83                longitude
+11150     RX     11 01 12 02                   wind_speed
+11230     RX     85 F6 FF 22 B2 41 4F 00 B0    waypoint_nav
+11284     RX     89 32 17 00 20                compass
+11340     RX     9C 31 17 00                   heading_rudder
+11510     RX     10 01 02 92                   wind_angle
+11551     RX     11 01 12 02                   wind_speed
+11592     RX     20 01 34 00                   stw
+11650     RX     99 00 FD                      variation
+12230     RX     85 F6 FF 22 B2 41 4F 00 B0    waypoint_nav
+16650     RX     99 00 FD                      variation
+21650     RX     99 00 FD                      variation
+22438     RX     30 70 0C                      lamp
+25387     MARK   light
+26649     RX     99 00 FD                      variation

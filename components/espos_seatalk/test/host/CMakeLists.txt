@@ -74,7 +74,8 @@ add_library(st_cap STATIC ${ST_COMP}/src/cap/st_cap.c)
 target_include_directories(st_cap PUBLIC ${ST_COMP}/include)
 target_link_libraries(st_cap PUBLIC st_codec)
 set(ST_CAP_CAPTURE_FILES
-  ${CMAKE_CURRENT_SOURCE_DIR}/captures/synthetic.txt)
+  ${CMAKE_CURRENT_SOURCE_DIR}/captures/synthetic.txt
+  ${CMAKE_CURRENT_SOURCE_DIR}/captures/bench-st50-2026-12-09.txt)
 set(_st_cap_list "")
 foreach(f ${ST_CAP_CAPTURE_FILES})
   string(APPEND _st_cap_list "\"${f}\",")
