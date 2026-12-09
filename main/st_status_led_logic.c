@@ -24,6 +24,18 @@ st_led_pattern_t st_led_pattern(const st_led_inputs_t *in)
     return (st_led_pattern_t){0, 255, 0, false};
 }
 
+bool st_led_bus_activity(st_led_activity_t *a, uint32_t foreign_bytes, uint32_t tx_ok, bool no_echo,
+                         int64_t now_ms)
+{
+    if (foreign_bytes != a->foreign_bytes || tx_ok != a->tx_ok) {
+        a->foreign_bytes = foreign_bytes;
+        a->tx_ok = tx_ok;
+        a->last_ms = now_ms;
+        a->seen = true;
+    }
+    return !no_echo && a->seen && (now_ms - a->last_ms) < ST_LED_BUS_DATA_WINDOW_MS;
+}
+
 st_led_pattern_t st_led_starting(void)
 {
     return (st_led_pattern_t){255, 255, 255, false};

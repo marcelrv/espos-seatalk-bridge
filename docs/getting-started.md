@@ -161,8 +161,8 @@ On boards with an addressable RGB status LED (such as the ESP32-S3 SuperMini on 
 | 2 | **Red, solid** | No Wi-Fi connection (no network route) |
 | 3 | **Orange, solid** | Wi-Fi connected, waiting for Signal K connection / approval |
 | 4 | **Red, blinking** | Signal K connected, but SeaTalk bus is held low, the bridge can't hear the bus (`tx_state: "deaf"`), or the bus failed to start |
-| 5 | **Yellow, solid** | Signal K connected, no SeaTalk bus traffic in the last 5 s |
-| 6 | **Green, solid** | Signal K connected and SeaTalk bus data flowing |
+| 5 | **Yellow, solid** | Signal K connected, but nothing on the SeaTalk bus for 5 minutes, or sends without an echo |
+| 6 | **Green, solid** | Signal K connected and SeaTalk bus data flowing (received, or own sends confirmed by their echo) |
 | – | **Dim white, solid** | Starting up, before the first state above is known (normally a few seconds at most). If it stays, start-up is hanging |
 | – | **Off** | Restarting (OTA, settings, health watchdog, restart from the web UI), or no power. An orderly restart turns the LED off (best effort: skipped if an LED update is stuck for 100 ms). After a crash, a watchdog or brownout reset the LED keeps its colour until start-up clears it, early in the boot |
 
