@@ -65,6 +65,13 @@ static const char *TAG = "st_capture";
 #endif
 #define CAP_KEEP_FREE ((uint32_t)((CAP_HEAP_WARN_KB > CAP_INTERNAL_WARN_KB ? CAP_HEAP_WARN_KB : CAP_INTERNAL_WARN_KB) + 8) * 1024u)
 
+/* espOS's lowMemory also watches the largest free internal block. */
+#ifdef CONFIG_ESPOS_HEALTH_LARGEST_BLOCK_ALARM_KB
+#define CAP_KEEP_LARGEST ((uint32_t)(CONFIG_ESPOS_HEALTH_LARGEST_BLOCK_ALARM_KB + 8) * 1024u)
+#else
+#define CAP_KEEP_LARGEST (16u * 1024u)
+#endif
+
 typedef enum { CAP_IDLE, CAP_RECORDING, CAP_STOPPED } cap_state_t;
 
 static SemaphoreHandle_t s_mx;
@@ -214,8 +221,10 @@ static bool alloc_buffer(void)
     if (size > CAP_INTERNAL_BYTES) {
         size = CAP_INTERNAL_BYTES;
     }
-    if (size > largest) {
-        size = largest;
+    /* Never from the only big block: espOS watches the largest free block
+     * too, so leave CAP_KEEP_LARGEST of it (taking a smaller one is fine). */
+    if (largest < size + CAP_KEEP_LARGEST) {
+        size = largest > CAP_KEEP_LARGEST ? largest - CAP_KEEP_LARGEST : 0;
     }
     size &= ~1023u;
     if (size < CAP_INTERNAL_MIN) {
@@ -539,6 +548,13 @@ static void hostname(char *buf, size_t n)
     } else {
         snprintf(buf, n, "espos-%s", espos_net_short_id());
     }
+    /* It goes into the attachment's file name: letters, digits and '-' only. */
+    for (char *p = buf; *p; p++) {
+        const char c = *p;
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-')) {
+            *p = '-';
+        }
+    }
 }
 
 static esp_err_t out_header(httpd_req_t *req, const char *host)
@@ -613,11 +629,15 @@ static bool query_id(httpd_req_t *req, bool *have, uint32_t *id)
     if (err != ESP_OK) {
         return false;
     }
-    char *end;
-    const unsigned long n = strtoul(v, &end, 10);
+    /* Decimal digits only (strtoul would take "-1"), within uint32_t. */
+    uint64_t n = 0;
+    size_t i = 0;
+    for (; v[i] >= '0' && v[i] <= '9' && n <= UINT32_MAX; i++) {
+        n = n * 10 + (uint64_t)(v[i] - '0');
+    }
     *have = true;
     *id = (uint32_t)n;
-    return end != v && *end == '\0';
+    return i > 0 && v[i] == '\0' && n <= UINT32_MAX;
 }
 
 static esp_err_t handle_download(httpd_req_t *req)

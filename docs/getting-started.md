@@ -74,14 +74,14 @@ An instrument not working with the bridge? Record the bus while it happens and a
 2. Before each button press on an instrument, type what you do in **Marker** and press **Add marker**.
 3. **Stop**, then **Download**.
 
-The file is plain text: one line per datagram (time in ms, `RX`/`TX`/collision/marker, the bytes, the type and its decoded values), with the firmware versions, the SeaTalk settings and the bus counters at the top. No Wi-Fi details, keys or tokens.
+The file is plain text. Each line is one datagram: when it came, whether it was received (`RX`) or sent by the bridge (`TX`), its bytes, and what it means. Your markers are in it too. At the top are the firmware version, the SeaTalk settings and the bus counters. There are no Wi-Fi details, passwords or keys in it.
 
 ```text
 7070      RX     10 01 02 92                   wind_angle: wind_angle_apparent=-31.0 deg
 25387     MARK   pressed light on the ST50
 ```
 
-**Leave out position** leaves out the position and waypoint datagrams (`50`, `51`, `58`, `82`, `9E`, `A1`, `A2`). The recording lives in the device's memory only and is lost on a restart.
+Don't want to share where you are? Tick **Leave out position**: the position and waypoint datagrams are then left out. The recording is kept in the bridge's memory only and is lost on a restart.
 
 ### Configuring the bridge (`Config → SeaTalk bridge`)
 

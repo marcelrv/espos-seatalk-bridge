@@ -263,6 +263,6 @@ Signal K PUTs that send one autopilot key ([key table](datagrams.md#autopilot-ke
 
 ---
 
-## 8. Bus capture (`st_cap`)
+## 8. Recording bus traffic
 
-The Record card ([getting started](getting-started.md#recording-bus-traffic-for-a-bug-report)) must never disturb the bus task, so on `st_task` it only copies bytes: an `st_core_add_rx()` listener and a TX tap (`st_core_set_tx_tap()`) store kind, time and bytes (about 12 bytes a datagram) in `st_cap`'s buffer. The buffer is 256 KB of PSRAM, or up to 24 KB of internal RAM above espOS's `lowMemory` warning levels; nothing goes to flash. The text, decoded values included, is made while the download streams. `$STALK` export: [#70](https://github.com/marcelrv/espos-seatalk-bridge/issues/70).
+The Record card ([getting started](getting-started.md#recording-bus-traffic-for-a-bug-report)) only listens and doesn't slow down the bus. While it records, it keeps each datagram as raw bytes with its time, in memory: 256 KB on boards with PSRAM, a few KB otherwise. Nothing is written to flash. The readable text, with the decoded values, is made only when you download the file. A `$STALK` export is planned in [#70](https://github.com/marcelrv/espos-seatalk-bridge/issues/70).

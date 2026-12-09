@@ -56,6 +56,20 @@ static void test_ring_keeps_latest_and_wraps(void)
         CHECK(st_cap_add(&c, i % 2 ? ST_CAP_TX : ST_CAP_RX, 70000u * i, d, n));
         CHECK(c.used <= c.size);
 
+        /* What must be held, worked out independently: the newest records
+         * whose sizes add up to at most the buffer. */
+        uint32_t want = 0, bytes = 0;
+        for (uint32_t j = i + 1; j-- > 0;) {
+            const uint32_t sz = ST_CAP_HDR + (j % 2 ? sizeof DG_84 : sizeof DG_10);
+            if (bytes + sz > sizeof mem) {
+                break;
+            }
+            bytes += sz;
+            want++;
+        }
+        CHECK_EQ_INT(c.records, want);
+        CHECK_EQ_INT(c.used, bytes);
+
         /* Everything held is a run of the latest records, newest last. */
         st_cap_iter_t it;
         st_cap_rec_t r;
@@ -241,11 +255,14 @@ static int replay(const char *path)
             const st_dec_status_t ds = st_codec_decode(dg.b, dg.len, &dec);
             const st_dgram_info_t *info = st_codec_info(dg.b[0]);
             if (info && info->can_decode) {
-                CHECK_EQ_INT(ds, ST_DEC_OK); /* a type we decode must still decode */
+                /* A type we decode must still decode; one with a length the type
+                 * cannot have (a real bus can send it) must be refused, not crash. */
+                CHECK(ds == ST_DEC_OK || (ds == ST_DEC_BAD_LENGTH && (info->len == 0 || dg.len != info->len)));
                 decoded += ds == ST_DEC_OK;
             }
         }
     }
+    CHECK(!ferror(f)); /* a read error is not the end of the file */
     fclose(f);
     printf("    %s: %d lines, %d RX, %d decoded\n", path, lines, rx, decoded);
     CHECK(lines > 0);

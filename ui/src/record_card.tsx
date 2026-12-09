@@ -30,6 +30,11 @@ export function RecordCard() {
   const epoch = useRef(0);
 
   const recording = st?.state === "recording";
+  // While recording, the controls show the recording's own options (it may
+  // have been started from another tab), not this page's choice.
+  const shown = recording && st
+    ? { length: st.length_s, keep: st.keep, tx: st.tx, noPos: st.no_position }
+    : { length, keep, tx, noPos };
 
   useEffect(() => {
     let alive = true;
@@ -98,31 +103,31 @@ export function RecordCard() {
       <p class="muted small">
         Something not working with an instrument? Record the bus while it happens, download the file and attach it to
         a <a href="https://github.com/marcelrv/espos-seatalk-bridge/issues" target="_blank" rel="noopener">GitHub issue</a>,
-        with a sentence about what happened. The file is plain text: the datagrams as bytes with the type's name, your
-        markers, the bridge's name (host name), versions, SeaTalk settings and bus counters; no Wi-Fi details, keys or
-        Signal K token. Look through it before you post it. Leave out position leaves out the position and waypoint
-        datagrams listed on its option, nothing else.
+        with a sentence about what happened. The file is plain text: every datagram with what it means, your markers,
+        and the bridge's name, version, SeaTalk settings and counters. No Wi-Fi details, passwords or keys. Have a look
+        at it before you post it.
       </p>
       {err && <Msg kind="warn" text={`Recording: ${err}`} />}
       <div class="row">
         <label>Length{" "}
-          <select value={length} disabled={busy || recording} onChange={(e) => setLength(Number((e.target as HTMLSelectElement).value))}>
+          <select value={shown.length} disabled={busy || recording} onChange={(e) => setLength(Number((e.target as HTMLSelectElement).value))}>
             {LENGTHS.map((l) => <option key={l.s} value={l.s}>{l.text}</option>)}
+            {!LENGTHS.some((l) => l.s === shown.length) && <option value={shown.length}>{shown.length} s</option>}
           </select>
         </label>
-        <label title="Keep first: stop when the memory is full. Keep latest: drop the oldest lines, so you can leave it running, make the problem happen and press Stop.">
+        <label title="Keep the first: stop when the memory is full. Keep the latest: forget the oldest lines, so you can leave it running until the problem happens, then press Stop.">
           When full{" "}
-          <select value={keep} disabled={busy || recording} onChange={(e) => setKeep((e.target as HTMLSelectElement).value as "first" | "latest")}>
+          <select value={shown.keep} disabled={busy || recording} onChange={(e) => setKeep((e.target as HTMLSelectElement).value as "first" | "latest")}>
             <option value="first">keep the first</option>
             <option value="latest">keep the latest</option>
           </select>
         </label>
-        <label title="The datagrams the bridge sends, and collisions: needed when the question is whether an instrument reacts to what the bridge sends.">
-          <input type="checkbox" checked={tx} disabled={busy || recording} onChange={(e) => setTx((e.target as HTMLInputElement).checked)} />
+        <label title="Also record what the bridge sends: useful when an instrument doesn't react to the bridge.">
+          <input type="checkbox" checked={shown.tx} disabled={busy || recording} onChange={(e) => setTx((e.target as HTMLInputElement).checked)} />
           {" "}Include what the bridge sends
         </label>
-        <label title="Leaves out the position (50, 51, 58) and waypoint names and positions (82, 9E, A1, A2).">
-          <input type="checkbox" checked={noPos} disabled={busy || recording} onChange={(e) => setNoPos((e.target as HTMLInputElement).checked)} />
+        <label title="Leaves out your position and your waypoints.">
+          <input type="checkbox" checked={shown.noPos} disabled={busy || recording} onChange={(e) => setNoPos((e.target as HTMLInputElement).checked)} />
           {" "}Leave out position
         </label>
       </div>
@@ -148,12 +153,12 @@ export function RecordCard() {
             onKeyDown={(e) => { if (e.key === "Enter" && recording && !busy) mark(); }} />
         </label>
         <button disabled={busy || !recording} onClick={mark}
-          title="Adds a line to the file, so a button press can be matched to the datagrams around it">Add marker</button>
+          title="Adds a line with your note to the file, so we can see what you pressed and when">Add marker</button>
       </div>
       {msg && <Msg kind={msg.kind} text={msg.text} />}
       <p class="muted small">
-        The recording is kept in the device's memory only (256 KB on boards with PSRAM, a few KB otherwise) and is lost
-        on a restart. Recording only listens: it is safe in every mode, also together with receive only.
+        The recording is kept in the bridge's memory only and is lost on a restart. Recording only listens and doesn't
+        slow down the bus.
       </p>
     </section>
   );

@@ -155,7 +155,9 @@ typedef struct {
     bool full;
 } out_t;
 
+#if defined(__GNUC__)
 static void put_s(out_t *w, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+#endif
 static void put_s(out_t *w, const char *fmt, ...)
 {
     if (w->full) {
