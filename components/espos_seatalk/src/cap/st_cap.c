@@ -337,7 +337,7 @@ bool st_cap_parse(const char *line, st_cap_rec_t *out)
         const int hi = hexval(p[0]);
         const int lo = hi < 0 ? -1 : hexval(p[1]);
         if (lo < 0 || (p[2] != ' ' && p[2] != '\0' && p[2] != '\n' && p[2] != '\r')) {
-            break;
+            return false; /* not a byte where one belongs */
         }
         if (out->len >= ST_CAP_MAX_BYTES) {
             return false;

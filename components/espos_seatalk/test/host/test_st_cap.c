@@ -197,6 +197,7 @@ static void test_format_and_parse_round_trip(void)
     CHECK(!st_cap_parse("", &back));
     CHECK(!st_cap_parse("12 XX 10 01 00 0F", &back));
     CHECK(!st_cap_parse("12 RX", &back));
+    CHECK(!st_cap_parse("12 RX 10 01 00 0F GG", &back)); /* a bad byte, not a note */
     CHECK(!st_cap_parse(st_cap_columns(), &back));
 }
 
