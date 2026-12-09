@@ -119,6 +119,14 @@ static void test_static_boat_vectors(void)
     EXPECT_BYTES(0x23, ST_Q_WATER_TEMPERATURE, 18.5 + KELVIN, wt23);
     EXPECT_BYTES(0x21, ST_Q_TRIP_LOG, 12.34 * NM, trip);
     EXPECT_BYTES(0x22, ST_Q_TOTAL_LOG, 1234.5 * NM, total);
+    {
+        /* 22 tops out at 6553.5 nm: beyond it nothing is sent (25 carries it) */
+        static const uint8_t top[] = {0x22, 0x02, 0xFF, 0xFF, 0x00};
+        uint8_t o22[18];
+        EXPECT_BYTES(0x22, ST_Q_TOTAL_LOG, 6553.5 * NM, top);
+        CHECK_EQ_INT(enc1(0x22, ST_Q_TOTAL_LOG, 6553.6 * NM, o22), 0);
+        CHECK_EQ_INT(enc1(0x22, ST_Q_TOTAL_LOG, 100000.0 * NM, o22), 0);
+    }
     EXPECT_BYTES(0x52, ST_Q_SPEED_OVER_GROUND, 6.2 * KN, sog);
     EXPECT_BYTES(0x53, ST_Q_COURSE_OVER_GROUND_MAGNETIC, 123 * DEG, cog);
     EXPECT_BYTES(0x53, ST_Q_COURSE_OVER_GROUND_MAGNETIC, 234 * DEG, h53);
@@ -502,8 +510,10 @@ static void test_table(void)
             CHECK_EQ_INT(len, 0);
         }
         if (t[i].default_period_ms > 0) rate += 1000.0 / (double)t[i].default_period_ms;
+        /* every type the bridge can send is sent by default (a user switches one off) */
+        CHECK(!t[i].can_encode || t[i].default_period_ms > 0);
     }
-    CHECK_NEAR(rate, 9.4, 1e-9);
+    CHECK_NEAR(rate, 16.1, 1e-9); /* every sendable type, worst case */
 
     CHECK(st_codec_info(0x30) != NULL);
     CHECK(!st_codec_info(0x30)->can_encode);
@@ -1012,7 +1022,7 @@ static void test_variation(void)
     if (info) {
         CHECK_EQ_INT(info->len, 3);
         CHECK(info->can_decode && info->can_encode);
-        CHECK_EQ_INT(info->default_period_ms, 0);
+        CHECK_EQ_INT(info->default_period_ms, 5000);
         CHECK_EQ_INT(info->q[0], ST_Q_MAGNETIC_VARIATION);
         CHECK_EQ_INT(info->q[1], ST_Q_NONE);
         CHECK(strcmp(info->name, "variation") == 0);
@@ -1218,7 +1228,7 @@ static void test_waypoint_nav(void)
     if (info) {
         CHECK_EQ_INT(info->len, 9);
         CHECK(info->can_decode && info->can_encode);
-        CHECK_EQ_INT(info->default_period_ms, 0);
+        CHECK_EQ_INT(info->default_period_ms, 1000);
         CHECK_EQ_INT(info->q[0], ST_Q_CROSS_TRACK_ERROR);
         CHECK_EQ_INT(info->q[1], ST_Q_WAYPOINT_BEARING_TRUE);
         CHECK_EQ_INT(info->q[2], ST_Q_WAYPOINT_BEARING_MAGNETIC);
@@ -1468,7 +1478,7 @@ static void test_waypoint_name(void)
     if (info) {
         CHECK_EQ_INT(info->len, 8);
         CHECK(info->can_decode && info->can_encode);
-        CHECK_EQ_INT(info->default_period_ms, 0);
+        CHECK_EQ_INT(info->default_period_ms, 5000);
         CHECK_EQ_INT(info->q[0], ST_Q_WAYPOINT_NAME);
         CHECK_EQ_INT(info->q[1], ST_Q_NONE);
         CHECK(strcmp(info->name, "waypoint_name") == 0);
@@ -2162,7 +2172,7 @@ static void test_gps_coordinates(void)
             CHECK_EQ_INT(info->len, rows[r].len);
             CHECK(strcmp(info->name, rows[r].name) == 0);
             CHECK(info->can_decode && info->can_encode == (rows[r].cmd != 0x58)); /* 58 is not sent */
-            CHECK_EQ_INT(info->default_period_ms, 0);
+            CHECK_EQ_INT(info->default_period_ms, rows[r].cmd == 0x58 ? 0 : 1000);
             CHECK_EQ_INT(info->q[0], rows[r].q0);
             CHECK_EQ_INT(info->q[1], rows[r].q1);
             CHECK_EQ_INT(info->q[2], ST_Q_NONE);
@@ -2421,8 +2431,8 @@ static void test_gps_time_date(void)
             CHECK(strcmp(t->name, "gps_time") == 0);
             CHECK(strcmp(dt->name, "gps_date") == 0);
             CHECK(t->can_decode && t->can_encode && dt->can_decode && dt->can_encode);
-            CHECK_EQ_INT(t->default_period_ms, 0);
-            CHECK_EQ_INT(dt->default_period_ms, 0);
+            CHECK_EQ_INT(t->default_period_ms, 1000);
+            CHECK_EQ_INT(dt->default_period_ms, 5000);
             CHECK_EQ_INT(t->q[0], ST_Q_TIME);
             CHECK_EQ_INT(t->q[1], ST_Q_NONE);
             CHECK_EQ_INT(dt->q[0], ST_Q_DATE);
@@ -2922,12 +2932,12 @@ static void test_send_gps(void)
         CHECK_EQ_INT(o[2], 0);
     }
 
-    /* Opt-in: none of the five is sent by default. */
+    /* Sent by default, like every other type the bridge can send. */
     {
         static const uint8_t cmds[] = {0x50, 0x51, 0x54, 0x56, 0x99};
         for (i = 0; i < ARRAY_LEN(cmds); i++) {
             const st_dgram_info_t *info = st_codec_info(cmds[i]);
-            CHECK(info && info->can_encode && info->default_period_ms == 0);
+            CHECK(info && info->can_encode && info->default_period_ms > 0);
         }
         /* not yet: 57, 58 and A5 */
         CHECK(!st_codec_info(0x57)->can_encode && !st_codec_info(0x58)->can_encode && !st_codec_info(0xA5)->can_encode);
