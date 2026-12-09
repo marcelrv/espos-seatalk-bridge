@@ -7,7 +7,7 @@ import { clock, group, isCaptureStatus, kb, statusLine, type CaptureStatus } fro
 const base: CaptureStatus = {
   state: "recording", bus_running: true, records: 1234, bytes: 38 * 1024, capacity: 256 * 1024, dropped: 0,
   left_out: 0, elapsed_s: 151, length_s: 300, keep: "first", tx: true, no_position: false, psram: true,
-  stop_reason: null, downloading: false,
+  stop_reason: null, downloading: false, downloaded: false,
 };
 
 void describe("record status line", () => {
@@ -45,5 +45,11 @@ void describe("record helpers", () => {
     assert.equal(isCaptureStatus(null), false);
     assert.equal(isCaptureStatus({ state: "busy", records: 0, capacity: 0 }), false);
     assert.equal(isCaptureStatus({ state: "idle" }), false);
+    assert.equal(isCaptureStatus({ state: "recording", records: 1, capacity: 4096 }), false);
+    const noElapsed: Record<string, unknown> = { ...base };
+    delete noElapsed["elapsed_s"];
+    assert.equal(isCaptureStatus(noElapsed), false);
+    assert.equal(isCaptureStatus({ ...base, downloaded: "yes" }), false);
+    assert.equal(isCaptureStatus({ ...base, stop_reason: "length reached" }), true);
   });
 });

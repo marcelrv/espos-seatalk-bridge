@@ -242,18 +242,18 @@ Powers the **Signal K** section on the **SeaTalk** web UI tab, reporting per-pat
 The bus recording behind the **Record bus traffic** card (`main/st_capture.c`). Like the rest of the API, it needs authentication when a key is set.
 
 - `POST /api/v1/seatalk/capture` with `Content-Type: application/json`:
-  - `{"action":"start","length_s":300,"keep":"first","tx":true,"no_position":false}` starts a new recording and throws away the previous one. `length_s` 0 records until stopped (at most 86400); `keep` is `first` (stop when full) or `latest` (drop the oldest); `tx` includes what the bridge sends and its collisions; `no_position` leaves out `50`, `51`, `58`, `82`, `9E`, `A1` and `A2`. The values shown are the defaults. 409 when the bus is not running or a download is running, 507 when there is not enough free memory.
-  - `{"action":"mark","note":"pressed +10"}` adds a marker (up to 64 printable characters) while recording; 409 otherwise.
+  - `{"action":"start","length_s":300,"keep":"first","tx":true,"no_position":false}` starts a new recording and throws away the previous one. `length_s` is whole seconds, at most 86400, or 0 for until stopped (which still ends after 46 days, before the ms timestamps wrap); `keep` is `first` (stop when full) or `latest` (drop the oldest); `tx` includes what the bridge sends and its collisions; `no_position` leaves out `50`, `51`, `58`, `82`, `9E`, `A1` and `A2`. The values shown are the defaults. 409 when the bus is not running or a download is running, 507 when there is not enough free memory.
+  - `{"action":"mark","note":"pressed +10"}` adds a marker (up to 64 printable characters) while recording; 409 when it was not stored (not recording, or the buffer is full).
   - `{"action":"stop"}` and `{"action":"clear"}` (frees the memory; 409 while a download runs).
 - `GET /api/v1/seatalk/capture/status` (every POST answers with it too):
 
 ```json
 {"state":"recording","bus_running":true,"records":128,"bytes":1306,"capacity":262144,"dropped":0,
  "left_out":0,"elapsed_s":14,"length_s":300,"keep":"first","tx":true,"no_position":false,"psram":true,
- "stop_reason":null,"downloading":false}
+ "stop_reason":null,"downloading":false,"downloaded":false}
 ```
 
-  `state` is `idle` (no buffer), `recording` or `stopped`; `stop_reason` `stopped`, `length reached` or `buffer full`; `dropped` counts the oldest lines dropped (`keep` `latest`) or the lines not recorded (`first`, full); `left_out` the position datagrams left out.
+  `state` is `idle` (no buffer), `recording` or `stopped`; `stop_reason` `stopped`, `length reached` or `buffer full`; `dropped` counts the oldest lines dropped (`keep` `latest`) or the lines not recorded (`first`, full); `left_out` the position datagrams left out; `downloaded` is true once the current recording was streamed out completely (the card asks before Start or Clear throws away one that was not).
 - `GET /api/v1/seatalk/capture` streams the recording as `text/plain` with `Content-Disposition: attachment; filename="seatalk-<device>-<date>-<time>.txt"`. 409 while recording (stop first), 404 when nothing was recorded. The format is in [getting started](getting-started.md#recording-bus-traffic-for-a-bug-report) and [`st_cap.h`](../components/espos_seatalk/include/st_cap.h).
 
 ---

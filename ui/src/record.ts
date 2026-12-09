@@ -20,6 +20,8 @@ export interface CaptureStatus {
   psram: boolean;
   stop_reason: string | null;
   downloading: boolean;
+  /** the current recording was streamed out completely */
+  downloaded: boolean;
 }
 
 /** The length choices: seconds, 0 = until stopped. */
@@ -30,10 +32,18 @@ export const LENGTHS: readonly { s: number; text: string }[] = [
   { s: 0, text: "until stopped" },
 ];
 
+const NUMBERS = ["records", "bytes", "capacity", "dropped", "left_out", "elapsed_s", "length_s"] as const;
+const BOOLS = ["bus_running", "tx", "no_position", "psram", "downloading", "downloaded"] as const;
+
+/** Every field the card uses is there, with its type. */
 export function isCaptureStatus(v: unknown): v is CaptureStatus {
-  const o = v as Partial<CaptureStatus> | null;
-  return !!o && typeof o === "object" && (o.state === "idle" || o.state === "recording" || o.state === "stopped") &&
-    typeof o.records === "number" && typeof o.capacity === "number";
+  if (!v || typeof v !== "object") return false;
+  const o = v as Record<string, unknown>;
+  return (o["state"] === "idle" || o["state"] === "recording" || o["state"] === "stopped") &&
+    (o["keep"] === "first" || o["keep"] === "latest") &&
+    (o["stop_reason"] === null || typeof o["stop_reason"] === "string") &&
+    NUMBERS.every((k) => typeof o[k] === "number" && Number.isFinite(o[k])) &&
+    BOOLS.every((k) => typeof o[k] === "boolean");
 }
 
 /** "1 234": thin grouping, as the card shows counts. */

@@ -46,6 +46,8 @@ static const char *TAG = "st_capture";
 #define CAP_INTERNAL_BYTES (24u * 1024u)
 #define CAP_INTERNAL_MIN (4u * 1024u)
 #define CAP_MAX_LENGTH_S 86400u
+/* "Until stopped" still ends before the 32-bit ms timestamps wrap (49.7 days). */
+#define CAP_UNTIL_STOPPED_S 4000000u
 
 /* Internal RAM to leave free after the buffer: espOS's warning levels (the
  * whole heap and internal RAM; on a board without PSRAM both are internal
@@ -74,7 +76,9 @@ static st_cap_t s_cap;
 static uint8_t *s_mem;
 static bool s_psram;
 static bool s_reading; /* a download is streaming the buffer */
+static bool s_downloaded; /* the current recording was streamed out completely */
 static int64_t s_start_us, s_stop_us;
+static int64_t s_stop_sample_us; /* when the stop counters were read */
 static uint32_t s_length_s; /* 0 = until stopped */
 static bool s_ring, s_with_tx, s_no_position;
 static uint32_t s_left_out; /* position datagrams not recorded */
@@ -82,6 +86,7 @@ static const char *s_stop_reason;
 static int64_t s_start_unix_ms; /* 0 = clock not set */
 static const char *s_clock;
 static st_core_stats_t s_cs_start, s_cs_stop;
+static char *s_cfg_seatalk, *s_cfg_hw; /* the settings at the start (JSON), or NULL */
 
 #define LOCK() xSemaphoreTake(s_mx, portMAX_DELAY)
 #define UNLOCK() xSemaphoreGive(s_mx)
@@ -94,16 +99,17 @@ static void stop_locked(const char *reason, int64_t at_us)
     s_state = CAP_STOPPED;
     s_stop_us = at_us;
     s_stop_reason = reason;
+    s_stop_sample_us = esp_timer_get_time();
     st_core_get_stats(&s_cs_stop); /* st_core's own lock: never taken the other way round */
 }
 
 /* The length is over: stop at its end. Under the lock. */
 static bool length_over_locked(int64_t now_us)
 {
-    if (s_state != CAP_RECORDING || !s_length_s) {
+    if (s_state != CAP_RECORDING) {
         return false;
     }
-    const int64_t end = s_start_us + (int64_t)s_length_s * 1000000;
+    const int64_t end = s_start_us + (int64_t)(s_length_s ? s_length_s : CAP_UNTIL_STOPPED_S) * 1000000;
     if (now_us < end) {
         return false;
     }
@@ -111,16 +117,21 @@ static bool length_over_locked(int64_t now_us)
     return true;
 }
 
-static void add(st_cap_kind_t kind, int64_t t_us, const uint8_t *b, uint8_t len)
+/* Add a record while recording; false when it was not stored (not
+ * recording, or the buffer is full). */
+static bool add(st_cap_kind_t kind, int64_t t_us, const uint8_t *b, uint8_t len)
 {
+    bool stored = false;
     LOCK();
     if (s_state == CAP_RECORDING && !length_over_locked(esp_timer_get_time())) {
         const uint32_t t_ms = t_us > s_start_us ? (uint32_t)((t_us - s_start_us) / 1000) : 0;
-        if (!st_cap_add(&s_cap, kind, t_ms, b, len) && !s_ring) {
+        stored = st_cap_add(&s_cap, kind, t_ms, b, len);
+        if (!stored && !s_ring) {
             stop_locked("buffer full", esp_timer_get_time());
         }
     }
     UNLOCK();
+    return stored;
 }
 
 static bool leave_out(const uint8_t *b, uint8_t len)
@@ -217,6 +228,10 @@ static void free_buffer_locked(void)
 {
     heap_caps_free(s_mem);
     s_mem = NULL;
+    free(s_cfg_seatalk);
+    free(s_cfg_hw);
+    s_cfg_seatalk = s_cfg_hw = NULL;
+    s_downloaded = false;
     st_cap_init(&s_cap, NULL, 0, false);
     s_state = CAP_IDLE;
     s_rec = false;
@@ -232,12 +247,13 @@ static int status_json_locked(char *buf, size_t n)
                     "{\"state\":\"%s\",\"bus_running\":%s,\"records\":%" PRIu32 ",\"bytes\":%" PRIu32
                     ",\"capacity\":%" PRIu32 ",\"dropped\":%" PRIu32 ",\"left_out\":%" PRIu32
                     ",\"elapsed_s\":%" PRIu32 ",\"length_s\":%" PRIu32 ",\"keep\":\"%s\",\"tx\":%s"
-                    ",\"no_position\":%s,\"psram\":%s,\"stop_reason\":%s%s%s,\"downloading\":%s}",
+                    ",\"no_position\":%s,\"psram\":%s,\"stop_reason\":%s%s%s,\"downloading\":%s"
+                    ",\"downloaded\":%s}",
                     state_name(s_state), s_bus_running ? "true" : "false", s_cap.records, s_cap.used, s_cap.size,
                     s_cap.dropped, s_left_out, elapsed_s, s_length_s, s_ring ? "latest" : "first",
                     s_with_tx ? "true" : "false", s_no_position ? "true" : "false", s_psram ? "true" : "false",
                     s_stop_reason ? "\"" : "", s_stop_reason ? s_stop_reason : "null", s_stop_reason ? "\"" : "",
-                    s_reading ? "true" : "false");
+                    s_reading ? "true" : "false", s_downloaded ? "true" : "false");
 }
 
 static esp_err_t send_status(httpd_req_t *req)
@@ -266,8 +282,9 @@ static esp_err_t do_start(httpd_req_t *req, const cJSON *j)
     const cJSON *nopos = cJSON_GetObjectItem(j, "no_position");
     double length = 300;
     if (len) {
-        if (!cJSON_IsNumber(len) || len->valuedouble < 0 || len->valuedouble > CAP_MAX_LENGTH_S) {
-            return espos_httpd_send_error(req, "400 Bad Request", "bad_request", "length_s: 0 (until stopped) to 86400");
+        if (!cJSON_IsNumber(len) || len->valuedouble < 0 || len->valuedouble > CAP_MAX_LENGTH_S ||
+            len->valuedouble != (double)(uint32_t)len->valuedouble) {
+            return espos_httpd_send_error(req, "400 Bad Request", "bad_request", "length_s: whole seconds, 0 (until stopped) to 86400");
         }
         length = len->valuedouble;
     }
@@ -285,12 +302,25 @@ static esp_err_t do_start(httpd_req_t *req, const cJSON *j)
         return espos_httpd_send_error(req, "409 Conflict", "bus_stopped", "the SeaTalk bus is not running");
     }
 
+    /* The settings as they are when recording starts, for the header. */
+    char *cfg_st = NULL, *cfg_hw = NULL;
+    if (espos_config_export_json("seatalk", false, &cfg_st) != ESP_OK) {
+        cfg_st = NULL;
+    }
+    if (espos_config_export_json("seatalk_hw", false, &cfg_hw) != ESP_OK) {
+        cfg_hw = NULL;
+    }
+
     LOCK();
     if (s_reading) {
         UNLOCK();
+        free(cfg_st);
+        free(cfg_hw);
         return espos_httpd_send_error(req, "409 Conflict", "busy", "a download is running");
     }
     free_buffer_locked();
+    s_cfg_seatalk = cfg_st;
+    s_cfg_hw = cfg_hw;
     s_ring = ring;
     s_with_tx = tx ? cJSON_IsTrue(tx) : true;
     s_no_position = nopos ? cJSON_IsTrue(nopos) : false;
@@ -327,13 +357,11 @@ static esp_err_t do_mark(httpd_req_t *req, const cJSON *j)
         const unsigned char ch = (unsigned char)*p;
         text[n++] = ch >= 0x20 && ch < 0x7F ? ch : '?';
     }
-    LOCK();
-    const bool recording = s_state == CAP_RECORDING && !length_over_locked(esp_timer_get_time());
-    UNLOCK();
-    if (!recording) {
-        return espos_httpd_send_error(req, "409 Conflict", "not_recording", "markers are added while recording");
+    /* Checked and stored under one lock (add()): success only when it is in the buffer. */
+    if (!add(ST_CAP_MARK, esp_timer_get_time(), text, n)) {
+        return espos_httpd_send_error(req, "409 Conflict", "not_recording",
+                                      "not recording (or the buffer is full): the marker was not added");
     }
-    add(ST_CAP_MARK, esp_timer_get_time(), text, n);
     return send_status(req);
 }
 
@@ -437,26 +465,25 @@ static esp_err_t out_counters(httpd_req_t *req, const char *when, const st_core_
                 c->tx_dropped, c->own_bytes, c->foreign_bytes);
 }
 
-/* One namespace of the configuration as a comment line, without secrets. */
-static esp_err_t out_config(httpd_req_t *req, const char *ns)
+/* One namespace of the settings, as exported (without secrets) when the
+ * recording started, as a comment line. */
+static esp_err_t out_config(httpd_req_t *req, const char *ns, char *json)
 {
-    char *json = NULL;
-    if (espos_config_export_json(ns, false, &json) != ESP_OK || !json) {
-        return outf(req, "# config %s: (not available)\n", ns);
+    if (!json) {
+        return outf(req, "# config %s at start: (not available)\n", ns);
     }
     for (char *p = json; *p; p++) {
         if (*p == '\n' || *p == '\r') {
             *p = ' ';
         }
     }
-    esp_err_t err = outf(req, "# config %s: ", ns);
+    esp_err_t err = outf(req, "# config %s at start: ", ns);
     if (err == ESP_OK) {
         err = out(req, json, strlen(json));
     }
     if (err == ESP_OK) {
         err = out(req, "\n", 1);
     }
-    free(json);
     return err;
 }
 
@@ -499,16 +526,20 @@ static esp_err_t out_header(httpd_req_t *req, const char *host)
                    s_ring ? "the oldest lines, to make room" : "not recorded, the buffer was full");
     }
     if (err == ESP_OK) {
-        err = out_config(req, "seatalk");
+        err = out_config(req, "seatalk", s_cfg_seatalk);
     }
     if (err == ESP_OK) {
-        err = out_config(req, "seatalk_hw");
+        err = out_config(req, "seatalk_hw", s_cfg_hw);
     }
     if (err == ESP_OK) {
-        err = out_counters(req, "start:", &s_cs_start);
+        err = out_counters(req, "start (at 0 ms):", &s_cs_start);
     }
     if (err == ESP_OK) {
-        err = out_counters(req, "stop: ", &s_cs_stop);
+        /* Read when the recording stopped; that can be a little after the end
+         * of its length, when nothing arrived to stop it on time. */
+        char when[32];
+        snprintf(when, sizeof when, "stop (at %" PRId64 " ms):", (s_stop_sample_us - s_start_us) / 1000);
+        err = out_counters(req, when, &s_cs_stop);
     }
     if (err == ESP_OK) {
         const char *cols = st_cap_columns();
@@ -573,6 +604,9 @@ static esp_err_t handle_download(httpd_req_t *req)
     }
     LOCK();
     s_reading = false;
+    if (err == ESP_OK) {
+        s_downloaded = true; /* every byte went out: the page need not warn before Clear */
+    }
     UNLOCK();
     return err;
 }

@@ -4,7 +4,7 @@
 // The Record card on the SeaTalk page (#56): record the bus traffic in the
 // device's RAM, then download it as a text file to attach to a bug report.
 // Talks to /api/v1/seatalk/capture (see main/st_capture.h).
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { ApiFailure, BASE, errText, get, post } from "../../espos/ui/src/api";
 import { Badge, Msg } from "../../espos/ui/src/app";
 import { POLL_MS } from "./bus";
@@ -25,9 +25,9 @@ export function RecordCard() {
   const [tx, setTx] = useState(true);
   const [noPos, setNoPos] = useState(false);
   const [note, setNote] = useState("");
-  // Whether this page downloaded the current recording, so Start and Clear
-  // can warn before throwing an unsaved one away.
-  const [saved, setSaved] = useState(false);
+  // Bumped when an action starts: a status read that was already under way
+  // answers about the state before it and must not overwrite its result.
+  const epoch = useRef(0);
 
   const recording = st?.state === "recording";
 
@@ -37,13 +37,14 @@ export function RecordCard() {
     const poll = () => {
       if (document.hidden || inFlight) return;
       inFlight = true;
+      const at = epoch.current;
       get<unknown>(`${PATH}/status`).then(
         (v) => {
-          if (!alive) return;
+          if (!alive || at !== epoch.current) return;
           if (isCaptureStatus(v)) { setSt(v); setErr(""); } else setErr("unexpected answer");
         },
         (e: unknown) => {
-          if (!alive) return;
+          if (!alive || at !== epoch.current) return;
           setErr(e instanceof ApiFailure && e.status === 404 ? "this firmware cannot record the bus" : errText(e));
         },
       ).finally(() => { inFlight = false; });
@@ -57,30 +58,37 @@ export function RecordCard() {
 
   async function act(body: Record<string, unknown>, done?: string) {
     setBusy(true);
+    epoch.current++;
     try {
       const v = await post<unknown>(PATH, body);
-      if (isCaptureStatus(v)) setSt(v);
+      if (!isCaptureStatus(v)) throw new Error("unexpected answer from the device");
+      setSt(v);
       setMsg(done ? { text: done, kind: "ok" } : undefined);
       return true;
     } catch (e) {
       setMsg({ text: errText(e), kind: "bad" });
       return false;
     } finally {
+      epoch.current++; // a status read started during the action is older than its answer
       setBusy(false);
     }
   }
 
-  const unsaved = !!st && st.state === "stopped" && st.records > 0 && !saved;
+  // The device knows whether the recording went out completely (also to
+  // another tab); a click on Download alone does not say it was saved.
+  const unsaved = !!st && st.state === "stopped" && st.records > 0 && !st.downloaded;
   function start() {
     if (unsaved && !confirm("Start a new recording? The current one has not been downloaded and will be lost.")) return;
-    void act({ action: "start", length_s: length, keep, tx, no_position: noPos }).then((ok) => { if (ok) setSaved(false); });
+    void act({ action: "start", length_s: length, keep, tx, no_position: noPos });
   }
   function clear() {
     if (unsaved && !confirm("Clear the recording? It has not been downloaded.")) return;
     void act({ action: "clear" }, "Cleared: the memory is free again.");
   }
   function mark() {
-    void act({ action: "mark", note: note.trim() }, "Marker added.").then((ok) => { if (ok) setNote(""); });
+    const sent = note;
+    // Clear only the note that was sent; keep it when the marker was refused.
+    void act({ action: "mark", note: sent.trim() }, "Marker added.").then((ok) => { if (ok) setNote((n) => (n === sent ? "" : n)); });
   }
 
   const canDownload = !!st && st.state === "stopped" && !st.downloading;
@@ -90,8 +98,10 @@ export function RecordCard() {
       <p class="muted small">
         Something not working with an instrument? Record the bus while it happens, download the file and attach it to
         a <a href="https://github.com/marcelrv/espos-seatalk-bridge/issues" target="_blank" rel="noopener">GitHub issue</a>,
-        with a sentence about what happened. The file is plain text: the datagrams as bytes, the bridge's version,
-        its SeaTalk settings and counters, nothing else.
+        with a sentence about what happened. The file is plain text: the datagrams as bytes with the type's name, your
+        markers, the bridge's name (host name), versions, SeaTalk settings and bus counters; no Wi-Fi details, keys or
+        Signal K token. Look through it before you post it. Leave out position leaves out the position and waypoint
+        datagrams listed on its option, nothing else.
       </p>
       {err && <Msg kind="warn" text={`Recording: ${err}`} />}
       <div class="row">
@@ -121,7 +131,7 @@ export function RecordCard() {
           title={st && !st.bus_running ? "the SeaTalk bus is not running" : undefined}>Start</button>
         <button disabled={busy || !recording} onClick={() => void act({ action: "stop" })}>Stop</button>
         {canDownload
-          ? <a class="button" href={`${BASE}${PATH}`} download onClick={() => setSaved(true)}>Download</a>
+          ? <a class="button" href={`${BASE}${PATH}`} download>Download</a>
           : <button disabled title="Stop the recording first">Download</button>}
         <button disabled={busy || !st || st.state !== "stopped" || st.downloading} onClick={clear}>Clear</button>
         {st && (
@@ -132,7 +142,7 @@ export function RecordCard() {
       </div>
       <div class="row">
         <label>Marker{" "}
-          <input type="text" maxLength={64} size={32} value={note} disabled={!recording}
+          <input type="text" maxLength={64} size={32} value={note} disabled={!recording || busy}
             placeholder="pressed +10 on the ST2000"
             onInput={(e) => setNote((e.target as HTMLInputElement).value)}
             onKeyDown={(e) => { if (e.key === "Enter" && recording && !busy) mark(); }} />

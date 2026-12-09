@@ -191,6 +191,9 @@ static int replay(const char *path)
         rx++;
         st_datagram_t dg;
         st_link_event_t ev = ST_LINK_NONE;
+        /* The PHY's timestamps are the low 32 bits of a microsecond clock and
+         * wrap every 71.6 minutes; st_link works with differences, so a long
+         * capture wraps here the way it did on the bus. */
         uint32_t t = r.t_ms * 1000u + 50000u; /* a quiet gap before each datagram */
         for (uint8_t i = 0; i < r.len; i++) {
             const st_rx_char_t ch = {.t_us = t, .data = r.b[i], .flags = i == 0 ? ST_F_CMD : 0};
