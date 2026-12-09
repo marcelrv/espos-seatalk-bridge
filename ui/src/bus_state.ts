@@ -47,13 +47,15 @@ export function updateActivity(
     t.lastTxMs = null;
     return { rx: false, tx: false, baseline: true };
   }
+  // A counter that went down (the board restarted) is a new baseline: what it
+  // counted since the restart may be old, so only a rise after it marks activity.
   if (t.prevRx !== null) {
     if (bus.rx_datagrams > t.prevRx) t.lastRxMs = nowMs;
-    else if (bus.rx_datagrams < t.prevRx) t.lastRxMs = bus.rx_datagrams > 0 ? nowMs : null;
+    else if (bus.rx_datagrams < t.prevRx) t.lastRxMs = null;
   }
   if (t.prevTx !== null) {
     if (bus.tx_ok > t.prevTx) t.lastTxMs = nowMs;
-    else if (bus.tx_ok < t.prevTx) t.lastTxMs = bus.tx_ok > 0 ? nowMs : null;
+    else if (bus.tx_ok < t.prevTx) t.lastTxMs = null;
   }
   t.prevRx = bus.rx_datagrams;
   t.prevTx = bus.tx_ok;
