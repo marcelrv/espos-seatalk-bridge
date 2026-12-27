@@ -8,3 +8,7 @@ updates:
       interval: weekly
     commit-message:
       prefix: "ci(deps)"
+    ignore:
+      # track-espos.yml moves the espOS workflow pins together with the espos/
+      # submodule. A PR for one pin alone fails CI's espos-pins check.
+      - dependency-name: "signalk-espOS/espOS/*"
