@@ -33,7 +33,7 @@ jobs:
     # Pinned to the same espOS commit as release-please.yml's release build, so
     # this rehearses exactly what a release runs. track-espos.yml moves both
     # pins together; move them together by hand too.
-    uses: signalk-espOS/espOS/.github/workflows/build-firmware.yml@53c2b015c2a8b42ed99b73bf0c7aaef9c0828076 # v0.42.1
+    uses: signalk-espOS/espOS/.github/workflows/build-firmware.yml@3f470d7c49c5dad8d4c2e06daaafdc39eb89d35d # v0.45.1
     with:
       target: ${{ matrix.target }}
       name: seatalk-bridge-${{ matrix.target }}
