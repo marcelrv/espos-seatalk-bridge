@@ -106,11 +106,16 @@ static bool slot_sendable(const st_slot_t *sl)
     return sl->cfg.period_ms > 0 && sl->info->can_encode && mode_to_bus(sl->cfg.mode);
 }
 
+static bool within_hold(int64_t seen_ms, int64_t now_ms)
+{
+    if (seen_ms == INT64_MIN) return false;
+    if (now_ms < seen_ms) return true;
+    return (now_ms - seen_ms) < (int64_t)ST_SCHED_NATIVE_HOLD_MS;
+}
+
 static bool native_active_slot(const st_slot_t *sl, int64_t now_ms)
 {
-    if (sl->native_seen_ms == INT64_MIN) return false;
-    if (now_ms < sl->native_seen_ms) return true;
-    return (now_ms - sl->native_seen_ms) < (int64_t)ST_SCHED_NATIVE_HOLD_MS;
+    return within_hold(sl->native_seen_ms, now_ms);
 }
 
 static bool same_quantity(const st_dgram_info_t *a, const st_dgram_info_t *b)
@@ -143,7 +148,7 @@ static const st_slot_t *holder(const st_sched_t *s, const st_slot_t *sl, int64_t
     if (native_active_slot(sl, now_ms)) return sl;
     for (i = 0; i < s->n_slots; i++) {
         const st_slot_t *other = &s->slot[i];
-        if (native_active_slot(other, now_ms) && type_holds(other, sl)) return other;
+        if (within_hold(other->native_value_ms, now_ms) && type_holds(other, sl)) return other;
     }
     return NULL;
 }
@@ -183,6 +188,7 @@ void st_sched_init(st_sched_t *s, int64_t now_ms)
          * the slots spread over (0, period) and never all fire together. */
         sl->due_ms = now_ms + (int64_t)(((uint64_t)p * (uint64_t)(i + 1)) / (uint64_t)(n + 1));
         sl->native_seen_ms = INT64_MIN;
+        sl->native_value_ms = INT64_MIN;
     }
 }
 
@@ -291,11 +297,12 @@ void st_sched_clear_text(st_sched_t *s, st_quantity_t q)
     t->text[0] = '\0';
 }
 
-bool st_sched_on_foreign(st_sched_t *s, uint8_t cmd, int64_t now_ms)
+bool st_sched_on_foreign(st_sched_t *s, uint8_t cmd, bool has_value, int64_t now_ms)
 {
     st_slot_t *sl = find_slot(s, cmd);
     if (!sl) return false;
     sl->native_seen_ms = now_ms;
+    if (has_value) sl->native_value_ms = now_ms;
     sl->st.rx_foreign++;
     return sl->cfg.mode == ST_MODE_TO_SK || sl->cfg.mode == ST_MODE_BOTH || sl->cfg.mode == ST_MODE_AUTO;
 }

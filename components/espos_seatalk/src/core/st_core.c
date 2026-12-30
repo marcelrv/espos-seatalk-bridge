@@ -131,7 +131,8 @@ static void process_rx(void)
         }
         LOCK();
         if (ev == ST_LINK_DATAGRAM) {
-            forward = st_sched_on_foreign(&s_sched, dg.b[0], now_ms()) && ds == ST_DEC_OK;
+            const bool has_value = ds == ST_DEC_OK && dec.n > 0;
+            forward = st_sched_on_foreign(&s_sched, dg.b[0], has_value, now_ms()) && ds == ST_DEC_OK;
             const uint8_t cmd = dg.b[0];
             if (s_idle_n[cmd] == 0 || dg.idle_before_us < s_idle_min[cmd]) {
                 s_idle_min[cmd] = dg.idle_before_us;

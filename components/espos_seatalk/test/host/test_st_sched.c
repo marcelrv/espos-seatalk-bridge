@@ -259,7 +259,7 @@ static void test_native_hold(void)
 
     sim(&s, 0, 3000, true);
     CHECK(log_count(0x00, 0, 3000) >= 2);
-    CHECK(st_sched_on_foreign(&s, 0x00, 3000));
+    CHECK(st_sched_on_foreign(&s, 0x00, true, 3000));
     CHECK(st_sched_native_active(&s, 0x00, 3000));
     CHECK(st_sched_native_active(&s, 0x00, 12999));
     CHECK(!st_sched_native_active(&s, 0x00, 13000));
@@ -267,7 +267,7 @@ static void test_native_hold(void)
     CHECK_EQ_INT(g_log.n, 0);
     CHECK(d->st.native_pauses > 0);
     /* a new foreign datagram extends the hold */
-    CHECK(st_sched_on_foreign(&s, 0x00, 8000));
+    CHECK(st_sched_on_foreign(&s, 0x00, true, 8000));
     sim(&s, 8000, 18000, true);
     CHECK_EQ_INT(g_log.n, 0);
     sim(&s, 18000, 21000, true);
@@ -278,31 +278,31 @@ static void test_native_hold(void)
     c = d->cfg;
     c.mode = ST_MODE_BOTH;
     CHECK(st_sched_set_cfg(&s, 0x00, &c, 21000));
-    CHECK(st_sched_on_foreign(&s, 0x00, 21000));
+    CHECK(st_sched_on_foreign(&s, 0x00, true, 21000));
     sim(&s, 21000, 24000, true);
     CHECK(g_log.n >= 2);
 
     /* TO_SK never sends, forwards */
     c.mode = ST_MODE_TO_SK;
     CHECK(st_sched_set_cfg(&s, 0x00, &c, 24000));
-    CHECK(st_sched_on_foreign(&s, 0x00, 24000));
+    CHECK(st_sched_on_foreign(&s, 0x00, true, 24000));
     sim(&s, 24000, 30000, true);
     CHECK_EQ_INT(g_log.n, 0);
 
     /* OFF never sends, no forward */
     c.mode = ST_MODE_OFF;
     CHECK(st_sched_set_cfg(&s, 0x00, &c, 30000));
-    CHECK(!st_sched_on_foreign(&s, 0x00, 30000));
+    CHECK(!st_sched_on_foreign(&s, 0x00, true, 30000));
     sim(&s, 30000, 34000, true);
     CHECK_EQ_INT(g_log.n, 0);
 
     /* TO_BUS: not forwarded */
     c.mode = ST_MODE_TO_BUS;
     CHECK(st_sched_set_cfg(&s, 0x00, &c, 34000));
-    CHECK(!st_sched_on_foreign(&s, 0x00, 34000));
+    CHECK(!st_sched_on_foreign(&s, 0x00, true, 34000));
 
     /* unknown type */
-    CHECK(!st_sched_on_foreign(&s, 0x77, 34000));
+    CHECK(!st_sched_on_foreign(&s, 0x77, true, 34000));
 }
 
 /* Issue #92: an instrument sends the boat speed only as 20, once a second.
@@ -314,7 +314,7 @@ static void test_native_holds_same_quantity(void)
     int n20 = 0, n26 = 0;
     st_sched_init(&s, 0);
     for (sec = 0; sec < 60; sec++) {
-        CHECK(st_sched_on_foreign(&s, 0x20, sec * 1000));
+        CHECK(st_sched_on_foreign(&s, 0x20, true, sec * 1000));
         sim(&s, sec * 1000, (sec + 1) * 1000, true);
         n20 += log_count(0x20, 0, 60000);
         n26 += log_count(0x26, 0, 60000);
@@ -346,7 +346,7 @@ static void test_hold_matrix(void)
     for (i = 0; i < n; i++) { /* T: what the other device sends */
         st_sched_t s;
         st_sched_init(&s, 0);
-        CHECK(st_sched_on_foreign(&s, tab[i].cmd, 0));
+        CHECK(st_sched_on_foreign(&s, tab[i].cmd, true, 0));
         for (k = 0; k < n; k++) { /* X: what the bridge would send */
             const uint8_t t = tab[i].cmd, x = tab[k].cmd;
             const bool want = st_sched_slot(&s, x)->cfg.period_ms > 0 && tab[k].can_encode &&
@@ -356,6 +356,12 @@ static void test_hold_matrix(void)
             if (held != want) printf("    T=%02X X=%02X: held %d, expected %d\n", t, x, held, want);
             CHECK_EQ_INT(held, want);
             CHECK_EQ_INT(by, want ? t : 0xEE); /* untouched when not held */
+        }
+        st_sched_init(&s, 0);
+        CHECK(st_sched_on_foreign(&s, tab[i].cmd, false, 0));
+        for (k = 0; k < n; k++) { /* without a value: nothing but itself */
+            const bool want = tab[k].cmd == tab[i].cmd && tab[k].can_encode;
+            CHECK_EQ_INT(st_sched_held_by(&s, tab[k].cmd, 0, NULL), want);
         }
     }
 }
@@ -369,21 +375,21 @@ static void test_held_by(void)
     CHECK(!st_sched_held_by(&s, 0x26, 0, &by));
 
     /* release exactly at 10 s; a new datagram extends the hold */
-    st_sched_on_foreign(&s, 0x20, 1000);
+    st_sched_on_foreign(&s, 0x20, true, 1000);
     CHECK(st_sched_held_by(&s, 0x26, 10999, &by));
     CHECK_EQ_INT(by, 0x20);
     CHECK(!st_sched_held_by(&s, 0x26, 11000, NULL));
-    st_sched_on_foreign(&s, 0x20, 5000);
+    st_sched_on_foreign(&s, 0x20, true, 5000);
     CHECK(st_sched_held_by(&s, 0x26, 14999, NULL));
     CHECK(!st_sched_held_by(&s, 0x26, 15000, NULL));
     CHECK(!st_sched_native_active(&s, 0x26, 5000)); /* 26 itself was not heard */
 
     /* the type itself first, else the first in table order */
-    st_sched_on_foreign(&s, 0x22, 5000);
-    st_sched_on_foreign(&s, 0x21, 5000);
+    st_sched_on_foreign(&s, 0x22, true, 5000);
+    st_sched_on_foreign(&s, 0x21, true, 5000);
     CHECK(st_sched_held_by(&s, 0x25, 5000, &by));
     CHECK_EQ_INT(by, 0x21);
-    st_sched_on_foreign(&s, 0x25, 5000);
+    st_sched_on_foreign(&s, 0x25, true, 5000);
     CHECK(st_sched_held_by(&s, 0x25, 5000, &by));
     CHECK_EQ_INT(by, 0x25);
 
@@ -393,7 +399,7 @@ static void test_held_by(void)
     c.mode = ST_MODE_OFF;
     c.period_ms = 0;
     CHECK(st_sched_set_cfg(&s, 0x20, &c, 0));
-    st_sched_on_foreign(&s, 0x20, 0);
+    st_sched_on_foreign(&s, 0x20, true, 0);
     CHECK(st_sched_held_by(&s, 0x26, 0, &by));
     CHECK_EQ_INT(by, 0x20);
     CHECK(!st_sched_held_by(&s, 0x20, 0, NULL)); /* off: nothing to hold */
@@ -416,18 +422,59 @@ static void test_held_by(void)
 
     /* 84 and 95 (receive only) hold neither 89 nor 9C, and are never held */
     st_sched_init(&s, 0);
-    st_sched_on_foreign(&s, 0x84, 0);
-    st_sched_on_foreign(&s, 0x95, 0);
+    st_sched_on_foreign(&s, 0x84, true, 0);
+    st_sched_on_foreign(&s, 0x95, true, 0);
     CHECK(!st_sched_held_by(&s, 0x89, 0, NULL));
     CHECK(!st_sched_held_by(&s, 0x9C, 0, NULL));
     CHECK(!st_sched_held_by(&s, 0x84, 0, NULL));
     CHECK(!st_sched_held_by(&s, 0x77, 0, NULL));
 
     /* 00 is a type: by = 0 is not "none" */
-    st_sched_on_foreign(&s, 0x00, 0);
+    st_sched_on_foreign(&s, 0x00, true, 0);
     by = 0xEE;
     CHECK(st_sched_held_by(&s, 0x00, 0, &by));
     CHECK_EQ_INT(by, 0x00);
+}
+
+/* One foreign datagram as st_core reports it: decoded first. */
+static void hear(st_sched_t *s, const uint8_t *b, uint8_t len, int64_t now_ms)
+{
+    st_decoded_t dec;
+    CHECK_EQ_INT(st_codec_decode(b, len, &dec), ST_DEC_OK);
+    st_sched_on_foreign(s, b[0], dec.n > 0, now_ms);
+}
+
+/* A datagram that carries no value (26 with an invalid speed, 23 with a
+ * defective sensor) holds its own type, not the other type with that value. */
+static void test_hold_needs_a_value(void)
+{
+    static const uint8_t f26_none[] = {0x26, 0x04, 0x39, 0x00, 0x39, 0x00, 0x00};
+    static const uint8_t f26_value[] = {0x26, 0x04, 0x64, 0x00, 0x00, 0x00, 0x40};
+    static const uint8_t f23_none[] = {0x23, 0x41, 0x13, 0x41};
+    static const struct {
+        const uint8_t *b;
+        uint8_t len, other;
+    } none[] = {{f26_none, sizeof f26_none, 0x20}, {f23_none, sizeof f23_none, 0x27}};
+    st_sched_t s;
+    size_t i;
+    for (i = 0; i < sizeof none / sizeof none[0]; i++) {
+        st_sched_init(&s, 0);
+        hear(&s, none[i].b, none[i].len, 0);
+        CHECK(!st_sched_held_by(&s, none[i].other, 0, NULL));
+        CHECK(st_sched_held_by(&s, none[i].b[0], 0, NULL));
+        CHECK(st_sched_native_active(&s, none[i].b[0], 0));
+    }
+
+    st_sched_init(&s, 0);
+    hear(&s, f26_value, sizeof f26_value, 1000);
+    CHECK(st_sched_held_by(&s, 0x20, 1000, NULL));
+    /* then only frames without a value: the 20 is free 10 s after the last value */
+    hear(&s, f26_none, sizeof f26_none, 5000);
+    hear(&s, f26_none, sizeof f26_none, 10000);
+    CHECK(st_sched_held_by(&s, 0x20, 10999, NULL));
+    CHECK(!st_sched_held_by(&s, 0x20, 11000, NULL));
+    CHECK(st_sched_held_by(&s, 0x26, 19999, NULL));
+    CHECK(!st_sched_held_by(&s, 0x26, 20000, NULL));
 }
 
 /* A datagram given up because its slot is held or has no value takes its
@@ -455,7 +502,7 @@ static void test_retries_reset_when_skipped(void)
         if (stale) {
             st_sched_clear_value(&s, ST_Q_DEPTH_BELOW_TRANSDUCER);
         } else {
-            st_sched_on_foreign(&s, 0x00, t);
+            st_sched_on_foreign(&s, 0x00, true, t);
         }
         CHECK_EQ_INT(st_sched_next(&s, t, buf, &cmd, NULL), 0);
         CHECK_EQ_INT(st_sched_retries(&s, 0x00), 0);
@@ -485,7 +532,7 @@ static void test_other_modes_not_held(void)
         c.mode = modes[m];
         CHECK(st_sched_set_cfg(&s, 0x26, &c, 0));
         for (sec = 0; sec < 20; sec++) {
-            st_sched_on_foreign(&s, 0x20, sec * 1000);
+            st_sched_on_foreign(&s, 0x20, true, sec * 1000);
             sim(&s, sec * 1000, (sec + 1) * 1000, true);
             n26 += log_count(0x26, 0, 60000);
         }
@@ -516,7 +563,7 @@ static void test_recheck_same_quantity(void)
     CHECK_EQ_INT(st_sched_recheck(&s, 0x20, due + 30, buf, len), len);
     CHECK(memcmp(buf, copy, sizeof buf) == 0);
 
-    st_sched_on_foreign(&s, 0x26, due + 10);
+    st_sched_on_foreign(&s, 0x26, true, due + 10);
     CHECK_EQ_INT(st_sched_recheck(&s, 0x20, due + 30, buf, len), 0);
     CHECK_EQ_INT(d->due_ms, due); /* still due */
     CHECK_EQ_INT(d->st.sent, 0);
@@ -585,7 +632,7 @@ static void two_bridges(bridge_t b[2], bus_t *bus, int64_t count_from, int64_t e
                 me->refused++;
             } else {
                 st_sched_done(&me->s, me->cmd, ST_TX_OK, t);
-                if (t >= other->start_ms && t < other->stop_ms) st_sched_on_foreign(&other->s, me->cmd, t);
+                if (t >= other->start_ms && t < other->stop_ms) st_sched_on_foreign(&other->s, me->cmd, true, t);
                 if (t >= count_from) bus->count[k][me->cmd]++;
                 bus->last[k][me->cmd] = t;
                 if (t >= other->stop_ms && bus->first_after[k][me->cmd] < 0) bus->first_after[k][me->cmd] = t;
@@ -1214,7 +1261,7 @@ static void test_waypoint_order(void)
     c.mode = ST_MODE_AUTO;
     c.period_ms = 5000;
     CHECK(st_sched_set_cfg(&s, 0x85, &c, 34000));
-    CHECK(st_sched_on_foreign(&s, 0x85, 34000));
+    CHECK(st_sched_on_foreign(&s, 0x85, true, 34000));
     CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "WP5", 34000));
     sim_wp(&s, 34000, 36000, true);
     CHECK(first_in_log(0x82) >= 0);
@@ -1364,7 +1411,7 @@ static void test_waypoint_recheck_native(void)
     t = st_sched_slot(&s, 0x82)->due_ms;
 
     CHECK(st_sched_next(&s, t, buf, &cmd, NULL) == 9 && cmd == 0x85);
-    CHECK(st_sched_on_foreign(&s, 0x85, t + 10)); /* native 85 during the wait */
+    CHECK(st_sched_on_foreign(&s, 0x85, true, t + 10)); /* native 85 during the wait */
     CHECK_EQ_INT(st_sched_recheck(&s, 0x85, t + 30, buf, 9), 0);
     CHECK_EQ_INT(st_sched_slot(&s, 0x85)->st.sent, 0);
     CHECK(s.txt[0].changed); /* nothing released */
@@ -1381,7 +1428,7 @@ static void test_waypoint_recheck_native(void)
     /* a native 82 during the wait holds the 82 */
     t = st_sched_slot(&s, 0x82)->due_ms;
     CHECK(st_sched_next(&s, t, buf, &cmd, NULL) == 8 && cmd == 0x82);
-    CHECK(st_sched_on_foreign(&s, 0x82, t + 10));
+    CHECK(st_sched_on_foreign(&s, 0x82, true, t + 10));
     CHECK_EQ_INT(st_sched_recheck(&s, 0x82, t + 30, buf, 8), 0);
     CHECK_EQ_INT(st_sched_slot(&s, 0x82)->st.sent, 1);
 }
@@ -1490,7 +1537,7 @@ static void test_waypoint_standalone_fails(void)
     int64_t t;
     wp_setup(&s);
     CHECK(st_sched_set_cfg(&s, 0x85, &c, 0));
-    CHECK(st_sched_on_foreign(&s, 0x85, 0)); /* held until ST_SCHED_NATIVE_HOLD_MS */
+    CHECK(st_sched_on_foreign(&s, 0x85, true, 0)); /* held until ST_SCHED_NATIVE_HOLD_MS */
     CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "A", 0));
     t = st_sched_slot(&s, 0x82)->due_ms;
     CHECK(st_sched_next(&s, t, buf, &cmd, NULL) == 8 && cmd == 0x82); /* on its own */
@@ -1505,7 +1552,7 @@ static void test_waypoint_standalone_fails(void)
     /* a standalone 82 that is sent delivers its name */
     wp_setup(&s);
     CHECK(st_sched_set_cfg(&s, 0x85, &c, 0));
-    CHECK(st_sched_on_foreign(&s, 0x85, 0));
+    CHECK(st_sched_on_foreign(&s, 0x85, true, 0));
     CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "A", 0));
     t = st_sched_slot(&s, 0x82)->due_ms;
     CHECK(st_sched_next(&s, t, buf, &cmd, NULL) == 8 && cmd == 0x82);
@@ -1636,6 +1683,7 @@ int main(void)
     RUN(test_native_holds_same_quantity);
     RUN(test_hold_matrix);
     RUN(test_held_by);
+    RUN(test_hold_needs_a_value);
     RUN(test_retries_reset_when_skipped);
     RUN(test_other_modes_not_held);
     RUN(test_recheck_same_quantity);

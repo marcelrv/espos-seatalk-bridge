@@ -15,8 +15,9 @@
  *      TO_BUS  Signal K -> bus only
  *      BOTH    both directions, no native-source check
  *      AUTO    bus -> Signal K always; Signal K -> bus only while no other
- *              bus device has sent this type, or the same quantity in another
- *              type, in the last ST_SCHED_NATIVE_HOLD_MS (st_sched_held_by)
+ *              bus device has sent this type, or a value of the same quantity
+ *              in another type, in the last ST_SCHED_NATIVE_HOLD_MS
+ *              (st_sched_held_by)
  *  - period_ms: transmit period (0 = never sent)
  *  - stale_ms: a value older than this is not sent; the slot stays silent
  *    and the display goes blank (rule 7)
@@ -98,6 +99,7 @@ typedef struct {
     st_prio_t prio;
     int64_t due_ms;         /* next transmit time */
     int64_t native_seen_ms; /* last foreign datagram of this type; INT64_MIN = never */
+    int64_t native_value_ms; /* last one that carried a value (holds other types); INT64_MIN = never */
     uint8_t retries;        /* collisions in a row for the current datagram */
     uint32_t text_gen;      /* st_sched_t.text_gen when this slot's datagram was last encoded for sending */
     bool lead_wait;         /* due_ms was put back to wait for the lead (not its own period) */
@@ -159,8 +161,10 @@ void st_sched_clear_text(st_sched_t *s, st_quantity_t q);
 /* Call for every VALID foreign datagram (never our echo, never flagged).
  * Records the native talker for AUTO and counts it. Returns true when the
  * type's mode forwards bus -> Signal K (TO_SK, BOTH, AUTO). Unknown types
- * return false (the raw callback still sees them in st_core). */
-bool st_sched_on_foreign(st_sched_t *s, uint8_t cmd, int64_t now_ms);
+ * return false (the raw callback still sees them in st_core). has_value: it
+ * decoded to at least one value; without one (26 with an invalid speed, 23
+ * with a defective sensor) it holds only its own type. */
+bool st_sched_on_foreign(st_sched_t *s, uint8_t cmd, bool has_value, int64_t now_ms);
 
 /* True while another device sends THIS type: one was seen in the last
  * ST_SCHED_NATIVE_HOLD_MS, whatever the slot's mode. */
@@ -169,8 +173,9 @@ bool st_sched_native_active(const st_sched_t *s, uint8_t cmd, int64_t now_ms);
 /* True while AUTO holds cmd back. *by (may be NULL, set only when true) gets
  * the type another device sends that holds it: cmd itself first, else the
  * first in table order. 00 (depth) is a type, so *by = 0 is not "none".
- * A type T other than cmd holds it when the bridge can send T, both carry the
- * same quantity, and it is not a 9C holding the 89: 20<->26, 23<->27, 21<->25,
+ * A type T other than cmd holds it when a T with a value was seen in that
+ * time, the bridge can send T, both carry the same quantity, and it is not a
+ * 9C holding the 89: 20<->26, 23<->27, 21<->25,
  * 22<->25 and 89->9C. T counts whatever its own mode or period. False for an
  * unknown cmd, a mode other than AUTO, period 0 or a receive-only type. */
 bool st_sched_held_by(const st_sched_t *s, uint8_t cmd, int64_t now_ms, uint8_t *by);
