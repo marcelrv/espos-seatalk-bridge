@@ -34,7 +34,7 @@ void describe("typeColumns", () => {
     assert.deepEqual(cols, []);
     assert.equal(colOf.size, 0);
   });
-  void it("keeps two own settings of one type apart", () => {
+  void it("makes a column of neither of two own settings in one type", () => {
     const { colOf } = typeColumns({ ap_put: g("84 autopilot_status"), ap_x: g("84 autopilot_status") });
     assert.equal(colOf.size, 0);
   });
