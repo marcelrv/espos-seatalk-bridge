@@ -43,8 +43,17 @@ header.top nav a[data-st-bus="fault"]::after { background: var(--bad); }
 .st-changed::after { content: "●"; font-size: 9px; vertical-align: super; margin-left: .2rem; color: var(--warn); }
 tr.st-row-changed td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
 .st-types, .st-sk { margin-bottom: 1rem; }
-.st-types td { white-space: nowrap; }
-.st-types td:first-child { white-space: normal; min-width: 9rem; }
+/* Long text wraps, so that "To the bus" stays inside the card (#93); values
+   do not break, except a source name, which can be any length. */
+.st-types .st-val { white-space: nowrap; }
+.st-types .st-src .st-val { white-space: normal; overflow-wrap: anywhere; }
+.st-types th, .st-types td { padding-left: .35rem; padding-right: .35rem; }
+.st-types td.st-mode, .st-types td.st-src { min-width: 6rem; }
+.st-types td.st-from { min-width: 11.5rem; }
+.st-types td.st-to { min-width: 13rem; }
+.st-types .badge { border-radius: .6rem; }
+/* A setting of one type only, under its mode: it must not widen that column. */
+.st-own { max-width: 7.5rem; }
 .st-bus { margin: 0 0 1rem; }
 .st-stale { opacity: .6; }
 .st-sk-tables { display: flex; flex-direction: column; gap: 1rem; }
@@ -54,10 +63,10 @@ tr.st-row-changed td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
 .st-sk td:not(:first-child), .st-sk th:not(:first-child) { text-align: right; }
 
 /* Mass update (#62): a checkbox column and the bar above the table. */
-.st-types th.st-sel, .st-types td.st-sel { width: 1.5rem; min-width: 0; padding-right: 0; }
+.st-types th.st-sel, .st-types td.st-sel { width: 1.5rem; padding-right: 0; }
 tr.st-row-sel td { background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .st-mass { margin: .25rem 0 .75rem; }
-.st-types td.st-sel + td { white-space: normal; min-width: 9rem; }
+.st-types td.st-sel + td { min-width: 9rem; }
 
 /* SeaTalk card on the Status page (status_card.tsx), below espOS's cards. */
 .st-status { margin-top: 1rem; }

@@ -9,6 +9,8 @@
 // in a config group named "<hex> <name>", with the allowed modes in its enum,
 // so a datagram type added to the firmware is covered without a change here.
 
+import { TYPE_GROUP } from "./columns.ts";
+
 /** The parts of a config schema property this module reads. */
 export interface ModeProp { enum?: string[]; default?: unknown; description?: string; "x-espos-group"?: string }
 
@@ -52,7 +54,6 @@ const FALLBACK: Record<string, string[]> = {
   both: ["both", "to_bus", "to_sk", "off"],
 };
 
-const TYPE_GROUP = /^[0-9A-Fa-f]{2}\s+\S/;
 const MODE_KEY = /^m_[0-9A-Fa-f]{2}$/;
 const PERIOD_KEY = /^p_[0-9A-Fa-f]{2}$/;
 

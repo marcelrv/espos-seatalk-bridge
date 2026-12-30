@@ -22,6 +22,7 @@ import { Badge, Msg, useAsync } from "../../espos/ui/src/app";
 import { hrefFor, navigate } from "../../espos/ui/src/router";
 import { POLL_MS, useBusStatus, type BusStatus } from "./bus";
 import { RecordCard } from "./record_card";
+import { TYPE_GROUP, typeColumns, type Column } from "./columns";
 import { MODES, MODE_TEXT, RISKY, modeKeys, modeMix, offByDefault, planModes, resetBody } from "./modes";
 
 /** The namespace with the per-type settings (components/espos_seatalk/config/seatalk.json). */
@@ -30,8 +31,6 @@ const NS = "seatalk";
 const RELOAD_DEBOUNCE_MS = 300;
 /** Every namespace of this firmware starts with it: seatalk, seatalk_hw, seatalk_console. */
 const NS_PREFIX = "seatalk";
-/** A config group that is one datagram type: "52 sog", "9C heading_rudder". */
-const TYPE_GROUP = /^([0-9A-Fa-f]{2})\s+(\S.*)$/;
 
 /** GET /api/v1/seatalk/datagrams, one element of "types" (main/st_api.c). */
 interface DgramLive {
@@ -60,16 +59,14 @@ interface SkDoc { sk_running: boolean; in: SkIn[]; out: SkOut[] }
 interface Setting { ns: string; key: string; p: JsonSchemaProp }
 interface TypeRow {
   cmd: string; name: string; group: string;
-  /** settings of the type's own config group, by key prefix ("m", "p", ...) */
+  /** settings of the type's config group shown as columns, by key prefix ("m", "p", ...) */
   byPrefix: Map<string, Setting>;
+  /** settings only this type has: shown in its row */
+  own: Setting[];
   /** source filter settings that feed it */
   src: Setting[];
   live: DgramLive | undefined;
 }
-interface Column { prefix: string; title: string }
-
-/** The part of a key before the first "_": "m_52" -> "m". */
-const prefixOf = (key: string) => key.split("_")[0] ?? key;
 
 export function SeatalkPage() {
   const schema = useAsync(() => get<ConfigSchema>("/config/schema"));
@@ -181,10 +178,10 @@ function buildModel(schema: ConfigSchema | undefined, dgrams: DgramDoc | undefin
   const ns = schema?.properties[NS];
   const props = ns?.properties ?? {};
   const rows = new Map<string, TypeRow>();
-  const cols: Column[] = [];
+  const { cols, colOf } = typeColumns(props);
   const row = (cmd: string, name: string, group: string): TypeRow => {
     let r = rows.get(cmd);
-    if (!r) { r = { cmd, name, group, byPrefix: new Map(), src: [], live: undefined }; rows.set(cmd, r); }
+    if (!r) { r = { cmd, name, group, byPrefix: new Map(), own: [], src: [], live: undefined }; rows.set(cmd, r); }
     return r;
   };
 
@@ -192,9 +189,9 @@ function buildModel(schema: ConfigSchema | undefined, dgrams: DgramDoc | undefin
     const g = TYPE_GROUP.exec(p["x-espos-group"] ?? "");
     if (!g) continue;
     const r = row(g[1]!.toUpperCase(), g[2]!, g[0]);
-    const pre = prefixOf(key);
-    r.byPrefix.set(pre, { ns: NS, key, p });
-    if (!cols.some((c) => c.prefix === pre)) cols.push({ prefix: pre, title: p.title ?? pre });
+    const pre = colOf.get(key);
+    if (pre === undefined) r.own.push({ ns: NS, key, p });
+    else r.byPrefix.set(pre, { ns: NS, key, p });
   }
 
   const usedSrc = new Set<string>();
@@ -349,8 +346,16 @@ function TypeTable({ rows, cols, cfg, nsSchema, liveError, haveLive, onSaved }:
   const title = nsSchema.title ?? NS;
   const hasSrc = rows.some((r) => r.src.length > 0);
   const changedIn = (r: TypeRow) =>
-    [...r.byPrefix.values(), ...r.src].some((s) => !isDefault(s.p, cfg[s.ns]?.[s.key]));
+    [...r.byPrefix.values(), ...r.own, ...r.src].some((s) => !isDefault(s.p, cfg[s.ns]?.[s.key]));
   const nChanged = rows.filter(changedIn).length;
+  const hasMode = cols.some((c) => c.prefix === "m");
+  // Under the mode; in the Type cell without one, so no setting disappears.
+  const ownSettings = (r: TypeRow) => r.own.map((s) => (
+    <div key={s.key} class="st-own">
+      <span class="muted small">{s.p.title ?? s.key}: </span>
+      <Value s={s} cfg={cfg} where={`${title} › ${r.group}`} />
+    </div>
+  ));
   const shown = onlyChanged ? rows.filter(changedIn) : rows;
   // Selection for the mass update, by config group ("52 sog"): only rows
   // that have settings of their own can be selected.
@@ -413,18 +418,20 @@ function TypeTable({ rows, cols, cfg, nsSchema, liveError, haveLive, onSaved }:
               <td>
                 <span class="mono">{r.cmd}</span> {r.name}
                 {r.live && <div class="muted small">{caps(r.live)}</div>}
+                {!hasMode && ownSettings(r)}
               </td>
               {cols.map((c) => {
                 const s = r.byPrefix.get(c.prefix);
                 return (
-                  <td key={c.prefix}>
+                  <td key={c.prefix} class={c.prefix === "m" ? "st-mode" : undefined}>
                     {s ? <Value s={s} cfg={cfg} where={`${title} › ${r.group}`} /> : <span class="muted">–</span>}
                     {c.prefix === "m" && <ModeNote r={r} cfg={cfg} old={!!liveError} />}
+                    {c.prefix === "m" && ownSettings(r)}
                   </td>
                 );
               })}
               {hasSrc && (
-                <td>
+                <td class="st-src">
                   {r.src.length ? r.src.map((s) => (
                     <div key={s.key}>
                       {r.src.length > 1 && <span class="muted small">{s.key.slice(4)}: </span>}
@@ -433,8 +440,8 @@ function TypeTable({ rows, cols, cfg, nsSchema, liveError, haveLive, onSaved }:
                   )) : <span class="muted">–</span>}
                 </td>
               )}
-              {haveLive && <td class={oldCls} title={oldTip}><FromBus d={r.live} /></td>}
-              {haveLive && <td class={oldCls} title={oldTip}><ToBus d={r.live} /></td>}
+              {haveLive && <td class={`st-from ${oldCls ?? ""}`} title={oldTip}><FromBus d={r.live} /></td>}
+              {haveLive && <td class={`st-to ${oldCls ?? ""}`} title={oldTip}><ToBus d={r.live} /></td>}
             </tr>
           ))}
           {!shown.length && (
