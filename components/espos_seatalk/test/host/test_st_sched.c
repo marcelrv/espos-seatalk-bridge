@@ -430,6 +430,46 @@ static void test_held_by(void)
     CHECK_EQ_INT(by, 0x00);
 }
 
+/* A datagram given up because its slot is held or has no value takes its
+ * retries with it: the next one gets the full number. */
+static void test_retries_reset_when_skipped(void)
+{
+    int stale;
+    for (stale = 0; stale < 2; stale++) {
+        st_sched_t s;
+        uint8_t buf[ST_SCHED_ENCODE_MAX], cmd = 0;
+        const st_slot_t *d;
+        int64_t t;
+        int i;
+        st_sched_init(&s, 0);
+        isolate(&s, 0x00);
+        d = st_sched_slot(&s, 0x00);
+        t = d->due_ms;
+        set_all_values(&s, t);
+        for (i = 0; i < ST_SCHED_MAX_RETRIES; i++) {
+            CHECK(st_sched_next(&s, t, buf, &cmd, NULL) > 0);
+            st_sched_done(&s, 0x00, ST_TX_COLLISION, t);
+        }
+        CHECK_EQ_INT(st_sched_retries(&s, 0x00), ST_SCHED_MAX_RETRIES);
+
+        if (stale) {
+            st_sched_clear_value(&s, ST_Q_DEPTH_BELOW_TRANSDUCER);
+        } else {
+            st_sched_on_foreign(&s, 0x00, t);
+        }
+        CHECK_EQ_INT(st_sched_next(&s, t, buf, &cmd, NULL), 0);
+        CHECK_EQ_INT(st_sched_retries(&s, 0x00), 0);
+
+        t += ST_SCHED_NATIVE_HOLD_MS;
+        set_all_values(&s, t);
+        CHECK(st_sched_next(&s, t, buf, &cmd, NULL) > 0);
+        CHECK_EQ_INT(st_sched_retries(&s, 0x00), 0);
+        st_sched_done(&s, 0x00, ST_TX_COLLISION, t);
+        CHECK_EQ_INT(d->st.dropped, 0);
+        CHECK_EQ_INT(st_sched_retries(&s, 0x00), 1);
+    }
+}
+
 /* 'both' and 'to_bus' keep sending whatever another device sends. */
 static void test_other_modes_not_held(void)
 {
@@ -498,6 +538,8 @@ typedef struct {
     uint32_t rnd;
     int refused; /* frames st_sched_recheck() stopped */
     bool stw_only; /* only 20 and 26 on */
+    int64_t phase_ms; /* the schedule starts this long after start_ms (st_core) */
+    uint32_t seed; /* of the quiet-bus wait jitter */
 } bridge_t;
 
 typedef struct {
@@ -516,10 +558,10 @@ static void two_bridges(bridge_t b[2], bus_t *bus, int64_t count_from, int64_t e
     memset(bus, 0, sizeof *bus);
     for (k = 0; k < 2; k++) {
         for (c = 0; c < 256; c++) bus->last[k][c] = bus->first_after[k][c] = -1;
-        st_sched_init(&b[k].s, b[k].start_ms);
+        st_sched_init(&b[k].s, b[k].start_ms + b[k].phase_ms);
         b[k].next_due = b[k].start_ms;
         b[k].len = 0;
-        b[k].rnd = 12345u + (uint32_t)k;
+        b[k].rnd = 12345u + (uint32_t)k + b[k].seed * 2654435761u;
         b[k].refused = 0;
         for (c = 0; b[k].stw_only && c < b[k].s.n_slots; c++) {
             st_slot_t *sl = &b[k].s.slot[c];
@@ -624,10 +666,11 @@ static void test_two_bridges_same_wait(void)
     CHECK_EQ_INT(sender(&g_bus, 0x20, 1000, WINDOW_MS), sender(&g_bus, 0x26, 2000, WINDOW_MS));
 }
 
-/* Known limit: 21 and 22 don't hold each other. When both bridges start
- * together (to some ms, modulo their 5 s period), one can win the 21 and the
- * other the 22; then each holds the other's 25. Both logs are still on the
- * bus, in 21 and 22. */
+/* Known limit: 21 and 22 don't hold each other. When the two schedules run in
+ * step (to some ms, modulo their 5 s period), the wait jitter can give one
+ * bridge the 21 and the other the 22; then each holds the other's 25. Both
+ * logs are still on the bus, in 21 and 22. st_core starts each schedule at a
+ * random phase, so this is rare (test_two_bridges_random_phase). */
 static void test_two_bridges_log_split(void)
 {
     int w21, w22;
@@ -637,6 +680,41 @@ static void test_two_bridges_log_split(void)
     w22 = sender(&g_bus, 0x22, 5000, WINDOW_MS);
     CHECK(w21 >= 0 && w22 >= 0 && w21 != w22);
     CHECK_EQ_INT(sender(&g_bus, 0x25, 5000, WINDOW_MS), -1);
+}
+
+/* Both powered up together, each schedule at a random phase of 0-5 s as
+ * st_core starts it, with varying wait jitter. The 21/22 split happened in 17
+ * of 20000 runs (under 0.1 %; in step, about half); the bound here is 1 %.
+ * Everything else always has one sender. */
+static void test_two_bridges_random_phase(void)
+{
+    const int runs = 1000;
+    uint32_t rnd = 1;
+    int i, split = 0;
+    for (i = 0; i < runs; i++) {
+        const int before = g_failures;
+        int k;
+        for (k = 0; k < 2; k++) {
+            rnd = rnd * 1103515245u + 12345u;
+            g_bridge[k].phase_ms = (int64_t)((rnd >> 16) % 5001u);
+            g_bridge[k].seed = (uint32_t)i + 1u;
+        }
+        run_pair(g_bridge, &g_bus, 0);
+        check_one_sender_each(&g_bus);
+        if (sender(&g_bus, 0x25, 5000, WINDOW_MS) < 0) {
+            split++;
+            CHECK(sender(&g_bus, 0x21, 5000, WINDOW_MS) != sender(&g_bus, 0x22, 5000, WINDOW_MS));
+        }
+        if (g_failures != before) {
+            printf("    at run %d\n", i);
+            break;
+        }
+    }
+    for (i = 0; i < 2; i++) {
+        g_bridge[i].phase_ms = 0;
+        g_bridge[i].seed = 0;
+    }
+    CHECK(split <= runs / 100);
 }
 
 /* The sending bridge stops: the other takes over 10 s after its last datagram. */
@@ -1558,11 +1636,13 @@ int main(void)
     RUN(test_native_holds_same_quantity);
     RUN(test_hold_matrix);
     RUN(test_held_by);
+    RUN(test_retries_reset_when_skipped);
     RUN(test_other_modes_not_held);
     RUN(test_recheck_same_quantity);
     RUN(test_two_bridges);
     RUN(test_two_bridges_same_wait);
     RUN(test_two_bridges_log_split);
+    RUN(test_two_bridges_random_phase);
     RUN(test_two_bridges_takeover);
     RUN(test_retries);
     RUN(test_once_step);

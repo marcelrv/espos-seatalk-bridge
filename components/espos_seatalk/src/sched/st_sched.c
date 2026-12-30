@@ -338,6 +338,7 @@ uint8_t st_sched_next(st_sched_t *s, int64_t now_ms, uint8_t *out, uint8_t *cmd,
 
         if (native_holds(s, best, now_ms)) {
             best->st.native_pauses++;
+            best->retries = 0; /* the next datagram is a new one */
             next_period(best, now_ms);
             continue;
         }
@@ -345,6 +346,7 @@ uint8_t st_sched_next(st_sched_t *s, int64_t now_ms, uint8_t *out, uint8_t *cmd,
         len = encode_slot(s, best, now_ms, out);
         if (len == 0) {
             best->st.stale_skips++;
+            best->retries = 0;
             next_period(best, now_ms);
             continue;
         }

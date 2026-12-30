@@ -222,9 +222,10 @@ static bool may_send(void)
 /* Polite idle wait, then one attempt. retries > 0 adds the collision back-off
  * on top of the idle wait (spec 5.2 rule 2). recheck: b is a periodic
  * datagram of the scheduler (b holds ST_MAX_DATAGRAM bytes); after the wait,
- * which can be long, RX is drained and st_sched_recheck() refuses it
- * (SEND_STALE) when AUTO holds it by now, and re-encodes an 82/85 from what
- * is held now (or refuses that too). One-off items never use recheck.
+ * which can be long, st_sched_recheck() refuses it (SEND_STALE) when AUTO
+ * holds it by now, and re-encodes an 82/85 from what is held now (or refuses
+ * that too). For that check RX is drained inside the wait, and the quiet bus
+ * is checked again after the drain. One-off items never use recheck.
  * expires_us (0 = none) cuts the wait short: a one-off whose expiry passes
  * while it waits for a quiet bus, or before st_phy_send(), gives SEND_EXPIRED
  * and is not sent. */
@@ -247,11 +248,16 @@ static send_result_t send_polite(uint8_t *b, uint8_t len, uint8_t retries, bool 
     }
     bool quiet_ok = false;
     for (;;) {
-        if (st_phy_wait_quiet(quiet, ST_CORE_WAIT_SLICE_MS)) {
+        const bool gap = st_phy_wait_quiet(quiet, ST_CORE_WAIT_SLICE_MS);
+        if (!gap || recheck) {
+            process_rx();
+        }
+        /* The drain runs the RX callbacks, which take time: the quiet bus is
+         * the last thing checked, and nothing received may be left unread. */
+        if (gap && (!recheck || (st_phy_quiet_us() >= quiet && st_phy_rx_pending() == 0))) {
             quiet_ok = true;
             break;
         }
-        process_rx();
         if (esp_timer_get_time() >= deadline) {
             break;
         }
@@ -275,7 +281,6 @@ static send_result_t send_polite(uint8_t *b, uint8_t len, uint8_t retries, bool 
         return stopped ? SEND_BLOCKED : SEND_BUSY;
     }
     if (recheck) {
-        process_rx(); /* a successful wait does not drain: see what arrived in it */
         LOCK();
         len = st_sched_recheck(&s_sched, b[0], now_ms(), b, len);
         UNLOCK();
@@ -620,7 +625,10 @@ esp_err_t st_core_start(const st_core_config_t *cfg)
         return ESP_ERR_NO_MEM;
     }
     st_link_init(&s_link);
-    st_sched_init(&s_sched, now_ms());
+    /* The schedule starts at a random phase of 0-5 s. Bridges powered up
+     * together would otherwise send in step, and one could win the 21 and the
+     * other the 22: then neither sends the 25. */
+    st_sched_init(&s_sched, now_ms() + rand_range(0, 5000));
     memset(&s_st, 0, sizeof(s_st));
     s_st.since_us = esp_timer_get_time();
     s_rx_last_ms = now_ms(); /* deaf counts silence from the start */

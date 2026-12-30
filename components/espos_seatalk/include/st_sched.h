@@ -188,8 +188,8 @@ bool st_sched_has_value(const st_sched_t *s, uint8_t cmd, int64_t now_ms);
  *  - order: highest priority first, then earliest due, then table order;
  *  - an AUTO slot held back is counted (native_pauses) and its due moves one
  *    period on; a slot whose values are missing or older than stale_ms is
- *    counted (stale_skips) and its due moves one period on; both are skipped
- *    and the search continues;
+ *    counted (stale_skips) and its due moves one period on; both are skipped,
+ *    their retries start again from 0, and the search continues;
  *  - a slot whose text changed and whose lead slot could send now (sendable,
  *    not held for a native talker, values fresh) is put back by 1 ms and the
  *    lead is made due now, so the lead goes first; when the lead cannot send,
