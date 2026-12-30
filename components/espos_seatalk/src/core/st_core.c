@@ -627,7 +627,8 @@ esp_err_t st_core_start(const st_core_config_t *cfg)
     st_link_init(&s_link);
     /* The schedule starts at a random phase of 0-5 s. Bridges powered up
      * together would otherwise send in step, and one could win the 21 and the
-     * other the 22: then neither sends the 25. */
+     * other the 22: then neither sends the 25. Holds for the default periods: a
+     * shorter one set by the user loses part of the phase. */
     st_sched_init(&s_sched, now_ms() + rand_range(0, 5000));
     memset(&s_st, 0, sizeof(s_st));
     s_st.since_us = esp_timer_get_time();
