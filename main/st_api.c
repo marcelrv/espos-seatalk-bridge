@@ -145,17 +145,24 @@ static int dgram_json(char *buf, size_t n, const st_dgram_info_t *info, bool run
                         info->can_encode ? "true" : "false", info->default_period_ms, src);
     }
 
-    /* The same rules as st_sched: AUTO holds back while another device sent
-     * this type within ST_SCHED_NATIVE_HOLD_MS; only these modes send; and a
-     * due slot whose values are missing or stale stays silent (stale_skips).
+    /* "native": another device sent this type within ST_SCHED_NATIVE_HOLD_MS.
+     * The same rules as st_sched: AUTO holds back while st_core_held_by() says
+     * so (that type, or the same quantity in another); only these modes send;
+     * and a due slot whose values are missing or stale stays silent (stale_skips).
      * "sending" is all of these right now: the scheduler sends it when due. */
     const bool seen = sl.native_seen_ms != INT64_MIN;
     const int64_t age = seen ? now_ms - sl.native_seen_ms : -1;
     const bool native = seen && (age < 0 || age < (int64_t)ST_SCHED_NATIVE_HOLD_MS);
     const st_mode_t m = sl.cfg.mode;
     const bool to_sk = m == ST_MODE_TO_SK || m == ST_MODE_BOTH || m == ST_MODE_AUTO;
+    uint8_t by = 0;
+    const bool held = st_core_held_by(info->cmd, &by);
+    char held_txt[8] = "null";
+    if (held) {
+        snprintf(held_txt, sizeof held_txt, "\"%02X\"", by);
+    }
     const bool may_send = info->can_encode && sl.cfg.period_ms > 0 &&
-                          (m == ST_MODE_TO_BUS || m == ST_MODE_BOTH || (m == ST_MODE_AUTO && !native));
+                          (m == ST_MODE_TO_BUS || m == ST_MODE_BOTH || (m == ST_MODE_AUTO && !held));
     const bool ready = info->can_encode && st_core_slot_ready(info->cmd);
     char age_txt[24];
     if (seen) {
@@ -167,19 +174,21 @@ static int dgram_json(char *buf, size_t n, const st_dgram_info_t *info, bool run
                     "%s{\"cmd\":\"%02X\",\"name\":\"%s\",\"can_decode\":%s,\"can_encode\":%s,"
                     "\"default_period_ms\":%" PRIu32 ",\"src\":[%s],\"live\":true,"
                     "\"mode\":\"%s\",\"period_ms\":%" PRIu32 ",\"stale_ms\":%" PRIu32 ",\"prio\":\"%s\","
-                    "\"to_sk\":%s,\"ready\":%s,\"sending\":%s,\"native\":%s,\"rx_age_ms\":%s,"
+                    "\"to_sk\":%s,\"ready\":%s,\"sending\":%s,\"native\":%s,\"held_by\":%s,\"rx_age_ms\":%s,"
                     "\"rx\":%" PRIu32 ",\"tx\":%" PRIu32 ",\"retried_ok\":%" PRIu32 ",\"collisions\":%" PRIu32 ","
                     "\"dropped\":%" PRIu32 ",\"stale_skips\":%" PRIu32 ",\"native_pauses\":%" PRIu32 "}",
                     first ? "" : ",", info->cmd, info->name, info->can_decode ? "true" : "false",
                     info->can_encode ? "true" : "false", info->default_period_ms, src, st_mode_name(m),
                     sl.cfg.period_ms, sl.cfg.stale_ms, prio_name(sl.prio), to_sk ? "true" : "false",
                     ready ? "true" : "false", may_send && ready ? "true" : "false", native ? "true" : "false",
-                    age_txt, sl.st.rx_foreign, sl.st.sent,
+                    held_txt, age_txt, sl.st.rx_foreign, sl.st.sent,
                     sl.st.retried_ok, sl.st.collisions, sl.st.dropped, sl.st.stale_skips, sl.st.native_pauses);
 }
 
 /* Some 30 types at ~400 bytes each: too much for one buffer on the server
- * task's stack, so the answer goes out in chunks, one type per chunk. */
+ * task's stack, so the answer goes out in chunks, one type per chunk. One type
+ * is at most 562 bytes (10-digit counters, longest name, full src list,
+ * 20-digit age). */
 static esp_err_t handle_get_datagrams(httpd_req_t *req)
 {
     const st_api_ctx_t *ctx = (const st_api_ctx_t *)req->user_ctx;
@@ -190,7 +199,7 @@ static esp_err_t handle_get_datagrams(httpd_req_t *req)
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
 
-    char buf[512];
+    char buf[768];
     int n = snprintf(buf, sizeof buf, "{\"running\":%s,\"native_hold_ms\":%d,\"types\":[",
                      ctx->running ? "true" : "false", ST_SCHED_NATIVE_HOLD_MS);
     esp_err_t err = httpd_resp_send_chunk(req, buf, n);

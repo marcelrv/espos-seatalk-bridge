@@ -33,7 +33,8 @@ typedef struct {
 } once_item_t;
 
 /* SEND_STALE: a periodic 82/85 frame no longer matched what is held after
- * the quiet-bus wait (st_sched_recheck): not sent, nothing counted.
+ * the quiet-bus wait (st_sched_recheck), or a datagram is held by now: not
+ * sent, nothing counted.
  * SEND_EXPIRED: a one-off reached its expiry while waiting: not sent.
  * SEND_BLOCKED: sending was stopped during the wait (receive only, deaf,
  * bus held low): not sent, not counted as a fault. */
@@ -221,8 +222,9 @@ static bool may_send(void)
 /* Polite idle wait, then one attempt. retries > 0 adds the collision back-off
  * on top of the idle wait (spec 5.2 rule 2). recheck: b is a periodic
  * datagram of the scheduler (b holds ST_MAX_DATAGRAM bytes); after the wait,
- * which can be long, st_sched_recheck() re-encodes an 82/85 from what is held
- * now, or refuses it (SEND_STALE). One-off items never use recheck.
+ * which can be long, RX is drained and st_sched_recheck() refuses it
+ * (SEND_STALE) when AUTO holds it by now, and re-encodes an 82/85 from what
+ * is held now (or refuses that too). One-off items never use recheck.
  * expires_us (0 = none) cuts the wait short: a one-off whose expiry passes
  * while it waits for a quiet bus, or before st_phy_send(), gives SEND_EXPIRED
  * and is not sent. */
@@ -273,6 +275,7 @@ static send_result_t send_polite(uint8_t *b, uint8_t len, uint8_t retries, bool 
         return stopped ? SEND_BLOCKED : SEND_BUSY;
     }
     if (recheck) {
+        process_rx(); /* a successful wait does not drain: see what arrived in it */
         LOCK();
         len = st_sched_recheck(&s_sched, b[0], now_ms(), b, len);
         UNLOCK();
@@ -788,6 +791,14 @@ bool st_core_slot_ready(uint8_t cmd)
     const bool ready = st_sched_has_value(&s_sched, cmd, now_ms());
     UNLOCK();
     return ready;
+}
+
+bool st_core_held_by(uint8_t cmd, uint8_t *by)
+{
+    LOCK();
+    const bool held = st_sched_held_by(&s_sched, cmd, now_ms(), by);
+    UNLOCK();
+    return held;
 }
 
 double st_core_planned_rate(void)

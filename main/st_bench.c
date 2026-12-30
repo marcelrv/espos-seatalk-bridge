@@ -297,7 +297,6 @@ static void print_table(void)
 {
     uint8_t n = 0;
     const st_dgram_info_t *t = st_codec_table(&n);
-    const int64_t now_ms = esp_timer_get_time() / 1000;
     st_con_printf("cmd name                     mode   period stale |   sent retried   coll   drop stale-skip native-pause "
            "rx-foreign\n");
     for (uint8_t i = 0; i < n; i++) {
@@ -305,12 +304,15 @@ static void print_table(void)
         if (st_core_get_slot(t[i].cmd, &sl) != ESP_OK) {
             continue;
         }
-        const bool native = sl.cfg.mode == ST_MODE_AUTO && sl.native_seen_ms != INT64_MIN &&
-                            (now_ms - sl.native_seen_ms) < ST_SCHED_NATIVE_HOLD_MS;
+        uint8_t by = 0;
+        char held[16] = "";
+        if (st_core_held_by(t[i].cmd, &by)) {
+            snprintf(held, sizeof held, "  held by %02X", U(by));
+        }
         st_con_printf(" %02X %-24s %-6s %6u %5u | %6u %7u %6u %6u %10u %12u %10u%s\n", U(t[i].cmd), t[i].name,
                st_mode_name(sl.cfg.mode), U(sl.cfg.period_ms), U(sl.cfg.stale_ms), U(sl.st.sent),
                U(sl.st.retried_ok), U(sl.st.collisions), U(sl.st.dropped), U(sl.st.stale_skips),
-               U(sl.st.native_pauses), U(sl.st.rx_foreign), native ? "  native!" : "");
+               U(sl.st.native_pauses), U(sl.st.rx_foreign), held);
     }
     st_con_printf("planned rate %.1f datagrams/s\n", st_core_planned_rate());
 }

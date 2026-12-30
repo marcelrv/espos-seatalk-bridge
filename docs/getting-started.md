@@ -64,7 +64,7 @@ In the top menu bar, a coloured **status dot** next to **SeaTalk** shows live bu
 - **Change many types at once:** tick the types in the table (the box in the header selects all shown types; with **only changed** ticked, the hidden types are not selected and stay as they are), pick a mode and click **Apply**. All selected types change in one save. A type that can't do the chosen mode gets the closest one it can (a receive-only type gets `to_sk` instead of `to_bus` or `both`), and the message says so. A type that is off by default (such as 9E and A2, which can make a chart plotter advance its route) is only switched on after a second question that shows why it is off; Cancel leaves it off. **Reset to defaults** puts the mode and send period of the selected types back to their defaults. Then change the one or two types you want different. Above the table, **Modes now** shows the current mix (for example `32 auto · 3 off`).
 - **Live columns** refresh every 3 seconds:
   - **From the bus** shows whether another SeaTalk instrument is actively transmitting that type, how many datagrams have been received, and when the last one arrived.
-  - **To the bus** shows whether the bridge is sending it, holding it back because another instrument is already talking (`held: other device sending`), or waiting for fresh Signal K data (`no fresh value from Signal K`).
+  - **To the bus** shows whether the bridge is sending it, holding it back because another instrument is already talking (`held: other device sending`, followed by the type when it is a different one), or waiting for fresh Signal K data (`no fresh value from Signal K`).
 - **Signal K section** (below the datagram table) shows per Signal K path how many updates arrived, how many were used, why any were ignored (`own` loop prevention, `filtered` by `$source`, `stale` timestamp, or `bad` value), and how many values were published — directly answering *"why is this datagram not being sent?"*.
 
 ### Recording bus traffic for a bug report
@@ -96,7 +96,7 @@ Every supported datagram type has its own `mode`:
 
 | Mode | Bus → Signal K | Signal K → Bus | When to use |
 |---|---|---|---|
-| **`auto`** *(default)* | Always | Only while no other bus device has sent this type in the last 10 s | Best for most boats: native SeaTalk instruments win automatically, and Signal K fills in any missing instruments. |
+| **`auto`** *(default)* | Always | Only while no other bus device has sent this type, or [the same value in another type](datagrams.md#same-value-in-two-types-auto), in the last 10 s | Best for most boats: native SeaTalk instruments win automatically, and Signal K fills in any missing instruments. |
 | **`to_sk`** | Always | Never | Receive-only for a specific instrument (good for initial testing). |
 | **`to_bus`** | Never | Always | Push Signal K data onto the bus without forwarding bus traffic back. |
 | **`both`** | Always | Always | Both directions without the 10 s native-device hold (echo and `$source` loop prevention still protect against loops). |
@@ -220,4 +220,4 @@ Open `http://<device>.local/api/v1/seatalk` in a browser. Look for (only this AP
 | RGB LED shows red instead of green | Different WS2812 color order on your board. Change `rgb_led_order` between `rgb` and `grb` in **Config → SeaTalk hardware** and restart. |
 | Bridge stopped starting the bus after a pin edit | An invalid or reserved GPIO was configured. The web UI remains reachable so you can fix the pin in **Config → SeaTalk hardware** and restart. |
 | An instrument does not work with the bridge | Record the bus while it happens ([Recording bus traffic](#recording-bus-traffic-for-a-bug-report)) and attach the file to a GitHub issue. |
-| Signal K value not appearing on SeaTalk display | Check the **SeaTalk** tab: verify `mode` allows sending, `Send period` is non-zero, `From the bus` does not show another device holding it in `auto` mode, and `To the bus` does not say `no fresh value from Signal K`. |
+| Signal K value not appearing on SeaTalk display | Check the **SeaTalk** tab: verify `mode` allows sending, `Send period` is non-zero, and `To the bus` does not say `held: other device sending` or `no fresh value from Signal K`. |

@@ -110,6 +110,9 @@ esp_err_t st_core_get_slot(uint8_t cmd, st_slot_t *out);
 /* True when the values cmd's datagram needs are present and fresh right now
  * (st_sched_has_value under the core's lock). */
 bool st_core_slot_ready(uint8_t cmd);
+/* True while AUTO holds cmd back; *by gets the type that holds it
+ * (st_sched_held_by under the core's lock). */
+bool st_core_held_by(uint8_t cmd, uint8_t *by);
 double st_core_planned_rate(void);
 
 /* Queue one datagram (e.g. autopilot key 0x86 at HIGH, $STALK at NORMAL,
