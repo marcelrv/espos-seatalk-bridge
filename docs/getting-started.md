@@ -60,6 +60,7 @@ In the top menu bar, a coloured **status dot** next to **SeaTalk** shows live bu
 
 - **Bold values** differ from the factory default, so any customization stands out immediately.
 - **Click any value** to jump straight to the matching section on the **Config** page (then pick the datagram's tab).
+- A setting that only one type has (such as **Autopilot keys from Signal K** for `84`) is shown in that type's row, under its mode.
 - **Change many types at once:** tick the types in the table (the box in the header selects all shown types; with **only changed** ticked, the hidden types are not selected and stay as they are), pick a mode and click **Apply**. All selected types change in one save. A type that can't do the chosen mode gets the closest one it can (a receive-only type gets `to_sk` instead of `to_bus` or `both`), and the message says so. A type that is off by default (such as 9E and A2, which can make a chart plotter advance its route) is only switched on after a second question that shows why it is off; Cancel leaves it off. **Reset to defaults** puts the mode and send period of the selected types back to their defaults. Then change the one or two types you want different. Above the table, **Modes now** shows the current mix (for example `32 auto · 3 off`).
 - **Live columns** refresh every 3 seconds:
   - **From the bus** shows whether another SeaTalk instrument is actively transmitting that type, how many datagrams have been received, and when the last one arrived.
