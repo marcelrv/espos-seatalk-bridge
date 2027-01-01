@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.9.3](https://github.com/marcelrv/espos-seatalk-bridge/compare/v0.9.2...v0.9.3) (2027-01-01)
+
+
+### Fixed
+
+* bump espOS to v0.46.0 ([#94](https://github.com/marcelrv/espos-seatalk-bridge/issues/94)) ([90a1ec7](https://github.com/marcelrv/espos-seatalk-bridge/commit/90a1ec7f4d45bf803005867bf79c9f95e0c50717))
+* in auto, don't send a value another device already sends in another type ([549f86c](https://github.com/marcelrv/espos-seatalk-bridge/commit/549f86c4896ca720849942f556ce279a113636df)), refs [#92](https://github.com/marcelrv/espos-seatalk-bridge/issues/92)
+* keep the "To the bus" column in view on the SeaTalk tab ([#96](https://github.com/marcelrv/espos-seatalk-bridge/issues/96)) ([2b30aae](https://github.com/marcelrv/espos-seatalk-bridge/commit/2b30aaeadb7f351adb3eedea5ecf90f7b3ef3416)), refs [#93](https://github.com/marcelrv/espos-seatalk-bridge/issues/93)
+
 ## [0.9.2](https://github.com/marcelrv/espos-seatalk-bridge/compare/v0.9.1...v0.9.2) (2026-12-27)
 
 
