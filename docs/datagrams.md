@@ -3,7 +3,7 @@
 Complete reference of SeaTalk 1 datagrams supported by `espos-seatalk-bridge`, their Signal K mappings, default send periods, and verification status.
 
 - **Direction:** `↔` = decode (bus → Signal K) and encode (Signal K → bus); `→ SK` = decode only.
-- **Default TX period:** how often the bridge sends the type while Signal K has a fresh value for it. Every type the bridge can send is sent by default (mode `auto` holds it back while another device on the bus sends it). To stop sending one, set its mode to `off` or `to_sk`, or its send period (`p_XX`) to `0`, in **Config → SeaTalk bridge**. `–` means the type is never sent periodically.
+- **Default TX period:** how often the bridge sends the type while Signal K has a fresh value for it. Every type the bridge can send is sent by default (mode `auto` holds it back while another device on the bus sends it, or [the same value in another type](#same-value-in-two-types-auto)). To stop sending one, set its mode to `off` or `to_sk`, or its send period (`p_XX`) to `0`, in **Config → SeaTalk bridge**. `–` means the type is never sent periodically.
 - **ST50 ✓:** Encoder output verified on a real Raymarine ST50 Multi display on the bench.
 
 ---
@@ -68,12 +68,20 @@ Base angle is `(U & 3) * 90 + (VW & 0x3F) * 2 + corr` degrees. Per Knauf rev. 3.
 - **Never sent periodically:** there is no send period (`p_30`) and the scheduler never sends `30`. It goes to the bus only once per Signal K PUT, with `lamp_put` on (off by default); `m_30` governs receiving only. See [lamp level](architecture.md#lamp-level-30) and [setting it from Signal K](getting-started.md#lamp-level-from-signal-k).
 - **Open bench question:** the ST50 sends `70` in byte 1, so `X` may be a device ID. Whether the ST50 and other instruments accept a `30` with `X` = 0 from another device, whether `X` must copy the ST50's `7`, and whether an instrument answers with its own `30` (which `auto` would then count as a native sender of `30`) is not yet checked.
 
+### Same value in two types (`auto`)
+A type is also held while another device sends the same value in another type:
+
+- Boat speed: `20` and `26`, both ways.
+- Water temperature: `23` and `27`, both ways.
+- Logs: `21` and `25`, `22` and `25`, both ways. `21` and `22` don't hold each other.
+- Heading: `89` holds `9C`, so the rudder angle from Signal K stops too. `9C` does not hold `89`: the ST50 reads heading only from `89`.
+
 ### Autopilot status (`84` and `95`)
 - Decode-only (implemented from Knauf rev. 3.23 and cross-checked in host unit tests against Signal K's `0x84.ts` for every field combination; not yet verified against a live bus capture, and `95` is not decoded by Signal K's parser).
 - Extracts magnetic heading (using `9C` rules, wrapped into `0..360`), target heading (`((V & 0xC) >> 2) * 90 + XY / 2` °, half-degree precision; values ≥ 360 are omitted), signed rudder angle (`RR` in degrees, positive = starboard / steer right, `0xFE` = 2° left, converted to radians matching Signal K `steering.rudderAngle`), and autopilot state (`standby`, `auto`, `wind`, `route` from `Z`).
 - `84` and `95` publish to the same `navigation.headingMagnetic` and `steering.rudderAngle` paths as `9C` (and `89` for heading). Own-source loop prevention ensures values published from `84`/`95` never bounce back onto the bus as `89`/`9C`.
 - `84` only: `M & 4` is the off course alarm and `M & 8` the wind shift alarm; the Signal K adapter turns them into [notifications](architecture.md#alarm-and-man-overboard-notifications-00-66-84-68-6e-36). `95` has no alarm byte.
-- Receiving `84` or `95` does **not** pause the bridge's `89`/`9C` transmission (`auto` detects native senders per datagram type, and displays such as the ST50 read heading from `89`; whether `84` should pause `9C` remains an open question pending a real autopilot bus capture).
+- Receiving `84` or `95` does **not** pause the bridge's `89`/`9C` transmission (`auto` only yields to types the bridge can send itself, and displays such as the ST50 read heading from `89`; whether `84` should pause `9C` remains an open question pending a real autopilot bus capture).
 
 ### Autopilot keys (`86`)
 - **Sent only on a Signal K PUT, off by default** (`ap_put`, group *84 autopilot_status*), one key per PUT, never periodically and never repeated. Not verified against a real autopilot: the bench has none. See [autopilot keys](architecture.md#autopilot-keys-86) and [setting it up](getting-started.md#autopilot-keys-from-signal-k).

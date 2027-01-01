@@ -108,7 +108,7 @@ So the bridge:
 A two-way bridge between a shared bus and Signal K can easily loop. Three independent layers prevent it:
 
 1. **Echo filter:** the bridge's own bytes are dropped by the link layer, so it never publishes its own SeaTalk datagrams.
-2. **Native instruments first (`auto` mode):** when another device sends a datagram type, the bridge holds back its own sending of that type for 10 s. When the device goes quiet, the bridge takes over.
+2. **Native instruments first (`auto` mode):** when another device sends a datagram type, the bridge holds back its own sending of that type, and of [other types with the same value](datagrams.md#same-value-in-two-types-auto) (but `9C` does not stop `89`), for 10 s. When the device goes quiet, the bridge takes over.
 3. **Own `$source` ignored:** everything the bridge publishes to Signal K carries its own source (`espos.<hostname>`). Updates with that source coming back from Signal K are ignored.
 
 ---

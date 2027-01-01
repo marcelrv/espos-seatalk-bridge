@@ -183,6 +183,7 @@ Powers the **SeaTalk** web UI tab, returning one entry per supported datagram ty
       "ready": true,
       "sending": true,
       "native": false,
+      "held_by": null,
       "rx_age_ms": null,
       "rx": 0,
       "tx": 812,
@@ -197,10 +198,11 @@ Powers the **SeaTalk** web UI tab, returning one entry per supported datagram ty
 ```
 
 Key fields:
-- `native`: `true` while another bus device has sent this type within `native_hold_ms` (in `auto` mode, the bridge holds its own transmission back).
+- `native`: `true` while another bus device has sent this type within `native_hold_ms`.
+- `held_by`: in `auto` mode, the type another device sends that makes the bridge hold this one back (this type, or [one with the same value](datagrams.md#same-value-in-two-types-auto), such as `"20"` for `26`); else `null`.
 - `rx_age_ms`: milliseconds since the last foreign datagram of this type (`null` = never seen).
 - `ready`: required input values are present and fresher than `stale_ms`.
-- `sending`: scheduler is actively transmitting when due (mode allows TX, `period_ms > 0`, not held by a native sender in `auto`, and `ready`).
+- `sending`: scheduler is actively transmitting when due (mode allows TX, `period_ms > 0`, not held (`held_by`), and `ready`).
 - `src`: names of the matching `src_<name>` source-filter settings.
 - When the bus is stopped, `running` and `live` are `false` and only static fields are returned.
 

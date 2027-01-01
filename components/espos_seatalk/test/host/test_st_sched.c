@@ -259,7 +259,7 @@ static void test_native_hold(void)
 
     sim(&s, 0, 3000, true);
     CHECK(log_count(0x00, 0, 3000) >= 2);
-    CHECK(st_sched_on_foreign(&s, 0x00, 3000));
+    CHECK(st_sched_on_foreign(&s, 0x00, true, 3000));
     CHECK(st_sched_native_active(&s, 0x00, 3000));
     CHECK(st_sched_native_active(&s, 0x00, 12999));
     CHECK(!st_sched_native_active(&s, 0x00, 13000));
@@ -267,7 +267,7 @@ static void test_native_hold(void)
     CHECK_EQ_INT(g_log.n, 0);
     CHECK(d->st.native_pauses > 0);
     /* a new foreign datagram extends the hold */
-    CHECK(st_sched_on_foreign(&s, 0x00, 8000));
+    CHECK(st_sched_on_foreign(&s, 0x00, true, 8000));
     sim(&s, 8000, 18000, true);
     CHECK_EQ_INT(g_log.n, 0);
     sim(&s, 18000, 21000, true);
@@ -278,31 +278,518 @@ static void test_native_hold(void)
     c = d->cfg;
     c.mode = ST_MODE_BOTH;
     CHECK(st_sched_set_cfg(&s, 0x00, &c, 21000));
-    CHECK(st_sched_on_foreign(&s, 0x00, 21000));
+    CHECK(st_sched_on_foreign(&s, 0x00, true, 21000));
     sim(&s, 21000, 24000, true);
     CHECK(g_log.n >= 2);
 
     /* TO_SK never sends, forwards */
     c.mode = ST_MODE_TO_SK;
     CHECK(st_sched_set_cfg(&s, 0x00, &c, 24000));
-    CHECK(st_sched_on_foreign(&s, 0x00, 24000));
+    CHECK(st_sched_on_foreign(&s, 0x00, true, 24000));
     sim(&s, 24000, 30000, true);
     CHECK_EQ_INT(g_log.n, 0);
 
     /* OFF never sends, no forward */
     c.mode = ST_MODE_OFF;
     CHECK(st_sched_set_cfg(&s, 0x00, &c, 30000));
-    CHECK(!st_sched_on_foreign(&s, 0x00, 30000));
+    CHECK(!st_sched_on_foreign(&s, 0x00, true, 30000));
     sim(&s, 30000, 34000, true);
     CHECK_EQ_INT(g_log.n, 0);
 
     /* TO_BUS: not forwarded */
     c.mode = ST_MODE_TO_BUS;
     CHECK(st_sched_set_cfg(&s, 0x00, &c, 34000));
-    CHECK(!st_sched_on_foreign(&s, 0x00, 34000));
+    CHECK(!st_sched_on_foreign(&s, 0x00, true, 34000));
 
     /* unknown type */
-    CHECK(!st_sched_on_foreign(&s, 0x77, 34000));
+    CHECK(!st_sched_on_foreign(&s, 0x77, true, 34000));
+}
+
+/* Issue #92: an instrument sends the boat speed only as 20, once a second.
+ * The bridge must not add the same speed as 26. */
+static void test_native_holds_same_quantity(void)
+{
+    st_sched_t s;
+    int64_t sec;
+    int n20 = 0, n26 = 0;
+    st_sched_init(&s, 0);
+    for (sec = 0; sec < 60; sec++) {
+        CHECK(st_sched_on_foreign(&s, 0x20, true, sec * 1000));
+        sim(&s, sec * 1000, (sec + 1) * 1000, true);
+        n20 += log_count(0x20, 0, 60000);
+        n26 += log_count(0x26, 0, 60000);
+    }
+    CHECK_EQ_INT(n20, 0);
+    CHECK_EQ_INT(n26, 0);
+}
+
+/* The pairs where a type T another device sends also holds type X (besides
+ * X itself). Nothing else, whatever rows the codec table gains. */
+static const uint8_t k_holds[][2] = {
+    {0x20, 0x26}, {0x26, 0x20}, {0x23, 0x27}, {0x27, 0x23}, {0x21, 0x25},
+    {0x25, 0x21}, {0x22, 0x25}, {0x25, 0x22}, {0x89, 0x9C},
+};
+
+static bool expect_holds(uint8_t t, uint8_t x)
+{
+    size_t i;
+    for (i = 0; i < sizeof k_holds / sizeof k_holds[0]; i++) {
+        if (k_holds[i][0] == t && k_holds[i][1] == x) return true;
+    }
+    return false;
+}
+
+static void test_hold_matrix(void)
+{
+    uint8_t n = 0, i, k;
+    const st_dgram_info_t *tab = st_codec_table(&n);
+    for (i = 0; i < n; i++) { /* T: what the other device sends */
+        st_sched_t s;
+        st_sched_init(&s, 0);
+        CHECK(st_sched_on_foreign(&s, tab[i].cmd, true, 0));
+        for (k = 0; k < n; k++) { /* X: what the bridge would send */
+            const uint8_t t = tab[i].cmd, x = tab[k].cmd;
+            const bool want = st_sched_slot(&s, x)->cfg.period_ms > 0 && tab[k].can_encode &&
+                              (t == x || expect_holds(t, x));
+            uint8_t by = 0xEE;
+            const bool held = st_sched_held_by(&s, x, 0, &by);
+            if (held != want) printf("    T=%02X X=%02X: held %d, expected %d\n", t, x, held, want);
+            CHECK_EQ_INT(held, want);
+            CHECK_EQ_INT(by, want ? t : 0xEE); /* untouched when not held */
+        }
+        st_sched_init(&s, 0);
+        CHECK(st_sched_on_foreign(&s, tab[i].cmd, false, 0));
+        for (k = 0; k < n; k++) { /* without a value: nothing but itself */
+            const bool want = tab[k].cmd == tab[i].cmd && tab[k].can_encode;
+            CHECK_EQ_INT(st_sched_held_by(&s, tab[k].cmd, 0, NULL), want);
+        }
+    }
+}
+
+static void test_held_by(void)
+{
+    st_sched_t s;
+    st_dgram_cfg_t c;
+    uint8_t by = 0xEE;
+    st_sched_init(&s, 0);
+    CHECK(!st_sched_held_by(&s, 0x26, 0, &by));
+
+    /* release exactly at 10 s; a new datagram extends the hold */
+    st_sched_on_foreign(&s, 0x20, true, 1000);
+    CHECK(st_sched_held_by(&s, 0x26, 10999, &by));
+    CHECK_EQ_INT(by, 0x20);
+    CHECK(!st_sched_held_by(&s, 0x26, 11000, NULL));
+    st_sched_on_foreign(&s, 0x20, true, 5000);
+    CHECK(st_sched_held_by(&s, 0x26, 14999, NULL));
+    CHECK(!st_sched_held_by(&s, 0x26, 15000, NULL));
+    CHECK(!st_sched_native_active(&s, 0x26, 5000)); /* 26 itself was not heard */
+
+    /* the type itself first, else the first in table order */
+    st_sched_on_foreign(&s, 0x22, true, 5000);
+    st_sched_on_foreign(&s, 0x21, true, 5000);
+    CHECK(st_sched_held_by(&s, 0x25, 5000, &by));
+    CHECK_EQ_INT(by, 0x21);
+    st_sched_on_foreign(&s, 0x25, true, 5000);
+    CHECK(st_sched_held_by(&s, 0x25, 5000, &by));
+    CHECK_EQ_INT(by, 0x25);
+
+    /* the holder's own mode and period do not matter */
+    st_sched_init(&s, 0);
+    c = st_sched_slot(&s, 0x20)->cfg;
+    c.mode = ST_MODE_OFF;
+    c.period_ms = 0;
+    CHECK(st_sched_set_cfg(&s, 0x20, &c, 0));
+    st_sched_on_foreign(&s, 0x20, true, 0);
+    CHECK(st_sched_held_by(&s, 0x26, 0, &by));
+    CHECK_EQ_INT(by, 0x20);
+    CHECK(!st_sched_held_by(&s, 0x20, 0, NULL)); /* off: nothing to hold */
+
+    /* only auto with a period is held */
+    c = st_sched_slot(&s, 0x26)->cfg;
+    c.mode = ST_MODE_BOTH;
+    CHECK(st_sched_set_cfg(&s, 0x26, &c, 0));
+    CHECK(!st_sched_held_by(&s, 0x26, 0, NULL));
+    c.mode = ST_MODE_TO_BUS;
+    CHECK(st_sched_set_cfg(&s, 0x26, &c, 0));
+    CHECK(!st_sched_held_by(&s, 0x26, 0, NULL));
+    c.mode = ST_MODE_TO_SK;
+    CHECK(st_sched_set_cfg(&s, 0x26, &c, 0));
+    CHECK(!st_sched_held_by(&s, 0x26, 0, NULL));
+    c.mode = ST_MODE_AUTO;
+    c.period_ms = 0;
+    CHECK(st_sched_set_cfg(&s, 0x26, &c, 0));
+    CHECK(!st_sched_held_by(&s, 0x26, 0, NULL));
+
+    /* 84 and 95 (receive only) hold neither 89 nor 9C, and are never held */
+    st_sched_init(&s, 0);
+    st_sched_on_foreign(&s, 0x84, true, 0);
+    st_sched_on_foreign(&s, 0x95, true, 0);
+    CHECK(!st_sched_held_by(&s, 0x89, 0, NULL));
+    CHECK(!st_sched_held_by(&s, 0x9C, 0, NULL));
+    CHECK(!st_sched_held_by(&s, 0x84, 0, NULL));
+    CHECK(!st_sched_held_by(&s, 0x77, 0, NULL));
+
+    /* 00 is a type: by = 0 is not "none" */
+    st_sched_on_foreign(&s, 0x00, true, 0);
+    by = 0xEE;
+    CHECK(st_sched_held_by(&s, 0x00, 0, &by));
+    CHECK_EQ_INT(by, 0x00);
+}
+
+/* One foreign datagram as st_core reports it: decoded first. */
+static void hear(st_sched_t *s, const uint8_t *b, uint8_t len, int64_t now_ms)
+{
+    st_decoded_t dec;
+    CHECK_EQ_INT(st_codec_decode(b, len, &dec), ST_DEC_OK);
+    st_sched_on_foreign(s, b[0], dec.n > 0, now_ms);
+}
+
+/* A datagram that carries no value (26 with an invalid speed, 23 with a
+ * defective sensor) holds its own type, not the other type with that value. */
+static void test_hold_needs_a_value(void)
+{
+    static const uint8_t f26_none[] = {0x26, 0x04, 0x39, 0x00, 0x39, 0x00, 0x00};
+    static const uint8_t f26_value[] = {0x26, 0x04, 0x64, 0x00, 0x00, 0x00, 0x40};
+    static const uint8_t f23_none[] = {0x23, 0x41, 0x13, 0x41};
+    static const struct {
+        const uint8_t *b;
+        uint8_t len, other;
+    } none[] = {{f26_none, sizeof f26_none, 0x20}, {f23_none, sizeof f23_none, 0x27}};
+    st_sched_t s;
+    size_t i;
+    for (i = 0; i < sizeof none / sizeof none[0]; i++) {
+        st_sched_init(&s, 0);
+        hear(&s, none[i].b, none[i].len, 0);
+        CHECK(!st_sched_held_by(&s, none[i].other, 0, NULL));
+        CHECK(st_sched_held_by(&s, none[i].b[0], 0, NULL));
+        CHECK(st_sched_native_active(&s, none[i].b[0], 0));
+    }
+
+    st_sched_init(&s, 0);
+    hear(&s, f26_value, sizeof f26_value, 1000);
+    CHECK(st_sched_held_by(&s, 0x20, 1000, NULL));
+    /* then only frames without a value: the 20 is free 10 s after the last value */
+    hear(&s, f26_none, sizeof f26_none, 5000);
+    hear(&s, f26_none, sizeof f26_none, 10000);
+    CHECK(st_sched_held_by(&s, 0x20, 10999, NULL));
+    CHECK(!st_sched_held_by(&s, 0x20, 11000, NULL));
+    CHECK(st_sched_held_by(&s, 0x26, 19999, NULL));
+    CHECK(!st_sched_held_by(&s, 0x26, 20000, NULL));
+}
+
+/* A datagram given up because its slot is held or has no value takes its
+ * retries with it: the next one gets the full number. */
+static void test_retries_reset_when_skipped(void)
+{
+    int stale;
+    for (stale = 0; stale < 2; stale++) {
+        st_sched_t s;
+        uint8_t buf[ST_SCHED_ENCODE_MAX], cmd = 0;
+        const st_slot_t *d;
+        int64_t t;
+        int i;
+        st_sched_init(&s, 0);
+        isolate(&s, 0x00);
+        d = st_sched_slot(&s, 0x00);
+        t = d->due_ms;
+        set_all_values(&s, t);
+        for (i = 0; i < ST_SCHED_MAX_RETRIES; i++) {
+            CHECK(st_sched_next(&s, t, buf, &cmd, NULL) > 0);
+            st_sched_done(&s, 0x00, ST_TX_COLLISION, t);
+        }
+        CHECK_EQ_INT(st_sched_retries(&s, 0x00), ST_SCHED_MAX_RETRIES);
+
+        if (stale) {
+            st_sched_clear_value(&s, ST_Q_DEPTH_BELOW_TRANSDUCER);
+        } else {
+            st_sched_on_foreign(&s, 0x00, true, t);
+        }
+        CHECK_EQ_INT(st_sched_next(&s, t, buf, &cmd, NULL), 0);
+        CHECK_EQ_INT(st_sched_retries(&s, 0x00), 0);
+
+        t += ST_SCHED_NATIVE_HOLD_MS;
+        set_all_values(&s, t);
+        CHECK(st_sched_next(&s, t, buf, &cmd, NULL) > 0);
+        CHECK_EQ_INT(st_sched_retries(&s, 0x00), 0);
+        st_sched_done(&s, 0x00, ST_TX_COLLISION, t);
+        CHECK_EQ_INT(d->st.dropped, 0);
+        CHECK_EQ_INT(st_sched_retries(&s, 0x00), 1);
+    }
+}
+
+/* 'both' and 'to_bus' keep sending whatever another device sends. */
+static void test_other_modes_not_held(void)
+{
+    const st_mode_t modes[] = {ST_MODE_BOTH, ST_MODE_TO_BUS};
+    size_t m;
+    for (m = 0; m < 2; m++) {
+        st_sched_t s;
+        st_dgram_cfg_t c;
+        int64_t sec;
+        int n26 = 0;
+        st_sched_init(&s, 0);
+        c = st_sched_slot(&s, 0x26)->cfg;
+        c.mode = modes[m];
+        CHECK(st_sched_set_cfg(&s, 0x26, &c, 0));
+        for (sec = 0; sec < 20; sec++) {
+            st_sched_on_foreign(&s, 0x20, true, sec * 1000);
+            sim(&s, sec * 1000, (sec + 1) * 1000, true);
+            n26 += log_count(0x26, 0, 60000);
+        }
+        CHECK_EQ_INT(n26, 10);
+    }
+}
+
+/* A 20 waiting for a quiet bus hears another bridge's 26: sending it anyway
+ * would make each hold the other. */
+static void test_recheck_same_quantity(void)
+{
+    st_sched_t s;
+    uint8_t buf[ST_SCHED_ENCODE_MAX], copy[ST_SCHED_ENCODE_MAX], cmd = 0, len;
+    const st_slot_t *d;
+    int64_t due;
+    st_sched_init(&s, 0);
+    isolate(&s, 0x20);
+    d = st_sched_slot(&s, 0x20);
+    due = d->due_ms;
+    set_all_values(&s, due);
+    len = st_sched_next(&s, due, buf, &cmd, NULL);
+    CHECK(len > 0);
+    CHECK_EQ_INT(cmd, 0x20);
+
+    /* not held: len and out untouched */
+    memset(buf, 0x5A, sizeof buf);
+    memcpy(copy, buf, sizeof buf);
+    CHECK_EQ_INT(st_sched_recheck(&s, 0x20, due + 30, buf, len), len);
+    CHECK(memcmp(buf, copy, sizeof buf) == 0);
+
+    st_sched_on_foreign(&s, 0x26, true, due + 10);
+    CHECK_EQ_INT(st_sched_recheck(&s, 0x20, due + 30, buf, len), 0);
+    CHECK_EQ_INT(d->due_ms, due); /* still due */
+    CHECK_EQ_INT(d->st.sent, 0);
+    CHECK_EQ_INT(d->st.dropped, 0);
+    CHECK_EQ_INT(d->st.native_pauses, 0);
+    CHECK_EQ_INT(st_sched_next(&s, due + 30, buf, &cmd, NULL), 0);
+    CHECK_EQ_INT(d->st.native_pauses, 1);
+}
+
+/* ---- two bridges in auto on one bus ---- */
+
+typedef struct {
+    st_sched_t s;
+    int64_t start_ms, stop_ms; /* runs in [start_ms, stop_ms) */
+    int64_t next_due;
+    int64_t send_at; /* waiting for a quiet bus until then */
+    uint8_t cmd, len; /* len 0 = nothing waiting */
+    uint8_t buf[ST_SCHED_ENCODE_MAX];
+    uint32_t rnd;
+    int refused; /* frames st_sched_recheck() stopped */
+    bool stw_only; /* only 20 and 26 on */
+    int64_t phase_ms; /* the schedule starts this long after start_ms (st_core) */
+    uint32_t seed; /* of the quiet-bus wait jitter */
+} bridge_t;
+
+typedef struct {
+    int count[2][256]; /* sends per bridge and cmd in the counted window */
+    int64_t last[2][256]; /* last send, -1 = never */
+    int64_t first_after[2][256]; /* first send at or after the other stopped */
+} bus_t;
+
+/* Run both bridges to end_ms on one bus, all values fresh. A bridge picks a
+ * frame, waits 30..39 ms for a quiet bus, rechecks it (core drains RX first)
+ * and sends; the other bridge then has it. */
+static void two_bridges(bridge_t b[2], bus_t *bus, int64_t count_from, int64_t end_ms)
+{
+    int64_t t;
+    int k, c;
+    memset(bus, 0, sizeof *bus);
+    for (k = 0; k < 2; k++) {
+        for (c = 0; c < 256; c++) bus->last[k][c] = bus->first_after[k][c] = -1;
+        st_sched_init(&b[k].s, b[k].start_ms + b[k].phase_ms);
+        b[k].next_due = b[k].start_ms;
+        b[k].len = 0;
+        b[k].rnd = 12345u + (uint32_t)k + b[k].seed * 2654435761u;
+        b[k].refused = 0;
+        for (c = 0; b[k].stw_only && c < b[k].s.n_slots; c++) {
+            st_slot_t *sl = &b[k].s.slot[c];
+            if (sl->cmd != 0x20 && sl->cmd != 0x26) sl->cfg.mode = ST_MODE_OFF;
+        }
+    }
+    for (t = 0; t < end_ms; t++) {
+        for (k = 0; k < 2; k++) {
+            bridge_t *me = &b[k], *other = &b[1 - k];
+            if (t < me->start_ms || t >= me->stop_ms) continue;
+            if ((t - me->start_ms) % 1000 == 0) set_all_values(&me->s, t);
+            if (!me->len) {
+                if (t < me->next_due) continue;
+                me->len = st_sched_next(&me->s, t, me->buf, &me->cmd, &me->next_due);
+                if (!me->len) continue;
+                me->rnd = me->rnd * 1103515245u + 12345u;
+                me->send_at = t + 30 + (int64_t)((me->rnd >> 16) % 10u);
+            }
+            if (t < me->send_at) continue;
+            if (st_sched_recheck(&me->s, me->cmd, t, me->buf, me->len) == 0) {
+                me->refused++;
+            } else {
+                st_sched_done(&me->s, me->cmd, ST_TX_OK, t);
+                if (t >= other->start_ms && t < other->stop_ms) st_sched_on_foreign(&other->s, me->cmd, true, t);
+                if (t >= count_from) bus->count[k][me->cmd]++;
+                bus->last[k][me->cmd] = t;
+                if (t >= other->stop_ms && bus->first_after[k][me->cmd] < 0) bus->first_after[k][me->cmd] = t;
+            }
+            me->len = 0;
+            me->next_due = t;
+        }
+    }
+}
+
+/* The bridge that alone sends cmd in the counted window, at its full rate:
+ * 0 or 1; -1 = neither sends it; -2 = both do, or one only now and then. */
+static int sender(const bus_t *bus, uint8_t cmd, uint32_t period_ms, int64_t window_ms)
+{
+    const int a = bus->count[0][cmd], b = bus->count[1][cmd];
+    const int full = (int)(window_ms / period_ms);
+    if (a == 0 && b == 0) return -1;
+    if (a && b) return -2;
+    return (a + b >= full - 2 && a + b <= full + 1) ? (a ? 0 : 1) : -2;
+}
+#define SETTLE_MS 30000
+#define WINDOW_MS 60000
+
+/* Every type has one sender and keeps it. 25 is left out: the callers say. */
+static void check_one_sender_each(const bus_t *bus)
+{
+    uint8_t n = 0, i;
+    const st_dgram_info_t *tab = st_codec_table(&n);
+    for (i = 0; i < n; i++) {
+        const uint8_t cmd = tab[i].cmd;
+        int w;
+        if (!tab[i].can_encode || cmd == 0x25) continue;
+        w = sender(bus, cmd, tab[i].default_period_ms, WINDOW_MS);
+        if (w < 0) printf("    %02X: sends %d / %d\n", cmd, bus->count[0][cmd], bus->count[1][cmd]);
+        CHECK(w >= 0);
+    }
+    /* one bridge has both types of a pair; the 89's bridge has the 9C too */
+    CHECK_EQ_INT(sender(bus, 0x20, 1000, WINDOW_MS), sender(bus, 0x26, 2000, WINDOW_MS));
+    CHECK_EQ_INT(sender(bus, 0x23, 5000, WINDOW_MS), sender(bus, 0x27, 5000, WINDOW_MS));
+    CHECK_EQ_INT(sender(bus, 0x89, 1000, WINDOW_MS), sender(bus, 0x9C, 1000, WINDOW_MS));
+}
+
+static void run_pair(bridge_t b[2], bus_t *bus, int64_t offset_ms)
+{
+    b[0].start_ms = 0;
+    b[1].start_ms = offset_ms;
+    b[0].stop_ms = b[1].stop_ms = INT64_MAX;
+    two_bridges(b, bus, offset_ms + SETTLE_MS, offset_ms + SETTLE_MS + WINDOW_MS);
+}
+
+static bridge_t g_bridge[2];
+static bus_t g_bus;
+
+static void test_two_bridges(void)
+{
+    static const int64_t offsets[] = {0, 30, 111, 389, 650, 999, 1000, 2500, 4321, 5650, 7777, 12345};
+    size_t i;
+    for (i = 0; i < sizeof offsets / sizeof offsets[0]; i++) {
+        const int before = g_failures;
+        run_pair(g_bridge, &g_bus, offsets[i]);
+        check_one_sender_each(&g_bus);
+        CHECK(sender(&g_bus, 0x25, 5000, WINDOW_MS) >= 0);
+        if (g_failures != before) printf("    at offset %d ms\n", (int)offsets[i]);
+    }
+}
+
+/* The first 26 of one bridge and the first 20 of the other are due together,
+ * neither has heard the other: the recheck stops the second one. */
+static void test_two_bridges_same_wait(void)
+{
+    st_sched_t s;
+    st_sched_init(&s, 0);
+    g_bridge[0].stw_only = g_bridge[1].stw_only = true;
+    run_pair(g_bridge, &g_bus, st_sched_slot(&s, 0x26)->due_ms - st_sched_slot(&s, 0x20)->due_ms);
+    g_bridge[0].stw_only = g_bridge[1].stw_only = false;
+    CHECK_EQ_INT(g_bridge[0].refused + g_bridge[1].refused, 1);
+    CHECK(sender(&g_bus, 0x20, 1000, WINDOW_MS) >= 0);
+    CHECK_EQ_INT(sender(&g_bus, 0x20, 1000, WINDOW_MS), sender(&g_bus, 0x26, 2000, WINDOW_MS));
+}
+
+/* Known limit: 21 and 22 don't hold each other. When the two schedules run in
+ * step (to some ms, modulo their 5 s period), the wait jitter can give one
+ * bridge the 21 and the other the 22; then each holds the other's 25. Both
+ * logs are still on the bus, in 21 and 22. st_core starts each schedule at a
+ * random phase, so this is rare (test_two_bridges_random_phase). */
+static void test_two_bridges_log_split(void)
+{
+    int w21, w22;
+    run_pair(g_bridge, &g_bus, 5000);
+    check_one_sender_each(&g_bus);
+    w21 = sender(&g_bus, 0x21, 5000, WINDOW_MS);
+    w22 = sender(&g_bus, 0x22, 5000, WINDOW_MS);
+    CHECK(w21 >= 0 && w22 >= 0 && w21 != w22);
+    CHECK_EQ_INT(sender(&g_bus, 0x25, 5000, WINDOW_MS), -1);
+}
+
+/* Both powered up together, each schedule at a random phase of 0-5 s as
+ * st_core starts it, with varying wait jitter. The 21/22 split happened in 17
+ * of 20000 runs (under 0.1 %; in step, about half); the bound here is 1 %.
+ * Everything else always has one sender. */
+static void test_two_bridges_random_phase(void)
+{
+    const int runs = 1000;
+    uint32_t rnd = 1;
+    int i, split = 0;
+    for (i = 0; i < runs; i++) {
+        const int before = g_failures;
+        int k;
+        for (k = 0; k < 2; k++) {
+            rnd = rnd * 1103515245u + 12345u;
+            g_bridge[k].phase_ms = (int64_t)((rnd >> 16) % 5001u);
+            g_bridge[k].seed = (uint32_t)i + 1u;
+        }
+        run_pair(g_bridge, &g_bus, 0);
+        check_one_sender_each(&g_bus);
+        if (sender(&g_bus, 0x25, 5000, WINDOW_MS) < 0) {
+            split++;
+            CHECK(sender(&g_bus, 0x21, 5000, WINDOW_MS) != sender(&g_bus, 0x22, 5000, WINDOW_MS));
+        }
+        if (g_failures != before) {
+            printf("    at run %d\n", i);
+            break;
+        }
+    }
+    for (i = 0; i < 2; i++) {
+        g_bridge[i].phase_ms = 0;
+        g_bridge[i].seed = 0;
+    }
+    CHECK(split <= runs / 100);
+}
+
+/* The sending bridge stops: the other takes over 10 s after its last datagram. */
+static void test_two_bridges_takeover(void)
+{
+    static const int64_t offsets[] = {30, 650, 2500};
+    const int64_t stop = 60000;
+    uint8_t n = 0, i;
+    const st_dgram_info_t *tab = st_codec_table(&n);
+    size_t o;
+    for (o = 0; o < sizeof offsets / sizeof offsets[0]; o++) {
+        int gone;
+        run_pair(g_bridge, &g_bus, offsets[o]);
+        gone = sender(&g_bus, 0x20, 1000, WINDOW_MS);
+        CHECK(gone >= 0);
+        if (gone < 0) continue;
+        g_bridge[gone].stop_ms = stop;
+        two_bridges(g_bridge, &g_bus, stop, stop + 30000);
+        for (i = 0; i < n; i++) {
+            const uint8_t cmd = tab[i].cmd;
+            const int64_t last = g_bus.last[gone][cmd], first = g_bus.first_after[1 - gone][cmd];
+            if (!tab[i].can_encode) continue;
+            CHECK(g_bus.last[1 - gone][cmd] > stop); /* sent by the one left */
+            if (last < 0) continue; /* it was the other's already */
+            CHECK(first >= last + ST_SCHED_NATIVE_HOLD_MS);
+            CHECK(first <= stop + ST_SCHED_NATIVE_HOLD_MS + (int64_t)tab[i].default_period_ms + 100);
+        }
+    }
 }
 
 /* One-off datagrams: expiry and retries (st_sched_once_step, run by
@@ -774,7 +1261,7 @@ static void test_waypoint_order(void)
     c.mode = ST_MODE_AUTO;
     c.period_ms = 5000;
     CHECK(st_sched_set_cfg(&s, 0x85, &c, 34000));
-    CHECK(st_sched_on_foreign(&s, 0x85, 34000));
+    CHECK(st_sched_on_foreign(&s, 0x85, true, 34000));
     CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "WP5", 34000));
     sim_wp(&s, 34000, 36000, true);
     CHECK(first_in_log(0x82) >= 0);
@@ -924,7 +1411,7 @@ static void test_waypoint_recheck_native(void)
     t = st_sched_slot(&s, 0x82)->due_ms;
 
     CHECK(st_sched_next(&s, t, buf, &cmd, NULL) == 9 && cmd == 0x85);
-    CHECK(st_sched_on_foreign(&s, 0x85, t + 10)); /* native 85 during the wait */
+    CHECK(st_sched_on_foreign(&s, 0x85, true, t + 10)); /* native 85 during the wait */
     CHECK_EQ_INT(st_sched_recheck(&s, 0x85, t + 30, buf, 9), 0);
     CHECK_EQ_INT(st_sched_slot(&s, 0x85)->st.sent, 0);
     CHECK(s.txt[0].changed); /* nothing released */
@@ -941,7 +1428,7 @@ static void test_waypoint_recheck_native(void)
     /* a native 82 during the wait holds the 82 */
     t = st_sched_slot(&s, 0x82)->due_ms;
     CHECK(st_sched_next(&s, t, buf, &cmd, NULL) == 8 && cmd == 0x82);
-    CHECK(st_sched_on_foreign(&s, 0x82, t + 10));
+    CHECK(st_sched_on_foreign(&s, 0x82, true, t + 10));
     CHECK_EQ_INT(st_sched_recheck(&s, 0x82, t + 30, buf, 8), 0);
     CHECK_EQ_INT(st_sched_slot(&s, 0x82)->st.sent, 1);
 }
@@ -1050,7 +1537,7 @@ static void test_waypoint_standalone_fails(void)
     int64_t t;
     wp_setup(&s);
     CHECK(st_sched_set_cfg(&s, 0x85, &c, 0));
-    CHECK(st_sched_on_foreign(&s, 0x85, 0)); /* held until ST_SCHED_NATIVE_HOLD_MS */
+    CHECK(st_sched_on_foreign(&s, 0x85, true, 0)); /* held until ST_SCHED_NATIVE_HOLD_MS */
     CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "A", 0));
     t = st_sched_slot(&s, 0x82)->due_ms;
     CHECK(st_sched_next(&s, t, buf, &cmd, NULL) == 8 && cmd == 0x82); /* on its own */
@@ -1065,7 +1552,7 @@ static void test_waypoint_standalone_fails(void)
     /* a standalone 82 that is sent delivers its name */
     wp_setup(&s);
     CHECK(st_sched_set_cfg(&s, 0x85, &c, 0));
-    CHECK(st_sched_on_foreign(&s, 0x85, 0));
+    CHECK(st_sched_on_foreign(&s, 0x85, true, 0));
     CHECK(st_sched_set_text(&s, ST_Q_WAYPOINT_NAME, "A", 0));
     t = st_sched_slot(&s, 0x82)->due_ms;
     CHECK(st_sched_next(&s, t, buf, &cmd, NULL) == 8 && cmd == 0x82);
@@ -1193,6 +1680,18 @@ int main(void)
     RUN(test_priority);
     RUN(test_stale);
     RUN(test_native_hold);
+    RUN(test_native_holds_same_quantity);
+    RUN(test_hold_matrix);
+    RUN(test_held_by);
+    RUN(test_hold_needs_a_value);
+    RUN(test_retries_reset_when_skipped);
+    RUN(test_other_modes_not_held);
+    RUN(test_recheck_same_quantity);
+    RUN(test_two_bridges);
+    RUN(test_two_bridges_same_wait);
+    RUN(test_two_bridges_log_split);
+    RUN(test_two_bridges_random_phase);
+    RUN(test_two_bridges_takeover);
     RUN(test_retries);
     RUN(test_once_step);
     RUN(test_tx_safety);

@@ -15,7 +15,9 @@
  *      TO_BUS  Signal K -> bus only
  *      BOTH    both directions, no native-source check
  *      AUTO    bus -> Signal K always; Signal K -> bus only while no other
- *              bus device has sent this type in the last ST_SCHED_NATIVE_HOLD_MS
+ *              bus device has sent this type, or a value of the same quantity
+ *              in another type, in the last ST_SCHED_NATIVE_HOLD_MS
+ *              (st_sched_held_by)
  *  - period_ms: transmit period (0 = never sent)
  *  - stale_ms: a value older than this is not sent; the slot stays silent
  *    and the display goes blank (rule 7)
@@ -97,6 +99,7 @@ typedef struct {
     st_prio_t prio;
     int64_t due_ms;         /* next transmit time */
     int64_t native_seen_ms; /* last foreign datagram of this type; INT64_MIN = never */
+    int64_t native_value_ms; /* last one that carried a value (holds other types); INT64_MIN = never */
     uint8_t retries;        /* collisions in a row for the current datagram */
     uint32_t text_gen;      /* st_sched_t.text_gen when this slot's datagram was last encoded for sending */
     bool lead_wait;         /* due_ms was put back to wait for the lead (not its own period) */
@@ -158,11 +161,24 @@ void st_sched_clear_text(st_sched_t *s, st_quantity_t q);
 /* Call for every VALID foreign datagram (never our echo, never flagged).
  * Records the native talker for AUTO and counts it. Returns true when the
  * type's mode forwards bus -> Signal K (TO_SK, BOTH, AUTO). Unknown types
- * return false (the raw callback still sees them in st_core). */
-bool st_sched_on_foreign(st_sched_t *s, uint8_t cmd, int64_t now_ms);
+ * return false (the raw callback still sees them in st_core). has_value: it
+ * decoded to at least one value; without one (26 with an invalid speed, 23
+ * with a defective sensor) it holds only its own type. */
+bool st_sched_on_foreign(st_sched_t *s, uint8_t cmd, bool has_value, int64_t now_ms);
 
-/* True while AUTO holds this type back for a native talker. */
+/* True while another device sends THIS type: one was seen in the last
+ * ST_SCHED_NATIVE_HOLD_MS, whatever the slot's mode. */
 bool st_sched_native_active(const st_sched_t *s, uint8_t cmd, int64_t now_ms);
+
+/* True while AUTO holds cmd back. *by (may be NULL, set only when true) gets
+ * the type another device sends that holds it: cmd itself first, else the
+ * first in table order. 00 (depth) is a type, so *by = 0 is not "none".
+ * A type T other than cmd holds it when a T with a value was seen in that
+ * time, the bridge can send T, both carry the same quantity, and it is not a
+ * 9C holding the 89: 20<->26, 23<->27, 21<->25,
+ * 22<->25 and 89->9C. T counts whatever its own mode or period. False for an
+ * unknown cmd, a mode other than AUTO, period 0 or a receive-only type. */
+bool st_sched_held_by(const st_sched_t *s, uint8_t cmd, int64_t now_ms, uint8_t *by);
 
 /* True when cmd's datagram could be encoded at now_ms: every value it needs
  * (and, for a datagram with a lead, the lead's) is present and younger than the slot's stale_ms (the same check
@@ -173,12 +189,12 @@ bool st_sched_has_value(const st_sched_t *s, uint8_t cmd, int64_t now_ms);
 
 /* Pick and encode the next datagram due at now_ms.
  *  - candidates: period > 0, due <= now, mode TO_BUS or BOTH, or AUTO
- *    without a native talker in the last ST_SCHED_NATIVE_HOLD_MS;
+ *    not held for a native talker (st_sched_held_by);
  *  - order: highest priority first, then earliest due, then table order;
  *  - an AUTO slot held back is counted (native_pauses) and its due moves one
  *    period on; a slot whose values are missing or older than stale_ms is
- *    counted (stale_skips) and its due moves one period on; both are skipped
- *    and the search continues;
+ *    counted (stale_skips) and its due moves one period on; both are skipped,
+ *    their retries start again from 0, and the search continues;
  *  - a slot whose text changed and whose lead slot could send now (sendable,
  *    not held for a native talker, values fresh) is put back by 1 ms and the
  *    lead is made due now, so the lead goes first; when the lead cannot send,
@@ -196,12 +212,12 @@ uint8_t st_sched_next(st_sched_t *s, int64_t now_ms, uint8_t *out, uint8_t *cmd,
  * from what is held now into out, and its new length returned. 0 when it can
  * no longer go: its values went stale or were cleared (a new destination),
  * the text it carries changed after it was encoded (that text needs its
- * own lead first), or, in AUTO mode, a native sender of cmd was seen
- * (st_sched_on_foreign) and holds it. Then the caller drops the frame and
- * does not call st_sched_done(): the slot stays due and st_sched_next()
- * decides again (nothing counted, no lead released). A re-encoded lead counts as encoded
- * now (it releases the text held now). Any other datagram: len, out
- * untouched. */
+ * own lead first). 0 for any datagram when AUTO mode holds it by now
+ * (st_sched_held_by: a native sender seen with st_sched_on_foreign). Then
+ * the caller drops the frame and does not call st_sched_done(): the slot
+ * stays due and st_sched_next() decides again (nothing counted, no lead
+ * released). A re-encoded lead counts as encoded now (it releases the text
+ * held now). Any other datagram that is not held: len, out untouched. */
 uint8_t st_sched_recheck(st_sched_t *s, uint8_t cmd, int64_t now_ms, uint8_t *out, uint8_t len);
 
 /* Retries already made for cmd's current datagram (0 on the first attempt);

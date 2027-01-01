@@ -106,17 +106,57 @@ static bool slot_sendable(const st_slot_t *sl)
     return sl->cfg.period_ms > 0 && sl->info->can_encode && mode_to_bus(sl->cfg.mode);
 }
 
+static bool within_hold(int64_t seen_ms, int64_t now_ms)
+{
+    if (seen_ms == INT64_MIN) return false;
+    if (now_ms < seen_ms) return true;
+    return (now_ms - seen_ms) < (int64_t)ST_SCHED_NATIVE_HOLD_MS;
+}
+
 static bool native_active_slot(const st_slot_t *sl, int64_t now_ms)
 {
-    if (sl->native_seen_ms == INT64_MIN) return false;
-    if (now_ms < sl->native_seen_ms) return true;
-    return (now_ms - sl->native_seen_ms) < (int64_t)ST_SCHED_NATIVE_HOLD_MS;
+    return within_hold(sl->native_seen_ms, now_ms);
+}
+
+static bool same_quantity(const st_dgram_info_t *a, const st_dgram_info_t *b)
+{
+    uint8_t i, k;
+    for (i = 0; i < ST_DGRAM_MAX_Q; i++) {
+        if (a->q[i] == ST_Q_NONE) continue;
+        for (k = 0; k < ST_DGRAM_MAX_Q; k++) {
+            if (b->q[k] == a->q[i]) return true;
+        }
+    }
+    return false;
+}
+
+/* True when another device sending other's type also holds sl's type. */
+static bool type_holds(const st_slot_t *other, const st_slot_t *sl)
+{
+    /* Only types the bridge can send itself: 84/95 hold nothing but themselves. */
+    if (!other->info->can_encode || !same_quantity(other->info, sl->info)) return false;
+    /* The ST50 reads heading only from 89, so a native 9C does not hold it. */
+    return !(other->cmd == 0x9C && sl->cmd == 0x89);
+}
+
+/* The slot whose native sender holds sl back in AUTO mode: sl itself first,
+ * else the first in table order. NULL when sl is not held. */
+static const st_slot_t *holder(const st_sched_t *s, const st_slot_t *sl, int64_t now_ms)
+{
+    uint8_t i;
+    if (sl->cfg.mode != ST_MODE_AUTO) return NULL;
+    if (native_active_slot(sl, now_ms)) return sl;
+    for (i = 0; i < s->n_slots; i++) {
+        const st_slot_t *other = &s->slot[i];
+        if (within_hold(other->native_value_ms, now_ms) && type_holds(other, sl)) return other;
+    }
+    return NULL;
 }
 
 /* AUTO mode yields to a native sender: the slot is not sent while held. */
-static bool native_holds(const st_slot_t *sl, int64_t now_ms)
+static bool native_holds(const st_sched_t *s, const st_slot_t *sl, int64_t now_ms)
 {
-    return sl->cfg.mode == ST_MODE_AUTO && native_active_slot(sl, now_ms);
+    return holder(s, sl, now_ms) != NULL;
 }
 
 /* Move due one period on; never leave it in the past (no catch-up burst). */
@@ -148,6 +188,7 @@ void st_sched_init(st_sched_t *s, int64_t now_ms)
          * the slots spread over (0, period) and never all fire together. */
         sl->due_ms = now_ms + (int64_t)(((uint64_t)p * (uint64_t)(i + 1)) / (uint64_t)(n + 1));
         sl->native_seen_ms = INT64_MIN;
+        sl->native_value_ms = INT64_MIN;
     }
 }
 
@@ -256,11 +297,12 @@ void st_sched_clear_text(st_sched_t *s, st_quantity_t q)
     t->text[0] = '\0';
 }
 
-bool st_sched_on_foreign(st_sched_t *s, uint8_t cmd, int64_t now_ms)
+bool st_sched_on_foreign(st_sched_t *s, uint8_t cmd, bool has_value, int64_t now_ms)
 {
     st_slot_t *sl = find_slot(s, cmd);
     if (!sl) return false;
     sl->native_seen_ms = now_ms;
+    if (has_value) sl->native_value_ms = now_ms;
     sl->st.rx_foreign++;
     return sl->cfg.mode == ST_MODE_TO_SK || sl->cfg.mode == ST_MODE_BOTH || sl->cfg.mode == ST_MODE_AUTO;
 }
@@ -269,6 +311,17 @@ bool st_sched_native_active(const st_sched_t *s, uint8_t cmd, int64_t now_ms)
 {
     const st_slot_t *sl = st_sched_slot(s, cmd);
     return sl && native_active_slot(sl, now_ms);
+}
+
+bool st_sched_held_by(const st_sched_t *s, uint8_t cmd, int64_t now_ms, uint8_t *by)
+{
+    const st_slot_t *sl = st_sched_slot(s, cmd);
+    const st_slot_t *h;
+    if (!sl || !sl->info->can_encode || sl->cfg.period_ms == 0) return false;
+    h = holder(s, sl, now_ms);
+    if (!h) return false;
+    if (by) *by = h->cmd;
+    return true;
 }
 
 uint8_t st_sched_next(st_sched_t *s, int64_t now_ms, uint8_t *out, uint8_t *cmd, int64_t *next_due_ms)
@@ -290,8 +343,9 @@ uint8_t st_sched_next(st_sched_t *s, int64_t now_ms, uint8_t *out, uint8_t *cmd,
         if (!best) break;
         best->lead_wait = false; /* due now: any wait for a lead is over */
 
-        if (native_holds(best, now_ms)) {
+        if (native_holds(s, best, now_ms)) {
             best->st.native_pauses++;
+            best->retries = 0; /* the next datagram is a new one */
             next_period(best, now_ms);
             continue;
         }
@@ -299,6 +353,7 @@ uint8_t st_sched_next(st_sched_t *s, int64_t now_ms, uint8_t *out, uint8_t *cmd,
         len = encode_slot(s, best, now_ms, out);
         if (len == 0) {
             best->st.stale_skips++;
+            best->retries = 0;
             next_period(best, now_ms);
             continue;
         }
@@ -308,7 +363,7 @@ uint8_t st_sched_next(st_sched_t *s, int64_t now_ms, uint8_t *out, uint8_t *cmd,
             uint8_t lead_cmd = 0;
             st_slot_t *lead = st_codec_lead(best->cmd, &lead_cmd) ? find_slot(s, lead_cmd) : NULL;
             if (lead && lead != best && slot_sendable(lead) &&
-                !native_holds(lead, now_ms) &&
+                !native_holds(s, lead, now_ms) &&
                 encode_slot(s, lead, now_ms, out) > 0) {
                 if (!txt->lead_requested) {
                     /* once per change: the lead goes now */
@@ -358,14 +413,16 @@ uint8_t st_sched_recheck(st_sched_t *s, uint8_t cmd, int64_t now_ms, uint8_t *ou
     bool is_lead = false;
     const bool has_lead = st_codec_lead(cmd, &lead_cmd);
     if (!sl) return len;
+    /* A native sender appeared during the wait: st_sched_next() pauses the
+     * slot. For every type: two bridges, one with a 20 and one with a 26
+     * waiting, must not both send and then hold each other. Only this slot's
+     * own hold counts: a native 85 does not hold an 82, which then goes on
+     * its own (as st_sched_next() decides). */
+    if (native_holds(s, sl, now_ms)) return 0;
     for (i = 0; i < s->n_slots && !is_lead; i++) {
         is_lead = st_codec_lead(s->slot[i].cmd, &lead_cmd) && lead_cmd == cmd;
     }
     if (!has_lead && !is_lead) return len;
-    /* A native sender appeared during the wait: st_sched_next() pauses the
-     * slot. Only this slot's own hold counts: a native 85 does not hold an
-     * 82, which then goes on its own (as st_sched_next() decides). */
-    if (native_holds(sl, now_ms)) return 0;
     if (has_lead && sl->text_gen != s->text_gen) return 0; /* a newer text: its lead goes first */
     n = encode_slot(s, sl, now_ms, out);
     if (n > 0) sl->text_gen = s->text_gen; /* the frame is what is held now */

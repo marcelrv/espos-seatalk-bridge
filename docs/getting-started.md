@@ -64,7 +64,7 @@ In the top menu bar, a coloured **status dot** next to **SeaTalk** shows live bu
 - **Change many types at once:** tick the types in the table (the box in the header selects all shown types; with **only changed** ticked, the hidden types are not selected and stay as they are), pick a mode and click **Apply**. All selected types change in one save. A type that can't do the chosen mode gets the closest one it can (a receive-only type gets `to_sk` instead of `to_bus` or `both`), and the message says so. A type that is off by default (such as 9E and A2, which can make a chart plotter advance its route) is only switched on after a second question that shows why it is off; Cancel leaves it off. **Reset to defaults** puts the mode and send period of the selected types back to their defaults. Then change the one or two types you want different. Above the table, **Modes now** shows the current mix (for example `32 auto · 3 off`).
 - **Live columns** refresh every 3 seconds:
   - **From the bus** shows whether another SeaTalk instrument is actively transmitting that type, how many datagrams have been received, and when the last one arrived.
-  - **To the bus** shows whether the bridge is sending it, holding it back because another instrument is already talking (`held: other device sending`), or waiting for fresh Signal K data (`no fresh value from Signal K`).
+  - **To the bus** shows whether the bridge is sending it, holding it back because another instrument is already talking (`held: other device sending`, followed by the type when it is a different one), or waiting for fresh Signal K data (`no fresh value from Signal K`).
 - **Signal K section** (below the datagram table) shows per Signal K path how many updates arrived, how many were used, why any were ignored (`own` loop prevention, `filtered` by `$source`, `stale` timestamp, or `bad` value), and how many values were published — directly answering *"why is this datagram not being sent?"*.
 
 ### Recording bus traffic for a bug report
@@ -96,7 +96,7 @@ Every supported datagram type has its own `mode`:
 
 | Mode | Bus → Signal K | Signal K → Bus | When to use |
 |---|---|---|---|
-| **`auto`** *(default)* | Always | Only while no other bus device has sent this type in the last 10 s | Best for most boats: native SeaTalk instruments win automatically, and Signal K fills in any missing instruments. |
+| **`auto`** *(default)* | Always | Only while no other bus device has sent this type, or [the same value in another type](datagrams.md#same-value-in-two-types-auto) (but a `9C` heading does not stop `89`), in the last 10 s | Best for most boats: native SeaTalk instruments win automatically, and Signal K fills in any missing instruments. |
 | **`to_sk`** | Always | Never | Receive-only for a specific instrument (good for initial testing). |
 | **`to_bus`** | Never | Always | Push Signal K data onto the bus without forwarding bus traffic back. |
 | **`both`** | Always | Always | Both directions without the 10 s native-device hold (echo and `$source` loop prevention still protect against loops). |
@@ -111,7 +111,7 @@ Every supported datagram type has its own `mode`:
 - **Source filter (`src_*`):** Optional Signal K `$source` filter (for example, to pick a specific NMEA 2000 wind sensor when multiple sensors publish to the same path). Leave empty to accept any source except the bridge itself. There is one per instrument value, plus `src_position` (`50`/`51`), `src_datetime` (`54`/`56`), `src_variation` (`99` and the magnetic fallback) and `src_course` (all course paths of `85`/`82`; it also picks the course family). See [source filters](architecture.md#source-filters-src_).
 - **Value timeout (`stale_ms`):** Default `5000 ms`. If a Signal K value stops updating, the bridge stops sending it so your SeaTalk display blanks instead of showing a frozen number.
 - **Magnetic from true (`mag_fallback`):** Enabled by default. If magnetic heading or COG is missing, the bridge calculates it from true heading/COG minus `navigation.magneticVariation`.
-- **Substitutes (`stw_from_sog`, `hdg_from_cog`):** Optionally feed GPS SOG into boat speed (`20`) or COG into heading (`89`/`9C`), either as `fallback` (only when the primary sensor is stale) or `replace` (always). In `auto` mode, a native log or compass on the bus still wins.
+- **Substitutes (`stw_from_sog`, `hdg_from_cog`):** Optionally feed GPS SOG into boat speed (`20`) or COG into heading (`89`/`9C`), either as `fallback` (only when the primary sensor is stale) or `replace` (always). In `auto` mode, a native log still wins, and so does a compass that sends `89` (one that sends only `9C` doesn't stop `89`).
 - **Lamp level from Signal K (`lamp_put`):** Off by default. Lets Signal K set the instruments' lamp (backlight) level; see [below](#lamp-level-from-signal-k). `m_30` only governs receiving the level from the bus.
 - **Autopilot keys from Signal K (`ap_put`):** Off by default. **Steers the boat:** lets Signal K send autopilot keys (Auto, Standby, Wind, Track, ±1, ±10, tack); see [below](#autopilot-keys-from-signal-k).
 - **Quiet bus before sending (`idle_us`) & random extra wait (`jitter_us`):** Default `30 ms` + `0–4 ms`. Do not lower `idle_us` below `24 ms` — Raymarine ST50 instruments wait ~26 ms before talking and can be starved or livelocked if the bridge talks sooner.
@@ -220,4 +220,4 @@ Open `http://<device>.local/api/v1/seatalk` in a browser. Look for (only this AP
 | RGB LED shows red instead of green | Different WS2812 color order on your board. Change `rgb_led_order` between `rgb` and `grb` in **Config → SeaTalk hardware** and restart. |
 | Bridge stopped starting the bus after a pin edit | An invalid or reserved GPIO was configured. The web UI remains reachable so you can fix the pin in **Config → SeaTalk hardware** and restart. |
 | An instrument does not work with the bridge | Record the bus while it happens ([Recording bus traffic](#recording-bus-traffic-for-a-bug-report)) and attach the file to a GitHub issue. |
-| Signal K value not appearing on SeaTalk display | Check the **SeaTalk** tab: verify `mode` allows sending, `Send period` is non-zero, `From the bus` does not show another device holding it in `auto` mode, and `To the bus` does not say `no fresh value from Signal K`. |
+| Signal K value not appearing on SeaTalk display | Check the **SeaTalk** tab: verify `mode` allows sending, `Send period` is non-zero, and `To the bus` does not say `held: other device sending` or `no fresh value from Signal K`. |

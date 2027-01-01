@@ -45,6 +45,8 @@ interface DgramLive {
   to_sk?: boolean; ready?: boolean;
   /** the scheduler sends it when due: mode, period, no other sender in auto, and ready */
   sending?: boolean; native?: boolean; rx_age_ms?: number | null;
+  /** the type another device sends that makes auto hold this one back */
+  held_by?: string | null;
   rx?: number; tx?: number; retried_ok?: number; collisions?: number; dropped?: number;
   stale_skips?: number; native_pauses?: number;
 }
@@ -591,7 +593,7 @@ function ToBus({ d }: { d: DgramLive | undefined }) {
   const m = d.mode ?? "";
   let state: ComponentChildren;
   if (d.sending) state = <Badge kind="ok">sending every {d.period_ms} ms</Badge>;
-  else if (m === "auto" && d.native && (d.period_ms ?? 0) > 0) state = <Badge kind="warn">held: other device sending</Badge>;
+  else if (d.held_by) state = <Badge kind="warn">held: other device sending{d.held_by === d.cmd ? "" : ` ${d.held_by}`}</Badge>;
   else if (!d.period_ms) state = <span class="muted">period 0: not sent</span>;
   else if ((m === "to_bus" || m === "both" || m === "auto") && d.ready === false)
     state = <Badge kind="warn">no fresh value from Signal K</Badge>;
