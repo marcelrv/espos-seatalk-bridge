@@ -96,7 +96,7 @@ Every supported datagram type has its own `mode`:
 
 | Mode | Bus → Signal K | Signal K → Bus | When to use |
 |---|---|---|---|
-| **`auto`** *(default)* | Always | Only while no other bus device has sent this type, or [the same value in another type](datagrams.md#same-value-in-two-types-auto), in the last 10 s | Best for most boats: native SeaTalk instruments win automatically, and Signal K fills in any missing instruments. |
+| **`auto`** *(default)* | Always | Only while no other bus device has sent this type, or [the same value in another type](datagrams.md#same-value-in-two-types-auto) (but a `9C` heading does not stop `89`), in the last 10 s | Best for most boats: native SeaTalk instruments win automatically, and Signal K fills in any missing instruments. |
 | **`to_sk`** | Always | Never | Receive-only for a specific instrument (good for initial testing). |
 | **`to_bus`** | Never | Always | Push Signal K data onto the bus without forwarding bus traffic back. |
 | **`both`** | Always | Always | Both directions without the 10 s native-device hold (echo and `$source` loop prevention still protect against loops). |
